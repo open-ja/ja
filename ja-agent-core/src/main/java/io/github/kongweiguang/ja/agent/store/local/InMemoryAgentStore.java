@@ -12,6 +12,9 @@ import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -32,6 +35,7 @@ import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.time.Clock;
@@ -459,6 +463,66 @@ public final class InMemoryAgentStore implements AgentStore {
             return List.copyOf(due.subList(0, limit));
         }
         return List.copyOf(due);
+    }
+
+    /** Scans pending items of {@code kind} inside {@code OPEN} batches ordered by {@link DueSuspensionCursor}. */
+    @Override
+    public List<DueSuspension> findOpenByKind(
+            SuspensionKind kind, int limit, DueSuspensionCursor after) {
+        Objects.requireNonNull(kind, "kind");
+        if (limit < 0) {
+            throw JaException.invalidArgument("limit cannot be negative");
+        }
+        if (limit == 0) {
+            return List.of();
+        }
+        List<DueSuspension> matches = new ArrayList<>();
+        for (SessionState state : sessions.values()) {
+            matches.addAll(state.findOpenByKind(kind, after));
+        }
+        matches.sort(Comparator.comparing(DueSuspensionCursor::of));
+        if (matches.size() > limit) {
+            return List.copyOf(matches.subList(0, limit));
+        }
+        return List.copyOf(matches);
+    }
+
+    /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */
+    @Override
+    public RunCommandAck enqueueCommand(RunCommand command) {
+        Objects.requireNonNull(command, "command");
+        return mutate(command.runKey().sessionKey(), state -> state.enqueueCommand(command));
+    }
+
+    /** Lists unconsumed commands for {@code runKey} in deterministic creation order. */
+    @Override
+    public List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+        Objects.requireNonNull(runKey, "runKey");
+        SessionState state = sessions.get(runKey.sessionKey());
+        if (state == null) {
+            if (limit < 0) {
+                throw JaException.invalidArgument("limit cannot be negative");
+            }
+            return List.of();
+        }
+        return state.pollPendingCommands(runKey, kind, limit);
+    }
+
+    /** Marks the supplied command IDs consumed under an active verified execution fence. */
+    @Override
+    public void markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        Objects.requireNonNull(runKey, "runKey");
+        Objects.requireNonNull(commandIds, "commandIds");
+        if (commandIds.isEmpty()) {
+            Objects.requireNonNull(fence, "fence");
+            Objects.requireNonNull(now, "now");
+            return;
+        }
+        mutate(runKey.sessionKey(), state -> {
+            state.markCommandsConsumed(runKey, fence, commandIds, now);
+            return null;
+        });
     }
 
     /** Reads up to {@code limit} milestone journal events strictly after {@code afterCursor}. */

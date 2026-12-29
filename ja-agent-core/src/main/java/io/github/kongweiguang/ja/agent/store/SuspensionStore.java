@@ -6,6 +6,7 @@ import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import java.time.Instant;
 import java.util.List;
@@ -47,4 +48,14 @@ public interface SuspensionStore {
      * {@code (itemId, tenantId, userId, sessionId, runId, batchId)}.
      */
     List<DueSuspension> findDue(Instant now, int limit, DueSuspensionCursor after);
+
+    /**
+     * Scans pending items of {@code kind} inside {@code OPEN} suspension batches without scanning
+     * unrelated sessions, ordered deterministically by
+     * {@code (itemId, tenantId, userId, sessionId, runId, batchId)}.
+     */
+    default List<DueSuspension> findOpenByKind(
+            SuspensionKind kind, int limit, DueSuspensionCursor after) {
+        return List.of();
+    }
 }

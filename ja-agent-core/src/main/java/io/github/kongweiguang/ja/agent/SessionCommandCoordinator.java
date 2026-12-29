@@ -8,12 +8,21 @@ import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
+import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -25,6 +34,8 @@ import java.util.function.Supplier;
 final class SessionCommandCoordinator {
     private final AgentSession session;
     private final SessionObserverRegistry state;
+    private final Map<String, Deque<String>> pendingSteeringCommandIds = new LinkedHashMap<>();
+    private final Map<String, Deque<String>> pendingFollowUpCommandIds = new LinkedHashMap<>();
 
     /** Creates this coordinator bound to {@code session} and shared registry {@code state}. */
     SessionCommandCoordinator(AgentSession session, SessionObserverRegistry state) {
@@ -104,6 +115,7 @@ final class SessionCommandCoordinator {
             }
             if (acceptsRunCommandsLocked(state.activeRun)) {
                 session.steeringQueue.enqueue(message);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, message);
             } else if (state.activeRun != null
                     || !state.suspendedRunsById.isEmpty()
                     || !state.reconcilableRunsById.isEmpty()) {
@@ -137,6 +149,7 @@ final class SessionCommandCoordinator {
             }
             if (acceptsRunCommandsLocked(state.activeRun)) {
                 session.followUpQueue.enqueue(message);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, message);
             } else if (state.activeRun != null
                     || !state.suspendedRunsById.isEmpty()
                     || !state.reconcilableRunsById.isEmpty()) {
@@ -194,8 +207,10 @@ final class SessionCommandCoordinator {
             }
             if (steering) {
                 session.steeringQueue.enqueue(message);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, message);
             } else {
                 session.followUpQueue.enqueue(message);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, message);
             }
         }
     }
@@ -268,6 +283,7 @@ final class SessionCommandCoordinator {
         if (runId == null) {
             return;
         }
+        List<String> consumedIds = new ArrayList<>();
         synchronized (state.stateLock) {
             if (state.pendingCommandAck != null && state.pendingCommandAck.runId().equals(runId)) {
                 state.pendingCommandAck = null;
@@ -277,11 +293,14 @@ final class SessionCommandCoordinator {
             }
             if (steeringCount > 0) {
                 session.steeringQueue.consumeHead(steeringCount);
+                drainCommandIdsLocked(pendingSteeringCommandIds, runId, steeringCount, consumedIds);
             }
             if (followUpCount > 0) {
                 session.followUpQueue.consumeHead(followUpCount);
+                drainCommandIdsLocked(pendingFollowUpCommandIds, runId, followUpCount, consumedIds);
             }
         }
+        markCommandsConsumedBestEffort(RunKey.of(session.key, runId), consumedIds);
     }
 
     /** Reopens a closed command acceptance boundary when finalization fails without committing. */
@@ -437,6 +456,67 @@ final class SessionCommandCoordinator {
         }
         session.steeringQueue.clear();
         session.followUpQueue.clear();
+        pendingSteeringCommandIds.remove(runId);
+        pendingFollowUpCommandIds.remove(runId);
         transferDeferredCommandsLocked();
+    }
+
+    /**
+     * Persists a run-scoped command durably after local queue capacity checks pass and tracks its
+     * identifier so durable turn confirmation marks it consumed under the active execution fence.
+     */
+    private void persistAndTrackCommandLocked(
+            RunKey runKey, RunCommandKind kind, UserMessage message) {
+        String commandId = UUID.randomUUID().toString();
+        RunCommand command = new RunCommand(
+                commandId,
+                runKey,
+                kind,
+                commandId,
+                message,
+                "session",
+                null,
+                session.deps.clock().instant(),
+                null);
+        session.deps.runStore().enqueueCommand(command);
+        Map<String, Deque<String>> target = kind == RunCommandKind.STEER
+                ? pendingSteeringCommandIds
+                : pendingFollowUpCommandIds;
+        target.computeIfAbsent(runKey.runId(), ignored -> new ArrayDeque<>()).addLast(commandId);
+    }
+
+    /** Pops up to {@code count} tracked durable command IDs for a run under {@code stateLock}. */
+    private static void drainCommandIdsLocked(
+            Map<String, Deque<String>> queueMap,
+            String runId,
+            int count,
+            List<String> target) {
+        Deque<String> deque = queueMap.get(runId);
+        if (deque == null) {
+            return;
+        }
+        for (int index = 0; index < count && !deque.isEmpty(); index++) {
+            target.add(deque.removeFirst());
+        }
+        if (deque.isEmpty()) {
+            queueMap.remove(runId);
+        }
+    }
+
+    /** Marks confirmed command IDs consumed outside {@code stateLock} when the run holds a fence. */
+    private void markCommandsConsumedBestEffort(RunKey runKey, List<String> consumedIds) {
+        if (consumedIds.isEmpty()) {
+            return;
+        }
+        Optional<StoredRun> stored = session.deps.runStore().findRun(runKey);
+        if (stored.isPresent()
+                && !stored.get().state().isTerminal()
+                && stored.get().fence() != null) {
+            session.deps.runStore().markCommandsConsumed(
+                    runKey,
+                    stored.get().fence(),
+                    consumedIds,
+                    session.deps.clock().instant());
+        }
     }
 }

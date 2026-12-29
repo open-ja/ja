@@ -90,10 +90,6 @@ final class SessionCommitTransitions {
             StoredRun run, RunCommit.CommitModelResponse c, long nextRevision, Instant now) {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.nextPhase());
-        RunState nextState = c.targetState() != null ? c.targetState() : run.state();
-        if (nextState != run.state()) {
-            run.state().transitionTo(nextState);
-        }
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
         SessionSnapshot currentSnapshot = tree.snapshot();
         List<SessionEntry> validatedEntries = tree.validateEntries(

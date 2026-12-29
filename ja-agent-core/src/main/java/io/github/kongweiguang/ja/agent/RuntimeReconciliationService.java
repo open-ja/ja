@@ -14,8 +14,8 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionNotFoundException;
-import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
+import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
@@ -23,9 +23,11 @@ import io.github.kongweiguang.ja.agent.subrun.ChildRunResult;
 import io.github.kongweiguang.ja.agent.subrun.DefaultSubRunExecutor;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
+import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionService;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
@@ -37,6 +39,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -324,22 +327,23 @@ final class RuntimeReconciliationService {
     }
 
     /**
-     * Scans durable sessions for {@code SUSPENDED} runs holding open {@code CHILD_WAIT} items so
-     * children completed on another instance immediately wake restarted parents and still-pending
-     * waits receive deadline timers even when {@code autoRecovery()} is disabled.
+     * Queries pending {@link SuspensionKind#CHILD_WAIT} items directly via
+     * {@link AgentStore#findOpenByKind} so reconciliation never performs a full-table session scan.
      *
-     * @return number of open {@code CHILD_WAIT} runs inspected
+     * @return number of distinct open {@code CHILD_WAIT} runs inspected
      */
     int reconcileOpenChildWaits() {
         if (lifecycle.isNotAccepting()) {
             return 0;
         }
         int inspected = 0;
-        int offset = 0;
+        Set<RunKey> seenRuns = new HashSet<>();
+        DueSuspensionCursor cursor = null;
         while (!lifecycle.isNotAccepting()) {
-            List<SessionSnapshot> page;
+            List<DueSuspension> page;
             try {
-                page = store.listAllSessions(RECONCILE_PAGE_SIZE, offset);
+                page = store.findOpenByKind(
+                        SuspensionKind.CHILD_WAIT, RECONCILE_PAGE_SIZE, cursor);
             } catch (RuntimeException error) {
                 LOGGER.debug(
                         "Open child-wait scan failed: {}",
@@ -349,35 +353,29 @@ final class RuntimeReconciliationService {
             if (page.isEmpty()) {
                 break;
             }
-            for (SessionSnapshot session : page) {
+            for (DueSuspension due : page) {
                 if (lifecycle.isNotAccepting()) {
                     break;
                 }
+                RunKey runKey = due.runKey();
+                if (!seenRuns.add(runKey)) {
+                    continue;
+                }
                 try {
-                    for (StoredRun run : store.listRuns(session.key())) {
-                        if (run.state() != RunState.SUSPENDED) {
-                            continue;
-                        }
-                        Optional<SuspensionBatch> openOpt = store.findOpen(run.key());
-                        if (openOpt.isEmpty() || openOpt.get().state() != SuspensionState.OPEN) {
-                            continue;
-                        }
-                        if (hasPendingChildWait(openOpt.get())) {
-                            inspected++;
-                            tryWakeChildWait(run.key());
-                        }
-                    }
+                    inspected++;
+                    tryWakeChildWait(runKey);
                 } catch (RuntimeException error) {
                     LOGGER.debug(
-                            "Skipping open child-wait reconciliation for session {}: {}",
-                            session.sessionId(),
+                            "Skipping open child-wait reconciliation for run {}: {}",
+                            runKey,
                             RuntimeLifecycleManager.safeMessage(error));
                 }
             }
-            if (page.size() < RECONCILE_PAGE_SIZE) {
+            DueSuspensionCursor nextCursor = DueSuspensionCursor.of(page.getLast());
+            if (nextCursor.equals(cursor) || page.size() < RECONCILE_PAGE_SIZE) {
                 break;
             }
-            offset += page.size();
+            cursor = nextCursor;
         }
         return inspected;
     }
@@ -850,16 +848,6 @@ final class RuntimeReconciliationService {
                     error);
             return false;
         }
-    }
-
-    /** Returns whether a suspension batch contains at least one pending {@code CHILD_WAIT} item. */
-    private static boolean hasPendingChildWait(SuspensionBatch batch) {
-        for (SuspensionItem item : batch.items()) {
-            if (item.state() == ItemState.PENDING && item.request() instanceof ChildWaitRequest) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** Holds one durably admitted child run waiting for a released run permit. */

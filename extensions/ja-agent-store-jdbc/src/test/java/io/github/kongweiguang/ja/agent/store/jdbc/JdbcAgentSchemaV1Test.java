@@ -46,7 +46,8 @@ class JdbcAgentSchemaV1Test {
                         JdbcAgentSchema.TOOL_INTENT_TABLE,
                         JdbcAgentSchema.SUSPENSION_TABLE,
                         JdbcAgentSchema.SUSPENSION_ITEM_TABLE,
-                        JdbcAgentSchema.RUN_EVENT_TABLE),
+                        JdbcAgentSchema.RUN_EVENT_TABLE,
+                        JdbcAgentSchema.RUN_COMMAND_TABLE),
                 JdbcAgentSchema.allTables());
         assertTrue(JdbcAgentSchema.verify(dataSource));
         try (Connection connection = dataSource.getConnection();
@@ -135,6 +136,10 @@ class JdbcAgentSchemaV1Test {
         assertTrue(lengths.containsKey("ja_suspension_item.uk_ja_suspension_item_opkey"));
         assertTrue(lengths.containsKey("ja_tool_intent.PK"));
         assertTrue(lengths.containsKey("ja_operation.PK"));
+        assertTrue(lengths.containsKey("ja_suspension_item.idx_ja_suspension_item_kind_state"));
+        assertTrue(lengths.containsKey("ja_run_command.PK"));
+        assertTrue(lengths.containsKey("ja_run_command.uk_ja_run_command_opkey"));
+        assertTrue(lengths.containsKey("ja_run_command.idx_ja_run_command_pending"));
     }
 
     /** Dialect DDL maps large JSON, binary, and MySQL NO PAD binary collation accurately. */

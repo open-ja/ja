@@ -99,4 +99,31 @@ public interface RunExecutionStore {
      * prepared child aggregate, returning empty when capacity is already exhausted.
      */
     Optional<CommitResult> admitChildRun(ChildRunAdmission admission);
+
+    /**
+     * Persists a durable per-run command idempotently by {@code (runKey, operationKey)}.
+     *
+     * @return acknowledgement indicating whether the command was newly stored or replayed
+     */
+    default RunCommandAck enqueueCommand(RunCommand command) {
+        throw new UnsupportedOperationException(
+                getClass().getName() + " does not implement enqueueCommand");
+    }
+
+    /**
+     * Lists unconsumed commands for {@code runKey} in creation order, optionally filtered by
+     * {@code kind} when non-null.
+     */
+    default List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+        return List.of();
+    }
+
+    /**
+     * Marks the specified {@code commandIds} consumed under {@code fence} so retries remain
+     * idempotent and stale owners cannot consume another worker's commands.
+     */
+    default void markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        // Optional default no-op for minimal test stubs.
+    }
 }

@@ -13,7 +13,7 @@ import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
  *
  * @author kongweiguang
  */
-public interface LiveEventChannel {
+public interface LiveEventChannel extends AutoCloseable {
     /** Publishes one live run event envelope to active subscribers for {@code runKey}. */
     void publish(RunKey runKey, LiveRunEvent event);
 
@@ -23,4 +23,10 @@ public interface LiveEventChannel {
      * @return closeable registration handle whose {@code close()} detaches only this subscriber
      */
     AutoCloseable subscribe(RunKey runKey, EventSubscriber<LiveRunEvent> subscriber);
+
+    /** Releases any broker connections or listener threads owned by this channel. */
+    @Override
+    default void close() {
+        // Default no-op for in-process or externally managed channels.
+    }
 }

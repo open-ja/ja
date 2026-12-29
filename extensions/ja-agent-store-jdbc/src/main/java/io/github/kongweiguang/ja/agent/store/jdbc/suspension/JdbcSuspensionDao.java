@@ -7,14 +7,13 @@ import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcValues;
-import io.github.kongweiguang.ja.agent.suspension.ApprovalAnswer;
-import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
+import io.github.kongweiguang.ja.agent.store.transition.SuspensionTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
-import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionAnswer;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -23,7 +22,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -39,7 +37,7 @@ import java.util.Optional;
  */
 public final class JdbcSuspensionDao {
     /** Reserved actor identity accepted for trusted clock-driven suspension expirations. */
-    public static final String SYSTEM_EXPIRY_ACTOR = "system:expiry";
+    public static final String SYSTEM_EXPIRY_ACTOR = SuspensionTransitionRules.SYSTEM_EXPIRY_ACTOR;
 
     private static final String SELECT_BATCH_COLUMNS =
             "tenant_id, user_id, session_id, run_id, batch_id, revision, suspension_state, "
@@ -127,7 +125,7 @@ public final class JdbcSuspensionDao {
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
                     + "AND suspension_state IN ('OPEN', 'READY') LIMIT 1";
 
-    private static final String DUE_SELECT_BASE =
+    private static final String SUSPENSION_ITEM_JOIN_BASE =
             "SELECT i.tenant_id, i.user_id, i.session_id, i.run_id, i.batch_id, "
                     + "i.item_id, i.ordinal, i.intent_id, i.request_json, "
                     + "i.expires_at_ms, i.item_state, i.answer_json, i.actor, "
@@ -138,9 +136,27 @@ public final class JdbcSuspensionDao {
                     + "AND s.session_id = i.session_id AND s.run_id = i.run_id "
                     + "AND s.batch_id = i.batch_id "
                     + "WHERE s.suspension_state = 'OPEN' "
-                    + "AND i.item_state = 'PENDING' "
+                    + "AND i.item_state = 'PENDING' ";
+
+    private static final String DUE_SELECT_BASE =
+            SUSPENSION_ITEM_JOIN_BASE
                     + "AND i.expires_at_ms IS NOT NULL "
                     + "AND i.expires_at_ms <= ? ";
+
+    private static final String OPEN_BY_KIND_SELECT_BASE =
+            SUSPENSION_ITEM_JOIN_BASE
+                    + "AND i.item_kind = ? ";
+
+    private static final String DUE_CURSOR_AFTER_CLAUSE =
+            "AND (i.item_id > ? "
+                    + "OR (i.item_id = ? AND i.tenant_id > ?) "
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id > ?) "
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
+                    + "AND i.session_id > ?) "
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
+                    + "AND i.session_id = ? AND i.run_id > ?) "
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
+                    + "AND i.session_id = ? AND i.run_id = ? AND i.batch_id > ?)) ";
 
     private static final String DUE_ORDER =
             "ORDER BY i.item_id ASC, i.tenant_id ASC, i.user_id ASC, i.session_id ASC, "
@@ -150,17 +166,13 @@ public final class JdbcSuspensionDao {
             DUE_SELECT_BASE + DUE_ORDER;
 
     private static final String SELECT_DUE_AFTER =
-            DUE_SELECT_BASE
-                    + "AND (i.item_id > ? "
-                    + "OR (i.item_id = ? AND i.tenant_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
-                    + "AND i.session_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
-                    + "AND i.session_id = ? AND i.run_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
-                    + "AND i.session_id = ? AND i.run_id = ? AND i.batch_id > ?)) "
-                    + DUE_ORDER;
+            DUE_SELECT_BASE + DUE_CURSOR_AFTER_CLAUSE + DUE_ORDER;
+
+    private static final String SELECT_OPEN_BY_KIND =
+            OPEN_BY_KIND_SELECT_BASE + DUE_ORDER;
+
+    private static final String SELECT_OPEN_BY_KIND_AFTER =
+            OPEN_BY_KIND_SELECT_BASE + DUE_CURSOR_AFTER_CLAUSE + DUE_ORDER;
 
     private final JdbcCodec codec;
 
@@ -364,32 +376,8 @@ public final class JdbcSuspensionDao {
         List<DueSuspension> due = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, now.toEpochMilli());
-            if (after == null) {
-                statement.setInt(2, limit);
-            } else {
-                statement.setString(2, after.itemId());
-                statement.setString(3, after.itemId());
-                statement.setString(4, after.tenantId());
-                statement.setString(5, after.itemId());
-                statement.setString(6, after.tenantId());
-                statement.setString(7, after.userId());
-                statement.setString(8, after.itemId());
-                statement.setString(9, after.tenantId());
-                statement.setString(10, after.userId());
-                statement.setString(11, after.sessionId());
-                statement.setString(12, after.itemId());
-                statement.setString(13, after.tenantId());
-                statement.setString(14, after.userId());
-                statement.setString(15, after.sessionId());
-                statement.setString(16, after.runId());
-                statement.setString(17, after.itemId());
-                statement.setString(18, after.tenantId());
-                statement.setString(19, after.userId());
-                statement.setString(20, after.sessionId());
-                statement.setString(21, after.runId());
-                statement.setString(22, after.batchId());
-                statement.setInt(23, limit);
-            }
+            int limitParamIndex = after == null ? 2 : bindCursorAfter(statement, 2, after);
+            statement.setInt(limitParamIndex, limit);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     RunKey runKey = JdbcValues.readRunKey(rows);
@@ -400,6 +388,67 @@ public final class JdbcSuspensionDao {
             }
         }
         return List.copyOf(due);
+    }
+
+    /**
+     * Scans pending items of {@code kind} inside {@code OPEN} suspension batches via the
+     * {@code idx_ja_suspension_item_kind_state} composite index without touching {@code ja_session}.
+     */
+    public List<DueSuspension> findOpenByKind(
+            Connection connection, SuspensionKind kind, int limit, DueSuspensionCursor after)
+            throws SQLException {
+        Objects.requireNonNull(kind, "kind");
+        if (limit < 0) {
+            throw JaException.invalidArgument("limit cannot be negative");
+        }
+        if (limit == 0) {
+            return List.of();
+        }
+        String sql = after == null ? SELECT_OPEN_BY_KIND : SELECT_OPEN_BY_KIND_AFTER;
+        List<DueSuspension> matches = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, kind.name());
+            int limitParamIndex = after == null ? 2 : bindCursorAfter(statement, 2, after);
+            statement.setInt(limitParamIndex, limit);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    RunKey runKey = JdbcValues.readRunKey(rows);
+                    String batchId = rows.getString("batch_id");
+                    SuspensionItem item = readItem(rows);
+                    matches.add(new DueSuspension(runKey, batchId, item));
+                }
+            }
+        }
+        return List.copyOf(matches);
+    }
+
+    /** Binds the 21 composite cursor parameters and returns the next available parameter index. */
+    private static int bindCursorAfter(
+            PreparedStatement statement, int startIndex, DueSuspensionCursor after)
+            throws SQLException {
+        int i = startIndex;
+        statement.setString(i++, after.itemId());
+        statement.setString(i++, after.itemId());
+        statement.setString(i++, after.tenantId());
+        statement.setString(i++, after.itemId());
+        statement.setString(i++, after.tenantId());
+        statement.setString(i++, after.userId());
+        statement.setString(i++, after.itemId());
+        statement.setString(i++, after.tenantId());
+        statement.setString(i++, after.userId());
+        statement.setString(i++, after.sessionId());
+        statement.setString(i++, after.itemId());
+        statement.setString(i++, after.tenantId());
+        statement.setString(i++, after.userId());
+        statement.setString(i++, after.sessionId());
+        statement.setString(i++, after.runId());
+        statement.setString(i++, after.itemId());
+        statement.setString(i++, after.tenantId());
+        statement.setString(i++, after.userId());
+        statement.setString(i++, after.sessionId());
+        statement.setString(i++, after.runId());
+        statement.setString(i++, after.batchId());
+        return i;
     }
 
     private SuspensionBatch hydrate(Connection connection, BatchHeader header, boolean forUpdate)
@@ -453,7 +502,8 @@ public final class JdbcSuspensionDao {
 
     /**
      * Validates and applies one suspension submission or clock-driven expiry under the caller's
-     * {@code ja_session -> ja_run} row lock.
+     * {@code ja_session -> ja_run} row lock, delegating business rules to
+     * {@link SuspensionTransitionRules}.
      */
     public SuspensionSubmitResult submit(
             Connection connection,
@@ -462,118 +512,15 @@ public final class JdbcSuspensionDao {
             SuspensionSubmission submission,
             Instant now,
             boolean forUpdate) throws SQLException {
-        SuspensionBatch batch = findBatch(connection, runKey, batchId, forUpdate)
-                .orElseThrow(() -> JaException.suspensionConflict(
-                        "Unknown suspension batch: " + batchId));
-
-        for (SuspensionItem existing : batch.items()) {
-            if (submission.operationKey().equals(existing.operationKey())) {
-                if (existing.itemId().equals(submission.itemId())
-                        && Objects.equals(existing.answer(), submission.answer())
-                        && Objects.equals(existing.actor(), submission.actor())) {
-                    return new SuspensionSubmitResult(batch, existing, true, false);
-                }
-                throw JaException.suspensionConflict(
-                        "Operation key '" + submission.operationKey()
-                                + "' was already used with different submission payload");
-            }
+        SuspensionBatch batch = findBatch(connection, runKey, batchId, forUpdate).orElse(null);
+        SuspensionSubmitResult result =
+                SuspensionTransitionRules.applySubmit(runKey, batchId, batch, submission, now);
+        if (!result.idempotentReplay()) {
+            Instant decidedAt = result.item().decidedAt();
+            updateItem(connection, runKey, batchId, result.item(), decidedAt);
+            updateBatch(connection, result.batch(), decidedAt);
         }
-
-        if (batch.state() != SuspensionState.OPEN) {
-            throw JaException.suspensionConflict(
-                    "Suspension batch '" + batchId
-                            + "' is not accepting submissions in state " + batch.state());
-        }
-        if (submission.expectedRevision() != batch.revision()) {
-            throw JaException.suspensionConflict(
-                    "Suspension batch revision conflict: expected "
-                            + submission.expectedRevision()
-                            + " but actual is " + batch.revision());
-        }
-
-        int targetIndex = -1;
-        for (int index = 0; index < batch.items().size(); index++) {
-            if (batch.items().get(index).itemId().equals(submission.itemId())) {
-                targetIndex = index;
-                break;
-            }
-        }
-        if (targetIndex < 0) {
-            throw JaException.suspensionConflict(
-                    "Unknown suspension item '" + submission.itemId()
-                            + "' in batch " + batchId);
-        }
-
-        SuspensionItem current = batch.items().get(targetIndex);
-        if (current.isResolved()) {
-            throw JaException.suspensionConflict(
-                    "Suspension item '" + current.itemId() + "' is already resolved as "
-                            + current.state());
-        }
-        SuspensionAnswer answer = submission.answer();
-        if (answer.kind() != current.kind()) {
-            throw JaException.invalidArgument(
-                    "Answer kind " + answer.kind() + " does not match item request kind "
-                            + current.kind());
-        }
-
-        Instant effectiveExpiry = current.effectiveExpiresAt();
-        boolean expired = effectiveExpiry != null && !effectiveExpiry.isAfter(now);
-        boolean isExpiryActor = SYSTEM_EXPIRY_ACTOR.equals(submission.actor());
-        if (expired && !isExpiryActor) {
-            throw JaException.suspensionExpired(
-                    "Suspension item '" + current.itemId() + "' expired at "
-                            + effectiveExpiry);
-        }
-        if (!expired && isExpiryActor) {
-            throw JaException.suspensionConflict(
-                    "Cannot expire suspension item '" + current.itemId() + "' before "
-                            + effectiveExpiry);
-        }
-
-        ItemState nextItemState;
-        if (expired) {
-            nextItemState = ItemState.EXPIRED;
-        } else if (answer instanceof ApprovalAnswer approval) {
-            nextItemState = approval.approved() ? ItemState.ANSWERED : ItemState.DENIED;
-        } else if (answer instanceof InputSubmission || answer instanceof ChildWaitResult) {
-            nextItemState = ItemState.ANSWERED;
-        } else {
-            throw JaException.internalError(
-                    "Unsupported suspension answer type: " + answer.getClass().getName(), null);
-        }
-
-        current.state().transitionTo(nextItemState);
-        Instant decidedAt = now.truncatedTo(ChronoUnit.MILLIS);
-        SuspensionItem updatedItem = new SuspensionItem(
-                current.itemId(),
-                current.ordinal(),
-                current.intentId(),
-                current.request(),
-                current.expiresAt(),
-                nextItemState,
-                answer,
-                submission.actor(),
-                submission.operationKey(),
-                decidedAt);
-
-        List<SuspensionItem> updatedItems = new ArrayList<>(batch.items());
-        updatedItems.set(targetIndex, updatedItem);
-        boolean allResolved = updatedItems.stream().allMatch(SuspensionItem::isResolved);
-        SuspensionState nextBatchState = allResolved ? SuspensionState.READY : SuspensionState.OPEN;
-        Instant readyAt = allResolved ? decidedAt : batch.readyAt();
-        SuspensionBatch updatedBatch = new SuspensionBatch(
-                batch.batchId(),
-                batch.run(),
-                Math.addExact(batch.revision(), 1L),
-                nextBatchState,
-                updatedItems,
-                batch.createdAt(),
-                readyAt);
-
-        updateItem(connection, runKey, batchId, updatedItem, decidedAt);
-        updateBatch(connection, updatedBatch, decidedAt);
-        return new SuspensionSubmitResult(updatedBatch, updatedItem, false, allResolved);
+        return result;
     }
 
     /** Cancels one non-terminal suspension batch and all of its {@code PENDING} items in place. */

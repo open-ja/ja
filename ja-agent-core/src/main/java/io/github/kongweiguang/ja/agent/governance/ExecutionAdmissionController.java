@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  *
  * @author kongweiguang
  */
-public final class ExecutionAdmissionController {
+public class ExecutionAdmissionController implements ExecutionAdmissionPort {
     private static final Logger LOGGER = LoggerFactory.getLogger(ExecutionAdmissionController.class);
     private static final long POLL_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(25L);
 
@@ -65,8 +65,21 @@ public final class ExecutionAdmissionController {
     }
 
     /** Returns the admission policy enforced by this controller. */
+    @Override
     public ExecutionAdmissionPolicy policy() {
         return policy;
+    }
+
+    /**
+     * Adapts an arbitrary {@link ExecutionAdmissionPort} to the legacy concrete controller API so
+     * internal collaborators delegate through the supplied port without modifying their signatures.
+     */
+    public static ExecutionAdmissionController wrap(ExecutionAdmissionPort port) {
+        Objects.requireNonNull(port, "port");
+        if (port instanceof ExecutionAdmissionController controller) {
+            return controller;
+        }
+        return new DelegatingAdmissionController(port);
     }
 
     /**
@@ -78,6 +91,7 @@ public final class ExecutionAdmissionController {
      * @throws JaException with {@code CANCELLED} on cancellation or interruption, or {@code
      *     EXECUTION_REJECTED} when {@link ExecutionAdmissionPolicy#acquireTimeout()} expires
      */
+    @Override
     public AdmissionPermit acquireRun(String tenantId, CancellationToken cancellation) {
         return acquireRun(tenantId, cancellation, null);
     }
@@ -95,6 +109,7 @@ public final class ExecutionAdmissionController {
      *     BUDGET_EXCEEDED} when a caller-supplied {@code maxWait} expires, or {@code
      *     EXECUTION_REJECTED} when {@link ExecutionAdmissionPolicy#acquireTimeout()} expires
      */
+    @Override
     public AdmissionPermit acquireRun(
             String tenantId, CancellationToken cancellation, Duration maxWait) {
         Objects.requireNonNull(tenantId, "tenantId");
@@ -140,6 +155,7 @@ public final class ExecutionAdmissionController {
      * @param tenantId owning tenant partition identifier
      * @return idempotent permit when both quotas are immediately available, otherwise empty
      */
+    @Override
     public Optional<AdmissionPermit> tryAcquireRun(String tenantId) {
         Objects.requireNonNull(tenantId, "tenantId");
         if (tenantId.isBlank()) {
@@ -166,6 +182,7 @@ public final class ExecutionAdmissionController {
      * @throws JaException with {@code CANCELLED} on cancellation or interruption, or {@code
      *     EXECUTION_REJECTED} when {@link ExecutionAdmissionPolicy#acquireTimeout()} expires
      */
+    @Override
     public AdmissionPermit acquireTool(RunKey runKey, CancellationToken cancellation) {
         return acquireTool(runKey, cancellation, null);
     }
@@ -181,6 +198,7 @@ public final class ExecutionAdmissionController {
      * @throws JaException with {@code BUDGET_EXCEEDED} when the run deadline expires, or with
      *     {@code EXECUTION_REJECTED} when the admission policy timeout expires first
      */
+    @Override
     public AdmissionPermit acquireTool(
             RunKey runKey, CancellationToken cancellation, Duration remainingBudget) {
         Objects.requireNonNull(runKey, "runKey");
@@ -214,16 +232,19 @@ public final class ExecutionAdmissionController {
     }
 
     /** Returns the approximate count of currently active global run permits. */
+    @Override
     public int activeGlobalRuns() {
         return Math.max(0, policy.maxGlobalConcurrentRuns() - globalRuns.availablePermits());
     }
 
     /** Returns the approximate count of currently active global tool permits. */
+    @Override
     public int activeGlobalTools() {
         return Math.max(0, policy.maxGlobalConcurrentTools() - globalTools.availablePermits());
     }
 
     /** Returns the count of tenant semaphore entries currently retained by waiting or active runs. */
+    @Override
     public int activeTenantSlots() {
         return tenantRuns.size();
     }
@@ -234,6 +255,7 @@ public final class ExecutionAdmissionController {
      *
      * @param runKey completed run identifier, or {@code null} as a no-op
      */
+    @Override
     public void releaseRun(RunKey runKey) {
         if (runKey != null) {
             runTools.computeIfPresent(
@@ -405,5 +427,67 @@ public final class ExecutionAdmissionController {
     public interface AdmissionPermit extends AutoCloseable {
         @Override
         void close();
+    }
+
+    /** Thin forwarding adapter keeping legacy controller-typed internals on a custom port. */
+    private static final class DelegatingAdmissionController extends ExecutionAdmissionController {
+        private final ExecutionAdmissionPort delegate;
+
+        private DelegatingAdmissionController(ExecutionAdmissionPort delegate) {
+            super(delegate.policy());
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ExecutionAdmissionPolicy policy() {
+            return delegate.policy();
+        }
+
+        @Override
+        public AdmissionPermit acquireRun(String tenantId, CancellationToken cancellation) {
+            return delegate.acquireRun(tenantId, cancellation);
+        }
+
+        @Override
+        public AdmissionPermit acquireRun(
+                String tenantId, CancellationToken cancellation, Duration maxWait) {
+            return delegate.acquireRun(tenantId, cancellation, maxWait);
+        }
+
+        @Override
+        public Optional<AdmissionPermit> tryAcquireRun(String tenantId) {
+            return delegate.tryAcquireRun(tenantId);
+        }
+
+        @Override
+        public AdmissionPermit acquireTool(RunKey runKey, CancellationToken cancellation) {
+            return delegate.acquireTool(runKey, cancellation);
+        }
+
+        @Override
+        public AdmissionPermit acquireTool(
+                RunKey runKey, CancellationToken cancellation, Duration remainingBudget) {
+            return delegate.acquireTool(runKey, cancellation, remainingBudget);
+        }
+
+        @Override
+        public int activeGlobalRuns() {
+            return delegate.activeGlobalRuns();
+        }
+
+        @Override
+        public int activeGlobalTools() {
+            return delegate.activeGlobalTools();
+        }
+
+        @Override
+        public int activeTenantSlots() {
+            return delegate.activeTenantSlots();
+        }
+
+        @Override
+        public void releaseRun(RunKey runKey) {
+            delegate.releaseRun(runKey);
+        }
     }
 }

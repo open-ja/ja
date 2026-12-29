@@ -14,6 +14,9 @@ import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
@@ -38,6 +41,7 @@ import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonNull;
@@ -861,6 +865,101 @@ public final class JsonlAgentStore implements AgentStore {
         return List.copyOf(due);
     }
 
+    /**
+     * Scans pending items of {@code kind} inside {@code OPEN} batches across session logs ordered
+     * by {@link DueSuspensionCursor}.
+     *
+     * <p>Replays session files rather than caching an in-JVM index so multi-process writers
+     * sharing one directory remain strictly consistent under {@link FileLock}.
+     */
+    @Override
+    public List<DueSuspension> findOpenByKind(
+            SuspensionKind kind, int limit, DueSuspensionCursor after) {
+        Objects.requireNonNull(kind, "kind");
+        if (limit < 0) {
+            throw JaException.invalidArgument("limit cannot be negative");
+        }
+        if (limit == 0) {
+            return List.of();
+        }
+        List<DueSuspension> matches = new ArrayList<>();
+        for (Path path : sessionFiles()) {
+            withLock(path, () -> {
+                SessionState state = readVerifiedState(path);
+                if (state != null) {
+                    matches.addAll(state.findOpenByKind(kind, after));
+                }
+                return null;
+            });
+        }
+        matches.sort(Comparator.comparing(DueSuspensionCursor::of));
+        if (matches.size() > limit) {
+            return List.copyOf(matches.subList(0, limit));
+        }
+        return List.copyOf(matches);
+    }
+
+    /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */
+    @Override
+    public RunCommandAck enqueueCommand(RunCommand command) {
+        Objects.requireNonNull(command, "command");
+        Path path = fileFor(command.runKey().sessionKey());
+        return withLock(path, () -> {
+            Log log = readRequiredLog(path, command.runKey().sessionKey());
+            RunCommandAck ack = log.state().enqueueCommand(command);
+            if (!ack.duplicate()) {
+                writeLog(path, append(log.lines(), SessionStoreJson.runCommandLine(ack.command())));
+            }
+            return ack;
+        });
+    }
+
+    /** Lists unconsumed commands for {@code runKey} in deterministic creation order. */
+    @Override
+    public List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+        Objects.requireNonNull(runKey, "runKey");
+        Path path = fileFor(runKey.sessionKey());
+        return withLock(path, () -> {
+            SessionState state = readLog(path).state();
+            if (state == null) {
+                if (limit < 0) {
+                    throw JaException.invalidArgument("limit cannot be negative");
+                }
+                return List.<RunCommand>of();
+            }
+            verifyHeaderKey(state, runKey.sessionKey(), path);
+            return state.pollPendingCommands(runKey, kind, limit);
+        });
+    }
+
+    /** Marks the supplied command IDs consumed under an active verified execution fence. */
+    @Override
+    public void markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        Objects.requireNonNull(runKey, "runKey");
+        Objects.requireNonNull(fence, "fence");
+        Objects.requireNonNull(commandIds, "commandIds");
+        Objects.requireNonNull(now, "now");
+        if (commandIds.isEmpty()) {
+            return;
+        }
+        Path path = fileFor(runKey.sessionKey());
+        withLock(path, () -> {
+            Log log = readRequiredLog(path, runKey.sessionKey());
+            List<RunCommand> updated = log.state().markCommandsConsumed(runKey, fence, commandIds, now);
+            if (!updated.isEmpty()) {
+                List<String> updatedIds = updated.stream().map(RunCommand::commandId).toList();
+                writeLog(
+                        path,
+                        append(
+                                log.lines(),
+                                SessionStoreJson.runCommandsConsumedLine(
+                                        runKey.runId(), updatedIds, updated.getFirst().consumedAt())));
+            }
+            return null;
+        });
+    }
+
     /** Reads up to {@code limit} milestone journal events strictly after {@code afterCursor}. */
     @Override
     public List<JournalEvent> readAfter(RunKey runKey, long afterCursor, int limit) {
@@ -1217,6 +1316,19 @@ public final class JsonlAgentStore implements AgentStore {
                         SessionStoreJson.optionalBoolean(object, "clearCheckpoint"),
                         SessionStoreJson.optionalSuspensions(object),
                         SessionStoreJson.optionalJournalEvents(object));
+                yield current;
+            }
+            case "run-command" -> {
+                SessionState current = requireReplayState(state, path);
+                current.replayRunCommand(SessionStoreJson.decodeRunCommand(object));
+                yield current;
+            }
+            case "run-command-consumed" -> {
+                SessionState current = requireReplayState(state, path);
+                current.replayCommandsConsumed(
+                        SessionStoreJson.requiredString(object, "runId"),
+                        SessionStoreJson.requiredStringList(object, "commandIds"),
+                        Instant.ofEpochMilli(SessionStoreJson.requiredLong(object, "consumedAtMs")));
                 yield current;
             }
             default -> throw JaException.protocolError("Unknown JSONL record kind: " + kind);

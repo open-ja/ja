@@ -103,7 +103,8 @@ public final class JdbcRunDao {
      * {@code CANCELLED} while leaving the monotonic {@code generation} counter intact.
      */
     private static final String CONVERGE_CANCELLED =
-            "UPDATE ja_run SET run_state = 'CANCELLED', owner_id = NULL, lease_until_ms = NULL, "
+            "UPDATE ja_run SET run_state = 'CANCELLED', execution_phase = 'FINALIZE_RUN', "
+                    + "run_revision = run_revision + 1, owner_id = NULL, lease_until_ms = NULL, "
                     + "cancellation_json = ?, updated_at_ms = ?, completed_at_ms = ? "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
 

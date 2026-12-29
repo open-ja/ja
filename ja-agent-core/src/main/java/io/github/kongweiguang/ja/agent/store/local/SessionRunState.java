@@ -22,6 +22,9 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
@@ -63,6 +66,8 @@ final class SessionRunState {
     private final Map<SessionState.RunBatchKey, List<ToolIntent>> intents = new LinkedHashMap<>();
     private final Map<String, String> executionKeyOwners = new HashMap<>();
     private final Map<String, List<JournalEvent>> journal = new LinkedHashMap<>();
+    private final Map<String, List<RunCommand>> commands = new LinkedHashMap<>();
+    private final Map<RunCommandOpKey, String> commandOperations = new HashMap<>();
 
     SessionRunState(SessionTreeState tree, SessionSuspensionState suspensions) {
         this.tree = tree;
@@ -425,7 +430,7 @@ final class SessionRunState {
         boolean stateChanged = plan.targetState() != run.state();
         boolean intentAdded = plan.newlyRequested();
         List<SuspensionBatch> cancelledSuspensions = plan.closeOpenSuspension()
-                ? suspensions.cancelOpenSuspensions(runKey, request.actor(), now)
+                ? suspensions.cancelOpenSuspensions(runKey, plan.effectiveIntent().actor(), now)
                 : List.of();
 
         boolean clearCheckpoint = false;
@@ -867,8 +872,157 @@ final class SessionRunState {
                 || run.state() == RunState.CANCEL_REQUESTED;
     }
 
+    /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */
+    RunCommandAck enqueueCommand(RunCommand command) {
+        Objects.requireNonNull(command, "command");
+        SessionSnapshot snapshot = tree.snapshot();
+        RunKey runKey = command.runKey();
+        StoredRun run = runs.get(runKey.runId());
+        if (run == null || !run.key().equals(runKey)) {
+            throw new SessionConflictException(
+                    snapshot.sessionId(), "Unknown run: " + runKey.runId());
+        }
+        RunCommandOpKey opKey = new RunCommandOpKey(runKey.runId(), command.operationKey());
+        String existingCommandId = commandOperations.get(opKey);
+        if (existingCommandId != null) {
+            RunCommand existing = findCommand(runKey.runId(), existingCommandId);
+            if (existing != null
+                    && existing.kind() == command.kind()
+                    && Objects.equals(existing.payload(), command.payload())
+                    && Objects.equals(existing.actor(), command.actor())
+                    && Objects.equals(existing.reason(), command.reason())) {
+                return new RunCommandAck(existing, true, run.state());
+            }
+            throw new SessionConflictException(
+                    snapshot.sessionId(),
+                    "Command operation key '" + command.operationKey()
+                            + "' was already bound with a different command payload");
+        }
+        RunCommand stored = new RunCommand(
+                command.commandId(),
+                command.runKey(),
+                command.kind(),
+                command.operationKey(),
+                command.payload(),
+                command.actor(),
+                command.reason(),
+                command.createdAt().truncatedTo(ChronoUnit.MILLIS),
+                null);
+        List<RunCommand> runCommands =
+                commands.computeIfAbsent(runKey.runId(), ignored -> new ArrayList<>());
+        runCommands.add(stored);
+        commandOperations.put(opKey, stored.commandId());
+        return new RunCommandAck(stored, false, run.state());
+    }
+
+    /** Returns unconsumed commands ordered by creation timestamp then command identifier. */
+    List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+        Objects.requireNonNull(runKey, "runKey");
+        if (limit < 0) {
+            throw JaException.invalidArgument("limit cannot be negative");
+        }
+        if (limit == 0) {
+            return List.of();
+        }
+        List<RunCommand> runCommands = commands.get(runKey.runId());
+        if (runCommands == null || runCommands.isEmpty()) {
+            return List.of();
+        }
+        return runCommands.stream()
+                .filter(command -> !command.isConsumed())
+                .filter(command -> kind == null || command.kind() == kind)
+                .sorted(Comparator.comparing(RunCommand::createdAt)
+                        .thenComparing(RunCommand::commandId))
+                .limit(limit)
+                .toList();
+    }
+
+    /** Marks the supplied command IDs consumed under an active verified execution fence. */
+    List<RunCommand> markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        Objects.requireNonNull(runKey, "runKey");
+        Objects.requireNonNull(fence, "fence");
+        Objects.requireNonNull(commandIds, "commandIds");
+        Objects.requireNonNull(now, "now");
+        if (commandIds.isEmpty()) {
+            return List.of();
+        }
+        SessionSnapshot snapshot = tree.snapshot();
+        StoredRun run = runs.get(runKey.runId());
+        if (run == null || !run.key().equals(runKey)) {
+            throw new SessionConflictException(
+                    snapshot.sessionId(), "Unknown run: " + runKey.runId());
+        }
+        RunTransitionRules.verifyActiveFence(snapshot, run, fence, now);
+        List<RunCommand> runCommands = commands.get(runKey.runId());
+        if (runCommands == null || runCommands.isEmpty()) {
+            return List.of();
+        }
+        Instant consumedAt = now.truncatedTo(ChronoUnit.MILLIS);
+        Set<String> targetIds = Set.copyOf(commandIds);
+        List<RunCommand> updated = new ArrayList<>();
+        for (int index = 0; index < runCommands.size(); index++) {
+            RunCommand current = runCommands.get(index);
+            if (!current.isConsumed() && targetIds.contains(current.commandId())) {
+                RunCommand stamped = current.withConsumedAt(consumedAt);
+                runCommands.set(index, stamped);
+                updated.add(stamped);
+            }
+        }
+        return List.copyOf(updated);
+    }
+
+    /** Replays one {@code run-command} record from JSONL. */
+    void replayRunCommand(RunCommand command) {
+        Objects.requireNonNull(command, "command");
+        List<RunCommand> runCommands =
+                commands.computeIfAbsent(command.runKey().runId(), ignored -> new ArrayList<>());
+        RunCommandOpKey opKey = new RunCommandOpKey(
+                command.runKey().runId(), command.operationKey());
+        commandOperations.put(opKey, command.commandId());
+        for (int index = 0; index < runCommands.size(); index++) {
+            if (runCommands.get(index).commandId().equals(command.commandId())) {
+                runCommands.set(index, command);
+                return;
+            }
+        }
+        runCommands.add(command);
+    }
+
+    /** Replays one {@code run-command-consumed} record from JSONL. */
+    void replayCommandsConsumed(String runId, List<String> commandIds, Instant consumedAt) {
+        List<RunCommand> runCommands = commands.get(runId);
+        if (runCommands == null || runCommands.isEmpty() || commandIds.isEmpty()) {
+            return;
+        }
+        Set<String> targetIds = Set.copyOf(commandIds);
+        for (int index = 0; index < runCommands.size(); index++) {
+            RunCommand current = runCommands.get(index);
+            if (!current.isConsumed() && targetIds.contains(current.commandId())) {
+                runCommands.set(index, current.withConsumedAt(consumedAt));
+            }
+        }
+    }
+
+    private RunCommand findCommand(String runId, String commandId) {
+        List<RunCommand> runCommands = commands.get(runId);
+        if (runCommands == null) {
+            return null;
+        }
+        for (RunCommand candidate : runCommands) {
+            if (candidate.commandId().equals(commandId)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
     private static String intentOwnerId(ToolIntent intent) {
         return intent.run().runId() + ":" + intent.batchId() + ":" + intent.callIndex();
+    }
+
+    /** Composite key scoping command idempotency per run inside one session. */
+    private record RunCommandOpKey(String runId, String operationKey) {
     }
 
     /** Stored idempotency binding for outcome-resolution submissions. */

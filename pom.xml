@@ -180,6 +180,16 @@
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
+                <artifactId>ja-agent-sandbox-k8s</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.kongweiguang</groupId>
+                <artifactId>ja-agent-blob-s3</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.kongweiguang</groupId>
                 <artifactId>ja-agent-observability</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -432,6 +442,8 @@
         <module>extensions/ja-agent-observability</module>
         <module>extensions/ja-agent-workspace</module>
         <module>extensions/ja-agent-sandbox-docker</module>
+        <module>extensions/ja-agent-sandbox-k8s</module>
+        <module>extensions/ja-agent-blob-s3</module>
         <module>starters/ja-agent-spring-boot-starter</module>
         <module>starters/ja-agent-solon-starter</module>
         <module>ja-agent-testkit</module>

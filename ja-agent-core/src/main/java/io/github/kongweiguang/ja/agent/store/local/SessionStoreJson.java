@@ -1,12 +1,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.store.local;
 
+import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.agent.store.codec.StoreRecordCodec;
 
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
+import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
@@ -15,10 +19,14 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonNull;
+import io.github.kongweiguang.ja.ai.json.JsonNumber;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.ai.model.Message;
+import io.github.kongweiguang.ja.ai.model.UserMessage;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -161,6 +169,108 @@ final class SessionStoreJson {
         putSuspensions(builder, suspensions);
         putJournalEvents(builder, journalEvents);
         return toJson(builder.build());
+    }
+
+    /** Builds a {@code run-command} line persisting a newly enqueued durable command. */
+    static String runCommandLine(RunCommand command) {
+        JsonObject.Builder builder = JsonObject.builder()
+                .put("kind", "run-command")
+                .put("commandId", command.commandId())
+                .put("runKey", StoreRecordCodec.runKeyToJson(command.runKey()))
+                .put("commandKind", command.kind().name())
+                .put("operationKey", command.operationKey())
+                .put("createdAtMs", command.createdAt().toEpochMilli());
+        if (command.payload() != null) {
+            builder.put("payload", MessageCodec.toJson(command.payload()));
+        }
+        if (command.actor() != null) {
+            builder.put("actor", command.actor());
+        }
+        if (command.reason() != null) {
+            builder.put("reason", command.reason());
+        }
+        if (command.consumedAt() != null) {
+            builder.put("consumedAtMs", command.consumedAt().toEpochMilli());
+        }
+        return toJson(builder.build());
+    }
+
+    /** Builds a {@code run-command-consumed} line marking commands consumed under a fence. */
+    static String runCommandsConsumedLine(String runId, List<String> commandIds, Instant consumedAt) {
+        List<JsonValue> ids = new ArrayList<>(commandIds.size());
+        for (String commandId : commandIds) {
+            ids.add(new JsonString(commandId));
+        }
+        return toJson(JsonObject.builder()
+                .put("kind", "run-command-consumed")
+                .put("runId", runId)
+                .put("commandIds", JsonArray.of(ids))
+                .put("consumedAtMs", consumedAt.toEpochMilli())
+                .build());
+    }
+
+    /** Decodes a {@link RunCommand} from a {@code run-command} JSONL record. */
+    static RunCommand decodeRunCommand(JsonObject object) {
+        RunKey runKey = StoreRecordCodec.runKeyFromJson(object.get("runKey"));
+        RunCommandKind kind = RunCommandKind.valueOf(requiredString(object, "commandKind"));
+        JsonValue payloadValue = object.get("payload");
+        UserMessage payload = null;
+        if (payloadValue != null && !(payloadValue instanceof JsonNull)) {
+            Message decoded = MessageCodec.fromJson(payloadValue);
+            if (!(decoded instanceof UserMessage user)) {
+                throw JaException.protocolError("run-command payload must be a UserMessage");
+            }
+            payload = user;
+        }
+        Instant createdAt = Instant.ofEpochMilli(requiredLong(object, "createdAtMs"));
+        Long consumedAtMs = optionalLong(object, "consumedAtMs");
+        return new RunCommand(
+                requiredString(object, "commandId"),
+                runKey,
+                kind,
+                requiredString(object, "operationKey"),
+                payload,
+                optionalString(object, "actor"),
+                optionalString(object, "reason"),
+                createdAt,
+                consumedAtMs == null ? null : Instant.ofEpochMilli(consumedAtMs));
+    }
+
+    /** Decodes a required {@code commandIds} string array from a consumed-command log line. */
+    static List<String> requiredStringList(JsonObject object, String name) {
+        JsonValue value = object.get(name);
+        if (!(value instanceof JsonArray array)) {
+            throw JaException.protocolError("Expected array field: " + name);
+        }
+        List<String> result = new ArrayList<>(array.values().size());
+        for (JsonValue item : array.values()) {
+            if (!(item instanceof JsonString string)) {
+                throw JaException.protocolError("Expected string element in array: " + name);
+            }
+            result.add(string.value());
+        }
+        return List.copyOf(result);
+    }
+
+    /** Reads a required exact long field from a parsed JSONL object. */
+    static long requiredLong(JsonObject object, String name) {
+        JsonValue value = object.get(name);
+        if (!(value instanceof JsonNumber number)) {
+            throw JaException.protocolError("Expected integer field: " + name);
+        }
+        return number.value().longValueExact();
+    }
+
+    /** Reads an optional nullable long field from a parsed JSONL object. */
+    static Long optionalLong(JsonObject object, String name) {
+        JsonValue value = object.get(name);
+        if (value == null || value instanceof JsonNull) {
+            return null;
+        }
+        if (!(value instanceof JsonNumber number)) {
+            throw JaException.protocolError("Expected nullable integer field: " + name);
+        }
+        return number.value().longValueExact();
     }
 
     /** Reads a required string field from a parsed JSONL object. */

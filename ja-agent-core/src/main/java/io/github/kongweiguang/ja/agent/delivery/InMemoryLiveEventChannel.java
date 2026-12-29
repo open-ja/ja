@@ -86,6 +86,12 @@ public final class InMemoryLiveEventChannel implements LiveEventChannel {
         return buckets.size();
     }
 
+    /** Detaches all in-memory subscriber buckets so closed channels retain zero references. */
+    @Override
+    public void close() {
+        buckets.clear();
+    }
+
     /** Deactivates and removes one entry idempotently, pruning the map bucket when empty. */
     private boolean removeEntry(RunKey runKey, SubscriberEntry entry) {
         if (!entry.deactivate()) {

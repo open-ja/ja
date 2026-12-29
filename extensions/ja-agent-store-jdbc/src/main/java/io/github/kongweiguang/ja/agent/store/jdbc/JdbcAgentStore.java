@@ -24,6 +24,9 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunStateSummary;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.StoredOperation;
@@ -34,6 +37,7 @@ import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcCheckpointDao;
+import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcRunCommandDao;
 import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcRunCommitExecutor;
 import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcRunDao;
 import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcToolIntentDao;
@@ -47,6 +51,7 @@ import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
@@ -92,6 +97,7 @@ public final class JdbcAgentStore implements AgentStore {
     private final JdbcToolIntentDao intentDao;
     private final JdbcSuspensionDao suspensionDao;
     private final JdbcJournalDao journalDao;
+    private final JdbcRunCommandDao commandDao;
     private final JdbcMaintenanceDao maintenanceDao;
     private final JdbcRunCommitExecutor commitExecutor;
 
@@ -118,6 +124,7 @@ public final class JdbcAgentStore implements AgentStore {
         this.intentDao = new JdbcToolIntentDao(codec);
         this.suspensionDao = new JdbcSuspensionDao(codec);
         this.journalDao = new JdbcJournalDao(codec);
+        this.commandDao = new JdbcRunCommandDao(codec);
         this.maintenanceDao = new JdbcMaintenanceDao(sessionDao);
         this.commitExecutor = new JdbcRunCommitExecutor(
                 sessionDao,
@@ -760,6 +767,86 @@ public final class JdbcAgentStore implements AgentStore {
                 dataSource,
                 "find due suspensions",
                 connection -> suspensionDao.findDue(connection, now, limit, after));
+    }
+
+    /**
+     * Scans pending items of {@code kind} inside {@code OPEN} batches via the
+     * {@code idx_ja_suspension_item_kind_state} composite index without scanning {@code ja_session}.
+     */
+    @Override
+    public List<DueSuspension> findOpenByKind(
+            SuspensionKind kind, int limit, DueSuspensionCursor after) {
+        Objects.requireNonNull(kind, "kind");
+        return JdbcTransactions.read(
+                dataSource,
+                "find open suspensions by kind",
+                connection -> suspensionDao.findOpenByKind(connection, kind, limit, after));
+    }
+
+    /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */
+    @Override
+    public RunCommandAck enqueueCommand(RunCommand command) {
+        Objects.requireNonNull(command, "command");
+        return JdbcTransactions.execute(dataSource, "enqueue run command", connection -> {
+            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            RunKey runKey = command.runKey();
+            SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
+            StoredRun run = runDao.lockRun(connection, runKey, forUpdate)
+                    .orElseThrow(() -> new SessionConflictException(
+                            session.sessionId(), "Unknown run: " + runKey.runId()))
+                    .run();
+            Optional<RunCommand> existing =
+                    commandDao.findByOperationKey(connection, runKey, command.operationKey());
+            if (existing.isPresent()) {
+                RunCommand prior = existing.get();
+                if (prior.kind() == command.kind()
+                        && Objects.equals(prior.payload(), command.payload())
+                        && Objects.equals(prior.actor(), command.actor())
+                        && Objects.equals(prior.reason(), command.reason())) {
+                    return new RunCommandAck(prior, true, run.state());
+                }
+                throw new SessionConflictException(
+                        session.sessionId(),
+                        "Command operation key '" + command.operationKey()
+                                + "' was already bound with a different command payload");
+            }
+            RunCommand stored = commandDao.insert(connection, command);
+            return new RunCommandAck(stored, false, run.state());
+        });
+    }
+
+    /** Lists unconsumed commands for {@code runKey} in deterministic creation order. */
+    @Override
+    public List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+        Objects.requireNonNull(runKey, "runKey");
+        return JdbcTransactions.read(
+                dataSource,
+                "poll pending run commands",
+                connection -> commandDao.pollPending(connection, runKey, kind, limit));
+    }
+
+    /** Marks the supplied command IDs consumed under an active verified execution fence. */
+    @Override
+    public void markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        Objects.requireNonNull(runKey, "runKey");
+        Objects.requireNonNull(fence, "fence");
+        Objects.requireNonNull(commandIds, "commandIds");
+        Objects.requireNonNull(now, "now");
+        if (commandIds.isEmpty()) {
+            return;
+        }
+        JdbcTransactions.execute(dataSource, "mark run commands consumed", connection -> {
+            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
+            StoredRun run = runDao.lockRun(connection, runKey, forUpdate)
+                    .orElseThrow(() -> new SessionConflictException(
+                            session.sessionId(), "Unknown run: " + runKey.runId()))
+                    .run();
+            RunTransitionRules.verifyActiveFence(session, run, fence, now);
+            commandDao.markConsumed(connection, runKey, commandIds, now);
+            return null;
+        });
     }
 
     /** Reads up to {@code limit} milestone journal events strictly after {@code afterCursor}. */

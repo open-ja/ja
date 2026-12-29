@@ -48,6 +48,9 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.StoredOperation;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
@@ -72,6 +75,7 @@ import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionService;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
@@ -664,8 +668,12 @@ class Phase10LifecycleHardeningTest {
                 parkedCp,
                 List.of()));
 
-        // Restarting a runtime with autoRecovery=false triggers reconcileOpenChildWaits() -> tryWakeChildWait.
+        // With autoRecovery=false, startup must not scan sessions; explicit reconcileOpenChildWaits()
+        // uses SuspensionStore.findOpenByKind(CHILD_WAIT) to wake the batch.
         try (AgentRuntime restarted = buildRuntime("rt-restarted", store, clock, provider, profile, false)) {
+            assertEquals(SuspensionState.OPEN,
+                    store.findBatch(parentRunKey, batchId).orElseThrow().state());
+            restarted.reconcileOpenChildWaits();
             SuspensionBatch updated = store.findBatch(parentRunKey, batchId).orElseThrow();
             assertTrue(updated.state() == SuspensionState.READY
                     || updated.state() == SuspensionState.CONSUMED);
@@ -848,6 +856,9 @@ class Phase10LifecycleHardeningTest {
         clock.advance(Duration.ofSeconds(30L));
 
         try (AgentRuntime restarted = buildRuntime("rt-overdue-reconcile", store, clock, provider, profile, false)) {
+            assertEquals(SuspensionState.OPEN,
+                    store.findBatch(parentRunKey, batchId).orElseThrow().state());
+            restarted.reconcileOpenChildWaits();
             SuspensionBatch updated = store.findBatch(parentRunKey, batchId).orElseThrow();
             assertTrue(updated.state() == SuspensionState.READY
                     || updated.state() == SuspensionState.CONSUMED);
@@ -953,6 +964,7 @@ class Phase10LifecycleHardeningTest {
 
         try (AgentRuntime restarted = buildRuntime(
                 "rt-overdue-retry", flakyStore, clock, provider, profile, false)) {
+            restarted.reconcileOpenChildWaits();
             Phase9TestFixtures.awaitUntil(
                     "overdue startup child wait retries past transient expiry failure",
                     () -> expirySubmitAttempts.get() >= 2
@@ -1075,6 +1087,7 @@ class Phase10LifecycleHardeningTest {
 
         try (AgentRuntime restarted = buildRuntime(
                 "rt-sibling-cw", flakyStore, clock, provider, profile, false)) {
+            restarted.reconcileOpenChildWaits();
             Phase9TestFixtures.awaitUntil(
                     "item A retries and expires while batch stays open for sibling B",
                     () -> itemAExpiryAttempts.get() >= 2
@@ -1174,6 +1187,7 @@ class Phase10LifecycleHardeningTest {
 
         try (AgentRuntime restarted = buildRuntime(
                 "rt-wait-until-only", countingStore, clock, provider, profile, false)) {
+            restarted.reconcileOpenChildWaits();
             clock.advance(Duration.ofSeconds(1L));
             Phase9TestFixtures.awaitUntil(
                     "waitUntil-only CHILD_WAIT expires cleanly",
@@ -1958,6 +1972,28 @@ class Phase10LifecycleHardeningTest {
         @Override
         public List<DueSuspension> findDue(Instant now, int limit, DueSuspensionCursor after) {
             return delegate.findDue(now, limit, after);
+        }
+
+        @Override
+        public List<DueSuspension> findOpenByKind(
+                SuspensionKind kind, int limit, DueSuspensionCursor after) {
+            return delegate.findOpenByKind(kind, limit, after);
+        }
+
+        @Override
+        public RunCommandAck enqueueCommand(RunCommand command) {
+            return delegate.enqueueCommand(command);
+        }
+
+        @Override
+        public List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+            return delegate.pollPendingCommands(runKey, kind, limit);
+        }
+
+        @Override
+        public void markCommandsConsumed(
+                RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+            delegate.markCommandsConsumed(runKey, fence, commandIds, now);
         }
 
         @Override

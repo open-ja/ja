@@ -23,6 +23,7 @@ import io.github.kongweiguang.ja.agent.governance.CostEstimator;
 import io.github.kongweiguang.ja.agent.governance.CostPolicy;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionController;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPolicy;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPort;
 import io.github.kongweiguang.ja.agent.governance.LoopGuardPolicy;
 import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
@@ -112,7 +113,6 @@ public final class AgentRuntime implements AutoCloseable {
         try {
             rt.lifecycleManager().registerOpenInstance();
             rt.reconciliationService().startReconcileLoop();
-            rt.reconciliationService().reconcileOpenChildWaits();
             if (rt.autoRecovery()) {
                 rt.recoveryScanner().start();
             }
@@ -309,6 +309,7 @@ public final class AgentRuntime implements AutoCloseable {
     public LoopGuardPolicy loopGuardPolicy() { return rt.loopGuardPolicy(); }
     public PromptCachePolicy promptCachePolicy() { return rt.promptCachePolicy(); }
     public ExecutionAdmissionPolicy admissionPolicy() { return rt.admissionPolicy(); }
+    public ExecutionAdmissionPort admissionPort() { return rt.admissionPort(); }
     public ExecutionAdmissionController admissionController() { return rt.admissionController(); }
     public QueueDrainMode steeringMode() { return rt.steeringMode(); }
     public QueueDrainMode followUpMode() { return rt.followUpMode(); }

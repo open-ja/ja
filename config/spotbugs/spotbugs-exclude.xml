@@ -646,4 +646,46 @@
         <Field name="pendingQueue"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+    <!-- Shared thread-safe RunExecutionStore service ports mirror SessionStore exclusions above. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.delivery.EventDelivery"/>
+        <Field name="runStore"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.delivery.EventDelivery"/>
+        <Field name="runStore"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.internal.RunEngine$Dependencies"/>
+        <Field name="runExecutionStore"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.internal.RunEngine$Dependencies"/>
+        <Field name="runExecutionStore"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+    <!-- ManagedSandboxWorkspace and provider expose shared service ports, matching DockerWorkspace. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.workspace.sandbox.ManagedSandboxWorkspace"/>
+        <Field name="files"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.workspace.sandbox.ManagedSandboxWorkspaceProvider"/>
+        <Field name="stateStore"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.sandbox.docker.DockerSandboxSession"/>
+        <Field name="files"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.sandbox.k8s.KubernetesSandboxSession"/>
+        <Field name="files"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
 </FindBugsFilter>

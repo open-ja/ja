@@ -18,6 +18,7 @@ import io.github.kongweiguang.ja.agent.extension.ExtensionRegistry;
 import io.github.kongweiguang.ja.agent.governance.CostEstimator;
 import io.github.kongweiguang.ja.agent.governance.CostPolicy;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPolicy;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPort;
 import io.github.kongweiguang.ja.agent.governance.LoopGuardPolicy;
 import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
@@ -120,6 +121,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     LoopGuardPolicy loopGuardPolicy = LoopGuardPolicy.defaults();
     PromptCachePolicy promptCachePolicy = PromptCachePolicy.off();
     ExecutionAdmissionPolicy admissionPolicy = ExecutionAdmissionPolicy.defaults();
+    ExecutionAdmissionPort admissionPort;
     PendingQueuePolicy pendingQueuePolicy = PendingQueuePolicy.defaults();
     QueueDrainMode steeringMode = QueueDrainMode.ONE_AT_A_TIME;
     QueueDrainMode followUpMode = QueueDrainMode.ONE_AT_A_TIME;
@@ -452,6 +454,16 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     /** Sets the concurrency admission policy governing runs and tool invocations. */
     public B admissionPolicy(ExecutionAdmissionPolicy value) {
         admissionPolicy = Objects.requireNonNull(value, "admissionPolicy");
+        return self();
+    }
+
+    /**
+     * Supplies a custom {@link ExecutionAdmissionPort} (for example a distributed Redis semaphore
+     * adapter). When omitted, {@link AgentRuntime} instantiates the single-node
+     * {@code ExecutionAdmissionController} using {@link #admissionPolicy(ExecutionAdmissionPolicy)}.
+     */
+    public B admissionPort(ExecutionAdmissionPort value) {
+        admissionPort = Objects.requireNonNull(value, "admissionPort");
         return self();
     }
 

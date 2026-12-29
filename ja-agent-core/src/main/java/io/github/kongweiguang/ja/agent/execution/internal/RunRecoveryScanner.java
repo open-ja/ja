@@ -79,6 +79,7 @@ public final class RunRecoveryScanner implements AutoCloseable {
     private final OperationalMetrics operationalMetrics;
     private final Runnable beginAdmission;
     private final Runnable endAdmission;
+    private final Runnable childWaitReconciler;
     private final AtomicInteger lastBacklogCount = new AtomicInteger();
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
@@ -247,6 +248,50 @@ public final class RunRecoveryScanner implements AutoCloseable {
             OperationalMetrics operationalMetrics,
             Runnable beginAdmission,
             Runnable endAdmission) {
+        this(
+                runExecutionStore,
+                sessionStore,
+                suspensionStore,
+                suspensionService,
+                recoveryValidator,
+                ownerId,
+                leaseDuration,
+                scanInterval,
+                shutdownTimeout,
+                pageSize,
+                clock,
+                admissionController,
+                claimHandler,
+                rejectionListener,
+                operationalMetrics,
+                beginAdmission,
+                endAdmission,
+                null);
+    }
+
+    /**
+     * Creates a scanner with optional drain-admission hooks and an indexed {@code CHILD_WAIT}
+     * reconciliation callback executed on each sweep when {@code autoRecovery} is enabled.
+     */
+    public RunRecoveryScanner(
+            RunExecutionStore runExecutionStore,
+            SessionStore sessionStore,
+            SuspensionStore suspensionStore,
+            SuspensionService suspensionService,
+            RecoveryValidator recoveryValidator,
+            String ownerId,
+            Duration leaseDuration,
+            Duration scanInterval,
+            Duration shutdownTimeout,
+            int pageSize,
+            Clock clock,
+            ExecutionAdmissionController admissionController,
+            ClaimedRunHandler claimHandler,
+            BiConsumer<RunKey, RecoveryValidationResult.Rejected> rejectionListener,
+            OperationalMetrics operationalMetrics,
+            Runnable beginAdmission,
+            Runnable endAdmission,
+            Runnable childWaitReconciler) {
         this.runExecutionStore = Objects.requireNonNull(runExecutionStore, "runExecutionStore");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore");
         this.suspensionStore = Objects.requireNonNull(suspensionStore, "suspensionStore");
@@ -275,6 +320,9 @@ public final class RunRecoveryScanner implements AutoCloseable {
         this.endAdmission = endAdmission == null ? () -> {
             // Optional drain barrier omitted.
         } : endAdmission;
+        this.childWaitReconciler = childWaitReconciler == null ? () -> {
+            // Optional child-wait reconciliation hook omitted.
+        } : childWaitReconciler;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofVirtual().name("ja-recovery-scanner-", 0L).factory());
     }
@@ -317,6 +365,9 @@ public final class RunRecoveryScanner implements AutoCloseable {
         long startNanos = System.nanoTime();
         Instant scanNow = clock.instant();
         int expired = expireSuspensionsQuietly(scanNow);
+        if (!closed.get() && !paused.get()) {
+            reconcileChildWaitsQuietly();
+        }
         int scanned = 0;
         int claimed = 0;
         int rejected = 0;
@@ -504,6 +555,15 @@ public final class RunRecoveryScanner implements AutoCloseable {
         } catch (RuntimeException error) {
             LOGGER.warn("Due suspension expiry sweep failed: {}", safeMessage(error));
             return 0;
+        }
+    }
+
+    /** Isolates indexed child-wait reconciliation failures so run recovery continues. */
+    private void reconcileChildWaitsQuietly() {
+        try {
+            childWaitReconciler.run();
+        } catch (RuntimeException error) {
+            LOGGER.warn("Open child-wait reconciliation sweep failed: {}", safeMessage(error));
         }
     }
 

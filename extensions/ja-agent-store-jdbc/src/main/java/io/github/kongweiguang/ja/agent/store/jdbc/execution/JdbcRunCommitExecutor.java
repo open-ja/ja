@@ -34,10 +34,12 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Coordinates atomic {@link RunCommit} state transitions across the JDBC sub-DAOs inside a
@@ -232,10 +234,6 @@ public final class JdbcRunCommitExecutor {
             Instant now) throws SQLException {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.nextPhase());
-        RunState nextState = c.targetState() != null ? c.targetState() : run.state();
-        if (nextState != run.state()) {
-            run.state().transitionTo(nextState);
-        }
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
         List<SessionEntry> entries = entryDao.validateEntries(
                 connection, session, session.version(), session.tipEntryId(), c.entries().entries());
@@ -299,15 +297,14 @@ public final class JdbcRunCommitExecutor {
                 connection, session, session.version(), session.tipEntryId(), c.entries().entries());
         List<ToolIntent> sortedIntents = RunTransitionRules.validateIntentsForRun(run.key(), c.intents());
         RunTransitionRules.verifyPrepareToolBatch(run, c, sortedIntents);
-        if (!sortedIntents.isEmpty()) {
-            String batchId = sortedIntents.getFirst().batchId();
-            if (!intentDao.findBatch(connection, run.key(), batchId).isEmpty()) {
+        Set<String> checkedBatchIds = new HashSet<>();
+        for (ToolIntent intent : sortedIntents) {
+            if (checkedBatchIds.add(intent.batchId())
+                    && !intentDao.findBatch(connection, run.key(), intent.batchId()).isEmpty()) {
                 throw JaException.invalidArgument(
-                        "ToolIntent batch '" + batchId + "' is already prepared for run '"
+                        "ToolIntent batch '" + intent.batchId() + "' is already prepared for run '"
                                 + run.runId() + "'");
             }
-        }
-        for (ToolIntent intent : sortedIntents) {
             if (intentDao.isExecutionKeyOwnedByOther(connection, intent)) {
                 throw JaException.invalidArgument(
                         "Duplicate tool intent executionKey: " + intent.executionKey());

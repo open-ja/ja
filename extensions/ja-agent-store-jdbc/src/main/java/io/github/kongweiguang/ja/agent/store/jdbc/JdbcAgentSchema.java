@@ -60,6 +60,8 @@ public final class JdbcAgentSchema {
     public static final String SUSPENSION_ITEM_TABLE = "ja_suspension_item";
     /** Milestone-only durable run event journal (never stores token deltas). */
     public static final String RUN_EVENT_TABLE = "ja_run_event";
+    /** Durable per-run control command queue (steer, follow-up, pause, resume). */
+    public static final String RUN_COMMAND_TABLE = "ja_run_command";
 
     /**
      * Removed {@code 0.3.x} table names that must never coexist with the clean-slate 1.0 schema.
@@ -267,6 +269,20 @@ public final class JdbcAgentSchema {
             largeJson("payload_json", false),
             bigint("created_at_ms", false));
 
+    private static final List<ColumnSpec> RUN_COMMAND_COLUMNS = List.of(
+            varchar("tenant_id", TENANT_ID_WIDTH, false),
+            varchar("user_id", USER_ID_WIDTH, false),
+            varchar("session_id", SESSION_ID_WIDTH, false),
+            varchar("run_id", RUN_ID_WIDTH, false),
+            varchar("command_id", ENTRY_ID_WIDTH, false),
+            varchar("command_kind", STATE_WIDTH, false),
+            varchar("operation_key", OPERATION_KEY_WIDTH, false),
+            largeJson("payload_json", true),
+            varchar("actor", ACTOR_WIDTH, true),
+            largeJson("reason", true),
+            bigint("created_at_ms", false),
+            bigint("consumed_at_ms", true));
+
     private static final List<String> SESSION_KEY_COLS =
             List.of("tenant_id", "user_id", "session_id");
     private static final List<String> RUN_KEY_COLS =
@@ -389,9 +405,13 @@ public final class JdbcAgentSchema {
                             "fk_ja_suspension_item_batch",
                             SUSPENSION_TABLE,
                             SUSPENSION_KEY_COLS)),
-                    List.of(new IndexSpec(
-                            "idx_ja_suspension_item_due",
-                            List.of("item_state", "expires_at_ms")))),
+                    List.of(
+                            new IndexSpec(
+                                    "idx_ja_suspension_item_due",
+                                    List.of("item_state", "expires_at_ms")),
+                            new IndexSpec(
+                                    "idx_ja_suspension_item_kind_state",
+                                    List.of("item_kind", "item_state", "item_id")))),
             new TableSpec(
                     RUN_EVENT_TABLE,
                     RUN_EVENT_COLUMNS,
@@ -400,7 +420,21 @@ public final class JdbcAgentSchema {
                     List.of(sameNameFk("fk_ja_run_event_run", RUN_TABLE, RUN_KEY_COLS)),
                     List.of(new IndexSpec(
                             "idx_ja_run_event_created",
-                            List.of("created_at_ms")))));
+                            List.of("created_at_ms")))),
+            new TableSpec(
+                    RUN_COMMAND_TABLE,
+                    RUN_COMMAND_COLUMNS,
+                    List.of("tenant_id", "user_id", "session_id", "run_id", "command_id"),
+                    List.of(new UniqueSpec(
+                            "uk_ja_run_command_opkey",
+                            List.of("tenant_id", "user_id", "session_id",
+                                    "run_id", "operation_key"))),
+                    List.of(sameNameFk("fk_ja_run_command_run", RUN_TABLE, RUN_KEY_COLS)),
+                    List.of(new IndexSpec(
+                            "idx_ja_run_command_pending",
+                            List.of("tenant_id", "user_id", "session_id",
+                                    "run_id", "consumed_at_ms", "command_kind",
+                                    "created_at_ms")))));
 
     private static final Map<String, TableSpec> TABLES_BY_NAME = indexTables(TABLES);
     private static final List<String> ALL_TABLES = TABLES.stream().map(TableSpec::name).toList();

@@ -28,6 +28,7 @@ import io.github.kongweiguang.ja.agent.governance.CostEstimator;
 import io.github.kongweiguang.ja.agent.governance.CostPolicy;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionController;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPolicy;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPort;
 import io.github.kongweiguang.ja.agent.governance.LoopGuardPolicy;
 import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
@@ -136,6 +137,7 @@ final class RuntimeAssembler {
             CompactionStrategy compactionStrategy, RunBudget defaultBudget,
             ToolExecutionPolicy toolExecutionPolicy, LoopGuardPolicy loopGuardPolicy,
             PromptCachePolicy promptCachePolicy, ExecutionAdmissionPolicy admissionPolicy,
+            ExecutionAdmissionPort admissionPort,
             ExecutionAdmissionController admissionController, PendingQueuePolicy pendingQueuePolicy,
             QueueDrainMode steeringMode, QueueDrainMode followUpMode, int maxTurns,
             ToolOutputProjector toolOutputProjector, ThinkingLevel thinkingLevel,
@@ -387,8 +389,11 @@ final class RuntimeAssembler {
             LoopGuardPolicy loopGuardPolicy = builder.loopGuardPolicy;
             PromptCachePolicy promptCachePolicy = builder.promptCachePolicy;
             ExecutionAdmissionPolicy admissionPolicy = builder.admissionPolicy;
+            ExecutionAdmissionPort admissionPort = builder.admissionPort != null
+                    ? builder.admissionPort
+                    : new ExecutionAdmissionController(admissionPolicy, operationalMetrics);
             ExecutionAdmissionController admissionController =
-                    new ExecutionAdmissionController(admissionPolicy, operationalMetrics);
+                    ExecutionAdmissionController.wrap(admissionPort);
             PendingQueuePolicy pendingQueuePolicy = builder.pendingQueuePolicy;
             QueueDrainMode steeringMode = builder.steeringMode;
             QueueDrainMode followUpMode = builder.followUpMode;
@@ -671,7 +676,8 @@ final class RuntimeAssembler {
                     reconciliationService::logRecoveryRejection,
                     operationalMetrics,
                     lifecycleManager::beginAdmission,
-                    lifecycleManager::endAdmission);
+                    lifecycleManager::endAdmission,
+                    reconciliationService::reconcileOpenChildWaits);
             createdRecoveryScanner = recoveryScanner;
             RuntimeDiagnostics diagnostics = new RuntimeDiagnostics(
                     resolvedInstanceId,
@@ -709,7 +715,7 @@ final class RuntimeAssembler {
                     maxSubscriptionLifetime, wireCodec, eventDelivery, ownsEventDelivery,
                     contextBudget, contextPolicy, tokenEstimator, maxTokens, temperature,
                     compactionStrategy, defaultBudget, toolExecutionPolicy, loopGuardPolicy,
-                    promptCachePolicy, admissionPolicy, admissionController, pendingQueuePolicy,
+                    promptCachePolicy, admissionPolicy, admissionPort, admissionController, pendingQueuePolicy,
                     steeringMode, followUpMode, maxTurns, toolOutputProjector, thinkingLevel,
                     schemaValidator, approvalPolicy, clock, attachmentLimits, attachmentPolicy,
                     outputContracts, subRunPolicy, builder.enableAskUserTool,

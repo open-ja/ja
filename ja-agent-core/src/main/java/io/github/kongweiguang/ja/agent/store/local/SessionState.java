@@ -19,6 +19,9 @@ import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -28,6 +31,7 @@ import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.time.Clock;
@@ -323,6 +327,39 @@ final class SessionState {
     /** Collects overdue pending suspension items in {@code OPEN} batches strictly after {@code after}. */
     synchronized List<DueSuspension> findDue(Instant now, DueSuspensionCursor after) {
         return suspensions.findDue(now, after);
+    }
+
+    /** Collects pending items of {@code kind} inside {@code OPEN} batches strictly after {@code after}. */
+    synchronized List<DueSuspension> findOpenByKind(SuspensionKind kind, DueSuspensionCursor after) {
+        return suspensions.findOpenByKind(kind, after);
+    }
+
+    /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */
+    synchronized RunCommandAck enqueueCommand(RunCommand command) {
+        return runs.enqueueCommand(command);
+    }
+
+    /** Lists unconsumed commands for {@code runKey} in deterministic creation order. */
+    synchronized List<RunCommand> pollPendingCommands(
+            RunKey runKey, RunCommandKind kind, int limit) {
+        return runs.pollPendingCommands(runKey, kind, limit);
+    }
+
+    /** Marks the supplied command IDs consumed under an active verified execution fence. */
+    synchronized List<RunCommand> markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        return runs.markCommandsConsumed(runKey, fence, commandIds, now);
+    }
+
+    /** Replays one {@code run-command} record from JSONL. */
+    synchronized void replayRunCommand(RunCommand command) {
+        runs.replayRunCommand(command);
+    }
+
+    /** Replays one {@code run-command-consumed} record from JSONL. */
+    synchronized void replayCommandsConsumed(
+            String runId, List<String> commandIds, Instant consumedAt) {
+        runs.replayCommandsConsumed(runId, commandIds, consumedAt);
     }
 
     /** Atomically starts a new run or replays an already-bound idempotent operation. */
