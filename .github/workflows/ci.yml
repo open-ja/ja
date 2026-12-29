@@ -176,6 +176,8 @@ jobs:
           ), f"{expected_name}: expected >=1 tests with 0 skipped/failures/errors, got {actual}"
           print(f"[REDIS] {expected_name} {actual}")
           PY
+
+  mysql-it:
     name: DB04 - MySQL 8.4 integration tests
     runs-on: ubuntu-latest
     services:
