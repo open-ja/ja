@@ -33,6 +33,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
@@ -486,7 +487,7 @@ final class ExternalSuspensionStoreContract {
                 null,
                 null,
                 null,
-                T0);
+                T0, ToolOrigin.local(), null);
     }
 
     /** Creates one {@link ExternalCallRequest} fixture. */

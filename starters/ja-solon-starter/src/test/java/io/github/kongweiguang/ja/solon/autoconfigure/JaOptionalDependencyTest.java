@@ -21,7 +21,7 @@ import org.noear.solon.core.Props;
  *
  * @author kongweiguang
  */
-class JaAgentOptionalDependencyTest {
+class JaOptionalDependencyTest {
 
     /** Hides optional package prefixes and confirms core runtime and delivery assembly succeed. */
     @Test
@@ -38,7 +38,9 @@ class JaAgentOptionalDependencyTest {
                         "io.micrometer.",
                         "org.noear.solon.web.sse."));
 
-        AppContext ctx = new AppContext(filtered, new Props());
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        AppContext ctx = new AppContext(filtered, props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         ctx.start();

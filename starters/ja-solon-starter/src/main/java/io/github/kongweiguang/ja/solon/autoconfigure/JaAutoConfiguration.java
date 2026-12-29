@@ -35,6 +35,7 @@ import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.DefaultApprovalArgumentProjector;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
@@ -111,8 +112,6 @@ public final class JaAutoConfiguration {
             "io.github.kongweiguang.ja.store.local.LocalStorageBundle";
     private static final String LOCAL_BLOB_STORE_CLASS =
             "io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore";
-    private static final String JSONL_STORE_CLASS =
-            "io.github.kongweiguang.ja.store.local.JsonlAgentStore";
     private static final String EPHEMERAL_BLOB_STORE_WARNING =
             "Ja is using ephemeral InMemoryAttachmentBlobStore; attachment binaries will NOT survive "
                     + "restart. Add ja-store-local or enable ja-blob-s3 for persistence.";
@@ -120,6 +119,12 @@ public final class JaAutoConfiguration {
             "io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore";
     private static final String S3_OPTIONS_CLASS =
             "io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions";
+    private static final String REDIS_LIVE_EVENT_CHANNEL_CLASS =
+            "io.github.kongweiguang.ja.redis.RedisLiveEventChannel";
+    private static final String REDIS_EXECUTION_ADMISSION_CLASS =
+            "io.github.kongweiguang.ja.redis.RedisExecutionAdmission";
+    private static final String JEDIS_POOL_CLASS =
+            "redis.clients.jedis.JedisPool";
     private static final String MCP_EXTENSION_CLASS =
             "io.github.kongweiguang.ja.mcp.McpExtension";
     private static final String DOCKER_SANDBOX_PROVIDER_CLASS =
@@ -200,14 +205,37 @@ public final class JaAutoConfiguration {
             context.wrapAndPut(AttachmentBlobStore.class, blobStore);
         }
 
-        LiveEventChannel liveEventChannel = context.getBean(LiveEventChannel.class);
-        if (liveEventChannel == null) {
-            liveEventChannel = new InMemoryLiveEventChannel();
-            context.wrapAndPut(LiveEventChannel.class, liveEventChannel);
-        }
-
         registerOptionalObservability(context, properties);
         registerOptionalTracing(context, properties);
+
+        LiveEventChannel liveEventChannel = context.getBean(LiveEventChannel.class);
+        ExecutionAdmission executionAdmission = context.getBean(ExecutionAdmission.class);
+        boolean useRedisLiveEvents = liveEventChannel == null
+                && properties.getRedis().isEnabled()
+                && properties.getRedis().isLiveEventsEnabled();
+        boolean useRedisAdmission = executionAdmission == null
+                && properties.getRedis().isEnabled()
+                && properties.getRedis().isAdmissionEnabled();
+        if ((useRedisLiveEvents || useRedisAdmission) && !isRedisAvailable(context.getClassLoader())) {
+            throw new IllegalStateException(
+                    "ja.agent.redis.enabled=true requires ja-redis on the classpath "
+                            + "(or custom LiveEventChannel/ExecutionAdmission beans)");
+        }
+        if (useRedisLiveEvents || useRedisAdmission) {
+            JaRedisAutoConfiguration.resolveOrCreateOptions(context, properties);
+            JaRedisAutoConfiguration.resolveOrCreatePool(context, properties, ownedCloseables);
+        }
+        if (liveEventChannel == null) {
+            liveEventChannel = useRedisLiveEvents
+                    ? JaRedisAutoConfiguration.createLiveEventChannel(context, properties, ownedCloseables)
+                    : new InMemoryLiveEventChannel();
+            context.wrapAndPut(LiveEventChannel.class, liveEventChannel);
+        }
+        if (useRedisAdmission) {
+            executionAdmission = JaRedisAutoConfiguration.createExecutionAdmission(
+                    context, properties, ownedCloseables);
+            context.wrapAndPut(ExecutionAdmission.class, executionAdmission);
+        }
 
         AgentRuntime runtime = context.getBean(AgentRuntime.class);
         if (runtime == null) {
@@ -305,7 +333,7 @@ public final class JaAutoConfiguration {
         }
         if (allowLocalBlobFallback && ClassUtil.loadClass(loader, LOCAL_BLOB_STORE_CLASS) != null) {
             return JaLocalStoreAutoConfiguration.openLocalBlobStore(
-                    storageProperties, properties, ownedCloseables);
+                    storageProperties, ownedCloseables);
         }
         LOGGER.warn(EPHEMERAL_BLOB_STORE_WARNING);
         return new InMemoryAttachmentBlobStore();
@@ -313,8 +341,8 @@ public final class JaAutoConfiguration {
 
     /**
      * Resolves the default {@link AgentStore} following {@code jdbc > local > ephemeral} priority
-     * while honoring legacy {@code ja.agent.store.type} overrides and logging an explicit warning
-     * before falling back to transient {@link InMemoryAgentStore}.
+     * from {@code ja.storage.mode}, logging an explicit warning before falling back to transient
+     * {@link InMemoryAgentStore}.
      */
     private static AgentStore resolveDefaultAgentStore(
             AppContext context,
@@ -324,14 +352,12 @@ public final class JaAutoConfiguration {
             AttachmentBlobStore existingBlobStore,
             Deque<AutoCloseable> ownedCloseables) {
         ClassLoader loader = context.getClassLoader();
-        JaProperties.StoreProperties store = properties.getStore();
-        JaProperties.StoreType legacyType = store.getType();
+        JaStorageProperties.Mode mode = storageProperties.getMode();
 
-        if (legacyType == JaProperties.StoreType.JDBC
-                || (legacyType == null && storageProperties.getMode() == JaStorageProperties.Mode.JDBC)) {
+        if (mode == JaStorageProperties.Mode.JDBC) {
             if (!isJdbcAvailable(loader)) {
                 throw new IllegalStateException(
-                        "ja.storage.mode=jdbc / ja.agent.store.type=jdbc requires ja-store-jdbc on "
+                        "ja.storage.mode=jdbc requires ja-store-jdbc on "
                                 + "the classpath (or a custom AgentStore bean)");
             }
             AttachmentBlobStore blobStore = existingBlobStore;
@@ -340,30 +366,20 @@ public final class JaAutoConfiguration {
                         context, properties, storageProperties, true, ownedCloseables);
                 context.wrapAndPut(AttachmentBlobStore.class, blobStore);
             }
-            return JaJdbcStoreAutoConfiguration.create(context, properties, clock, blobStore);
+            return JaJdbcStoreAutoConfiguration.create(context, storageProperties, clock, blobStore);
         }
 
-        if (legacyType == JaProperties.StoreType.JSONL) {
-            if (ClassUtil.loadClass(loader, JSONL_STORE_CLASS) == null) {
-                throw new IllegalStateException(
-                        "ja.agent.store.type=jsonl requires ja-store-local on the classpath "
-                                + "(or a custom AgentStore bean)");
-            }
-            return JaLocalStoreAutoConfiguration.createJsonlStore(store.getDirectory(), clock);
-        }
-
-        if (legacyType == JaProperties.StoreType.LOCAL
-                || (legacyType == null && storageProperties.getMode() == JaStorageProperties.Mode.LOCAL)) {
+        if (mode == JaStorageProperties.Mode.LOCAL) {
             if (ClassUtil.loadClass(loader, LOCAL_BUNDLE_CLASS) == null) {
                 throw new IllegalStateException(
-                        "ja.storage.mode=local / ja.agent.store.type=local requires ja-store-local on "
+                        "ja.storage.mode=local requires ja-store-local on "
                                 + "the classpath (or a custom AgentStore bean)");
             }
             return JaLocalStoreAutoConfiguration.registerBundle(
                     context, storageProperties, properties, clock, existingBlobStore, ownedCloseables);
         }
 
-        if (legacyType == null && storageProperties.getMode() == JaStorageProperties.Mode.AUTO) {
+        if (mode == JaStorageProperties.Mode.AUTO) {
             if (isJdbcAvailable(loader) && hasDataSourceBean(context, loader)) {
                 AttachmentBlobStore blobStore = existingBlobStore;
                 if (blobStore == null) {
@@ -371,7 +387,7 @@ public final class JaAutoConfiguration {
                             context, properties, storageProperties, true, ownedCloseables);
                     context.wrapAndPut(AttachmentBlobStore.class, blobStore);
                 }
-                return JaJdbcStoreAutoConfiguration.create(context, properties, clock, blobStore);
+                return JaJdbcStoreAutoConfiguration.create(context, storageProperties, clock, blobStore);
             }
             if (ClassUtil.loadClass(loader, LOCAL_BUNDLE_CLASS) != null) {
                 return JaLocalStoreAutoConfiguration.registerBundle(
@@ -388,6 +404,12 @@ public final class JaAutoConfiguration {
         return ClassUtil.loadClass(loader, JDBC_DATA_SOURCE_CLASS) != null
                 && ClassUtil.loadClass(loader, JDBC_STORE_CLASS) != null
                 && ClassUtil.loadClass(loader, JDBC_SCHEMA_CLASS) != null;
+    }
+
+    private static boolean isRedisAvailable(ClassLoader loader) {
+        return ClassUtil.loadClass(loader, REDIS_LIVE_EVENT_CHANNEL_CLASS) != null
+                && ClassUtil.loadClass(loader, REDIS_EXECUTION_ADMISSION_CLASS) != null
+                && ClassUtil.loadClass(loader, JEDIS_POOL_CLASS) != null;
     }
 
     private static boolean hasDataSourceBean(AppContext context, ClassLoader loader) {
@@ -471,7 +493,7 @@ public final class JaAutoConfiguration {
                     subrun.getMaxDepth(),
                     subrun.getMaxConcurrentChildren(),
                     subrun.isInheritAttachments(),
-                    subrun.getAllowedTools());
+                    subrun.getAllowedTools(), true);
             context.wrapAndPut(SubRunPolicy.class, subRunPolicy);
         }
 
@@ -599,7 +621,8 @@ public final class JaAutoConfiguration {
 
     /**
      * Wires custom or auto-created {@link ToolOutputStore} and {@link ToolOutputProjector} beans,
-     * activating {@code InMemoryToolOutputStore} with configured offload thresholds when enabled.
+     * preferring stateless {@link BlobToolOutputStore} when a persistent {@link AttachmentBlobStore}
+     * is registered and otherwise activating bounded {@link InMemoryToolOutputStore}.
      */
     private static void configureToolOutputOffload(
             AppContext context,
@@ -610,9 +633,14 @@ public final class JaAutoConfiguration {
                 properties.getToolOutput().getOffload();
         ToolOutputStore toolOutputStore = context.getBean(ToolOutputStore.class);
         if (toolOutputStore == null && offload.isEnabled()) {
-            Clock storeClock = clock != null ? clock : Clock.systemUTC();
-            toolOutputStore = new InMemoryToolOutputStore(
-                    offload.getMaxEntries(), offload.getMaxTotalBytes(), storeClock);
+            AttachmentBlobStore blobStore = context.getBean(AttachmentBlobStore.class);
+            if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {
+                toolOutputStore = new BlobToolOutputStore(blobStore);
+            } else {
+                Clock storeClock = clock != null ? clock : Clock.systemUTC();
+                toolOutputStore = new InMemoryToolOutputStore(
+                        offload.getMaxEntries(), offload.getMaxTotalBytes(), storeClock);
+            }
             context.wrapAndPut(ToolOutputStore.class, toolOutputStore);
         }
         if (toolOutputStore != null) {

@@ -12,17 +12,20 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 /**
- * Restart-durable local filesystem {@link AttachmentBlobStore} partitioned by SHA-256 tenant,
- * user, and session digests.
+ * Restart-durable local filesystem {@link AttachmentBlobStore} partitioned by a single
+ * length-prefixed SHA-256 tenant/user/session digest.
  *
  * <p>Raw attachment bytes live at
- * {@code {blobsDir}/{sha256(tenant)}/{sha256(user)}/{sha256(session)}/{attachmentId}} and are
- * published atomically through same-directory temporary files. A sibling metadata sidecar under
+ * {@code {blobsDir}/{sha256(len:tenant|len:user|len:session)}/{attachmentId}} and are
+ * published atomically through same-directory temporary files, avoiding deeply nested hash paths
+ * that risk Windows {@code MAX_PATH} limits. A sibling metadata sidecar under
  * {@code .ja-meta/{attachmentId}} records declared byte length and SHA-256 digest so reads detect
  * disk corruption or tampering even without re-supplying {@link AttachmentRef}.
  *
@@ -154,6 +157,24 @@ public final class LocalFileAttachmentBlobStore implements AttachmentBlobStore {
     }
 
     /**
+     * Computes the deterministic SHA-256 partitioned storage key matching {@link #put}, returning
+     * {@link Optional#empty()} when {@code objectId} is not a safe single path segment.
+     */
+    @Override
+    public Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId) {
+        ensureOpen();
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        Objects.requireNonNull(objectId, "objectId");
+        String safeId;
+        try {
+            safeId = LocalPathHasher.validateSafeSegment(objectId, "objectId");
+        } catch (IllegalArgumentException | SecurityException invalid) {
+            return Optional.empty();
+        }
+        return Optional.of(LocalPathHasher.sessionRelativePrefix(sessionKey) + safeId);
+    }
+
+    /**
      * Deletes one attachment blob and its integrity sidecar after verifying session ownership.
      * Missing files succeed idempotently.
      */
@@ -173,6 +194,48 @@ public final class LocalFileAttachmentBlobStore implements AttachmentBlobStore {
             } catch (IOException error) {
                 throw new SessionStorageException(
                         "Cannot delete local attachment blob: " + storageKey, error);
+            }
+        });
+    }
+
+    /**
+     * Deletes every regular blob file and matching {@code .ja-meta} sidecar inside
+     * {@code sessionKey}'s partition whose filename starts with {@code objectIdPrefix}.
+     *
+     * <p>Missing session directories or non-matching prefixes succeed idempotently, and the
+     * metadata subdirectory itself is always skipped so prefix deletion cannot remove unrelated
+     * sidecars or sibling attachment categories.
+     */
+    @Override
+    public void deleteByPrefix(SessionKey sessionKey, String objectIdPrefix) {
+        ensureOpen();
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        String safePrefix = LocalPathHasher.validateSafeSegment(objectIdPrefix, "objectIdPrefix");
+        Path sessionDir = LocalPathHasher.sessionDirectory(rootDir, sessionKey);
+
+        LocalAtomicFiles.withStripeLock(sessionDir, () -> {
+            ensureOpen();
+            if (!Files.isDirectory(sessionDir)) {
+                return;
+            }
+            try {
+                List<String> matchingNames;
+                try (Stream<Path> entries = Files.list(sessionDir)) {
+                    matchingNames = entries
+                            .filter(Files::isRegularFile)
+                            .map(Path::getFileName)
+                            .filter(Objects::nonNull)
+                            .map(Path::toString)
+                            .filter(name -> !META_DIRECTORY_NAME.equals(name) && name.startsWith(safePrefix))
+                            .toList();
+                }
+                for (String name : matchingNames) {
+                    Files.deleteIfExists(sessionDir.resolve(name));
+                    Files.deleteIfExists(metaFileFor(sessionDir, name));
+                }
+            } catch (IOException error) {
+                throw new SessionStorageException(
+                        "Cannot delete local attachment blobs by prefix: " + safePrefix, error);
             }
         });
     }

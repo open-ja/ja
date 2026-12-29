@@ -26,7 +26,9 @@ class JaObservabilityAutoConfigurationTest {
     /** Wires ObservabilityMiddleware into AgentRuntime when MeterRegistry is present. */
     @Test
     void wiresObservabilityMiddlewareWhenMeterRegistryIsPresent() {
-        AppContext ctx = new AppContext(new Props());
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         ctx.wrapAndPut(MeterRegistry.class, new SimpleMeterRegistry());
@@ -48,7 +50,9 @@ class JaObservabilityAutoConfigurationTest {
     /** Degrades cleanly to metrics-only when ObservationRegistry is absent. */
     @Test
     void degradesWithoutObservationRegistry() {
-        AppContext ctx = new AppContext(new Props());
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         ctx.wrapAndPut(MeterRegistry.class, new SimpleMeterRegistry());
@@ -67,6 +71,7 @@ class JaObservabilityAutoConfigurationTest {
     @Test
     void backsOffWhenDisabledOrRegistryMissing() {
         Props disabled = new Props();
+        disabled.setProperty("ja.storage.mode", "ephemeral");
         disabled.setProperty("ja.agent.observability.enabled", "false");
         AppContext disabledCtx = new AppContext(disabled);
         JaSolonPlugin disabledPlugin = new JaSolonPlugin();
@@ -82,7 +87,9 @@ class JaObservabilityAutoConfigurationTest {
             disabledPlugin.stop();
         }
 
-        AppContext noRegistryCtx = new AppContext(new Props());
+        Props noRegistryProps = new Props();
+        noRegistryProps.setProperty("ja.storage.mode", "ephemeral");
+        AppContext noRegistryCtx = new AppContext(noRegistryProps);
         JaSolonPlugin noRegistryPlugin = new JaSolonPlugin();
         noRegistryPlugin.start(noRegistryCtx);
         noRegistryCtx.start();
@@ -102,7 +109,9 @@ class JaObservabilityAutoConfigurationTest {
         ObservabilityMiddleware custom = JaObservability.create(
                 registry, ObservationRegistry.NOOP, JaObservabilityOptions.builder().build());
 
-        AppContext ctx = new AppContext(new Props());
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         ctx.wrapAndPut(MeterRegistry.class, registry);

@@ -53,7 +53,7 @@ class DockerSandboxProviderTest {
             calls.add(List.copyOf(argv));
             String out = "cid-" + ids.incrementAndGet() + "\n";
             return new DockerCliRunner.DockerCliResult(
-                    0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L));
+                    0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L), null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -126,14 +126,14 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "reuse-cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L));
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L), null);
             }
             if ("inspect".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, "true\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L));
+                        0, "true\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                    0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -171,14 +171,14 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L));
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L), null);
             }
             if ("inspect".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, "false\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L));
+                        0, "false\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                    0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -208,10 +208,10 @@ class DockerSandboxProviderTest {
                 capturedMaxBytes.set(maxBytes);
                 createdName.set(valueAfterFlag(argv, "--name"));
                 return new DockerCliRunner.DockerCliResult(
-                        0, "cid-trunc\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, true, Duration.ZERO);
+                        0, "cid-trunc\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, true, Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
         try (DockerSandboxProvider provider = new DockerSandboxProvider(
                 DockerSandboxOptions.builder("alpine:3.20").build(), truncatedRunner)) {
@@ -231,7 +231,7 @@ class DockerSandboxProviderTest {
                 throw JaException.cancelled("aborted during docker run");
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
         try (DockerSandboxProvider provider = new DockerSandboxProvider(
                 DockerSandboxOptions.builder("alpine:3.20").build(), cancelledRunner)) {
@@ -248,10 +248,10 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 createdName.set(valueAfterFlag(argv, "--name"));
                 return new DockerCliRunner.DockerCliResult(
-                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(1L));
+                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(1L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
         try (DockerSandboxProvider provider = new DockerSandboxProvider(
                 DockerSandboxOptions.builder("alpine:3.20").build(), timeoutRunner)) {
@@ -267,7 +267,7 @@ class DockerSandboxProviderTest {
     void distinctProvidersHaveUniqueInstanceIdsAndStrictUtf8SessionHashing() {
         DockerCliRunner noop = (argv, stdin, timeout, maxBytes, cancel) ->
                 new DockerCliRunner.DockerCliResult(
-                        0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                        0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         try (DockerSandboxProvider p1 = new DockerSandboxProvider(
                         DockerSandboxOptions.builder("alpine:3.20").build(), noop);
                 DockerSandboxProvider p2 = new DockerSandboxProvider(
@@ -288,10 +288,10 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "eph-cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L));
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ofMillis(1L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                    0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -321,7 +321,7 @@ class DockerSandboxProviderTest {
     void policyFingerprintTracksOptionsAndPolicyChanges() {
         DockerCliRunner noop = (argv, stdin, timeout, maxBytes, cancel) ->
                 new DockerCliRunner.DockerCliResult(
-                        0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                        0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         DockerSandboxProvider p1 = new DockerSandboxProvider(
                 DockerSandboxOptions.builder("alpine:3.20").build(), noop);
         DockerSandboxProvider p2 = new DockerSandboxProvider(
@@ -352,10 +352,10 @@ class DockerSandboxProviderTest {
                 }
                 String out = "cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20").build();
@@ -387,14 +387,14 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "ref-cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("inspect".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, "true\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, "true\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -459,11 +459,11 @@ class DockerSandboxProviderTest {
                             "image pull failed".getBytes(StandardCharsets.UTF_8),
                             false,
                             false,
-                            Duration.ZERO);
+                            Duration.ZERO, null);
                 }
                 String out = "cap-cid-" + runCount.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if (("rm".equals(argv.get(1)) || "inspect".equals(argv.get(1)))
                     && failedRunName.get() != null
@@ -474,7 +474,7 @@ class DockerSandboxProviderTest {
                         ("Error: No such container: " + failedRunName.get()).getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             if (("rm".equals(argv.get(1)) || "inspect".equals(argv.get(1))) && daemonDown.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -483,10 +483,10 @@ class DockerSandboxProviderTest {
                         "cannot connect to the docker daemon".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -560,10 +560,10 @@ class DockerSandboxProviderTest {
                 if (timeoutNextRun.getAndSet(false)) {
                     ambiguousName.set(valueAfterFlag(argv, "--name"));
                     return new DockerCliRunner.DockerCliResult(
-                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(1L));
+                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(1L), null);
                 }
                 return new DockerCliRunner.DockerCliResult(
-                        0, "recovered-cid\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, "recovered-cid\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if (("rm".equals(argv.get(1)) || "inspect".equals(argv.get(1))) && daemonDown.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -572,10 +572,10 @@ class DockerSandboxProviderTest {
                         "cannot connect to the docker daemon".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -624,7 +624,7 @@ class DockerSandboxProviderTest {
                     throw new UncheckedIOException(new IOException("socket reset"));
                 }
                 return new DockerCliRunner.DockerCliResult(
-                        0, "absent-recovered-cid\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, "absent-recovered-cid\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("rm".equals(argv.get(1)) && failRm.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -633,7 +633,7 @@ class DockerSandboxProviderTest {
                         "Error response from daemon: conflict".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             if ("inspect".equals(argv.get(1)) && inspectReportsAbsent.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -642,10 +642,10 @@ class DockerSandboxProviderTest {
                         ("Error: No such object: " + argv.get(2)).getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         try (DockerSandboxProvider provider = new DockerSandboxProvider(options, inspectFake)) {
@@ -699,10 +699,10 @@ class DockerSandboxProviderTest {
                             "executable file not found".getBytes(StandardCharsets.UTF_8),
                             false,
                             false,
-                            Duration.ZERO);
+                            Duration.ZERO, null);
                 }
                 return new DockerCliRunner.DockerCliResult(
-                        0, "rm-recovered-cid\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, "rm-recovered-cid\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("rm".equals(argv.get(1)) && failRm.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -711,7 +711,7 @@ class DockerSandboxProviderTest {
                         "Error response from daemon: cannot remove container".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             if ("inspect".equals(argv.get(1)) && failInspect.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -720,10 +720,10 @@ class DockerSandboxProviderTest {
                         "cannot connect to the docker daemon".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         try (DockerSandboxProvider provider = new DockerSandboxProvider(options, rmRecoveryFake)) {
@@ -773,7 +773,7 @@ class DockerSandboxProviderTest {
                             "executable file not found".getBytes(StandardCharsets.UTF_8),
                             false,
                             false,
-                            Duration.ZERO);
+                            Duration.ZERO, null);
                 }
                 return new DockerCliRunner.DockerCliResult(
                         0,
@@ -781,7 +781,7 @@ class DockerSandboxProviderTest {
                         new byte[0],
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             if ("rm".equals(argv.get(1)) && failRm.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -790,7 +790,7 @@ class DockerSandboxProviderTest {
                         "Error response from daemon: conflict".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             if ("inspect".equals(argv.get(1)) && inspectReportsAbsent.get()) {
                 return new DockerCliRunner.DockerCliResult(
@@ -799,10 +799,10 @@ class DockerSandboxProviderTest {
                         ("Error: No such object: " + argv.get(2)).getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         try (DockerSandboxProvider provider = new DockerSandboxProvider(options, inspectRecoveryFake)) {
@@ -861,10 +861,10 @@ class DockerSandboxProviderTest {
                 }
                 String out = "conc-cid-" + id + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -922,7 +922,7 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "disc-cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("exec".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
@@ -931,10 +931,10 @@ class DockerSandboxProviderTest {
                         "Cannot connect to the Docker daemon".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ofMillis(10L));
+                        Duration.ofMillis(10L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -977,14 +977,14 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "lru-cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("inspect".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, "true\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, "true\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")
@@ -1023,19 +1023,19 @@ class DockerSandboxProviderTest {
             if ("run".equals(argv.get(1))) {
                 String out = "taint-cid-" + ids.incrementAndGet() + "\n";
                 return new DockerCliRunner.DockerCliResult(
-                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, out.getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("exec".equals(argv.get(1)) && argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                 // Kill confirmation fails.
                 return new DockerCliRunner.DockerCliResult(
-                        1, new byte[0], "kill failed".getBytes(StandardCharsets.UTF_8), false, false, Duration.ZERO);
+                        1, new byte[0], "kill failed".getBytes(StandardCharsets.UTF_8), false, false, Duration.ZERO, null);
             }
             if ("exec".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
-                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20").build();
@@ -1081,7 +1081,7 @@ class DockerSandboxProviderTest {
                         new byte[0],
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             if ("ps".equals(argv.get(1))) {
                 String line = "cid-9\tja-sandbox-abc\tns-a\towner-x\thash-1\trunning\n";
@@ -1091,10 +1091,10 @@ class DockerSandboxProviderTest {
                         new byte[0],
                         false,
                         false,
-                        Duration.ZERO);
+                        Duration.ZERO, null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20")

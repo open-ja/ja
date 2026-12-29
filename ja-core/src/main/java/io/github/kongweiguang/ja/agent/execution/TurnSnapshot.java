@@ -46,28 +46,6 @@ public record TurnSnapshot(
     }
 
     /**
-     * Backward-compatible 6-arg constructor leaving {@code executableTools} unrestricted and
-     * {@code returnDirectRequested} unset.
-     */
-    public TurnSnapshot(
-            int turnIndex,
-            String attemptId,
-            ModelRef model,
-            String requestFingerprint,
-            boolean visibleOutputEmitted,
-            int overflowRecoveryAttempts) {
-        this(
-                turnIndex,
-                attemptId,
-                model,
-                requestFingerprint,
-                visibleOutputEmitted,
-                overflowRecoveryAttempts,
-                null,
-                false);
-    }
-
-    /**
      * Creates an initial snapshot for a turn before request planning or model dispatch.
      *
      * @param turnIndex zero-based turn ordinal

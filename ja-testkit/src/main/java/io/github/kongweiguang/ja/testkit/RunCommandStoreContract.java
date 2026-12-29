@@ -163,6 +163,95 @@ final class RunCommandStoreContract {
         RunCommandAck afterConsumeDup = reopenedAfterConsume.enqueueCommand(duplicateSteer1);
         Assertions.assertTrue(afterConsumeDup.duplicate());
         Assertions.assertTrue(afterConsumeDup.command().isConsumed());
+
+        // FinishRun(COMPLETED) must fail with conflict while pending STEER/FOLLOW_UP commands exist.
+        StoredRun runABeforeFinish = reopenedAfterConsume.findRun(runA).orElseThrow();
+        StoredRun completedA = new StoredRun(
+                runA,
+                RunState.COMPLETED,
+                ExecutionPhase.FINALIZE_RUN,
+                runABeforeFinish.revision(),
+                null,
+                runABeforeFinish.firstEntryId(),
+                runABeforeFinish.finalEntryId(),
+                runABeforeFinish.profile(),
+                runABeforeFinish.accounting(),
+                null,
+                null,
+                null,
+                null,
+                0,
+                null,
+                null,
+                null,
+                runABeforeFinish.createdAt(),
+                now.plusSeconds(2L),
+                now.plusSeconds(2L));
+        Assertions.assertThrows(
+                SessionConflictException.class,
+                () -> reopenedAfterConsume.commit(new RunCommit.FinishRun(
+                        runA,
+                        runABeforeFinish.revision(),
+                        runABeforeFinish.firstEntryId(),
+                        fence,
+                        EntryBatch.of(List.of()),
+                        completedA,
+                        null,
+                        null,
+                        null,
+                        List.of())));
+
+        // Once pending STEER/FOLLOW_UP commands are consumed, FinishRun(COMPLETED) succeeds.
+        reopenedAfterConsume.markCommandsConsumed(
+                runA, fence, List.of("cmd-s2", "cmd-f1"), now.plusSeconds(2L));
+        reopenedAfterConsume.commit(new RunCommit.FinishRun(
+                runA,
+                runABeforeFinish.revision(),
+                runABeforeFinish.firstEntryId(),
+                fence,
+                EntryBatch.of(List.of()),
+                completedA,
+                null,
+                null,
+                null,
+                List.of()));
+
+        // STEER/FOLLOW_UP against a terminal run must reject without inserting orphan rows.
+        RunCommand postTerminalSteer = new RunCommand(
+                "cmd-s-terminal",
+                runA,
+                RunCommandKind.STEER,
+                "op-s-terminal",
+                steer1Payload,
+                "alice",
+                null,
+                now.plusSeconds(3L),
+                null);
+        Assertions.assertThrows(
+                SessionConflictException.class,
+                () -> reopenedAfterConsume.enqueueCommand(postTerminalSteer));
+        Assertions.assertTrue(
+                reopenedAfterConsume.pollPendingCommands(runA, RunCommandKind.STEER, 10).isEmpty());
+
+        // STEER/FOLLOW_UP against a cancel-requested run must reject without inserting orphan rows.
+        reopenedAfterConsume.requestCancel(
+                new io.github.kongweiguang.ja.agent.store.CancelRequest(
+                        runB, "op-cancel-b", "alice", "stop"));
+        RunCommand postCancelFollowUp = new RunCommand(
+                "cmd-f-cancelled",
+                runB,
+                RunCommandKind.FOLLOW_UP,
+                "op-f-cancelled",
+                followPayload,
+                "alice",
+                null,
+                now.plusSeconds(3L),
+                null);
+        Assertions.assertThrows(
+                SessionConflictException.class,
+                () -> reopenedAfterConsume.enqueueCommand(postCancelFollowUp));
+        Assertions.assertTrue(
+                reopenedAfterConsume.pollPendingCommands(runB, RunCommandKind.FOLLOW_UP, 10).isEmpty());
     }
 
     /** Starts a run in {@link RunState#RUNNING} / {@link ExecutionPhase#CALL_MODEL}. */
@@ -219,7 +308,7 @@ final class RunCommandStoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, entry.id(), null, profile),
-                List.of()));
+                List.of(), List.of()));
     }
 
     /** Creates one minimal valid {@link RunCheckpoint}. */

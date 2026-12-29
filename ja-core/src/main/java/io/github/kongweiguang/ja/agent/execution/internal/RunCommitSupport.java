@@ -55,7 +55,7 @@ final class RunCommitSupport {
                 targetPhase,
                 targetState,
                 nextCheckpoint,
-                List.of()));
+                List.of(), List.of()));
     }
 
     /** Persists a terminal intent outcome and its {@code tool.execution_end} draft before live emit. */
@@ -238,7 +238,7 @@ final class RunCommitSupport {
                 phase,
                 RunState.OUTCOME_UNKNOWN,
                 blockedCheckpoint,
-                List.of(runUnknownDraft)));
+                List.of(runUnknownDraft), List.of()));
         segment.handle.transitionState(RunState.OUTCOME_UNKNOWN);
         segment.handle.emit(
                 new AgentEvent.RunOutcomeUnknown(segment.runKey, safeBatchId, unknownToolCallIds),

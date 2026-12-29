@@ -23,7 +23,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  * Thin Spring MVC {@link SseEmitter} adapter over the shared core {@link EventDelivery} engine.
  *
  * <p>All serialization, redaction, dual-cursor parsing, journal replay, live deduplication, gap
- * signaling, heartbeats, and virtual-thread draining live strictly in {@code ja-agent-core}. Client
+ * signaling, heartbeats, and virtual-thread draining live strictly in {@code ja-core}. Client
  * disconnects, timeouts, errors, and bridge shutdown close only the {@link DeliverySubscription}
  * and never cancel the underlying background run.
  *

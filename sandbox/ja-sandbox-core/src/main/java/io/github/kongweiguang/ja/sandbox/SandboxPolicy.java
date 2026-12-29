@@ -40,24 +40,6 @@ public record SandboxPolicy(
     public static final int DEFAULT_MAX_COMMAND_OUTPUT_BYTES = 256 * 1024;
     public static final int DEFAULT_MAX_SCANNED_ENTRIES = 10_000;
 
-    /** Backward-compatible constructor applying {@link #DEFAULT_MAX_SCANNED_ENTRIES}. */
-    public SandboxPolicy(
-            long maxReadBytes,
-            long maxWriteBytes,
-            int maxListEntries,
-            boolean allowCommands,
-            Duration commandTimeout,
-            int maxCommandOutputBytes) {
-        this(
-                maxReadBytes,
-                maxWriteBytes,
-                maxListEntries,
-                allowCommands,
-                commandTimeout,
-                maxCommandOutputBytes,
-                DEFAULT_MAX_SCANNED_ENTRIES);
-    }
-
     /** Rejects zero or negative limits so runtime checks never silently disable bounds. */
     public SandboxPolicy {
         if (maxReadBytes <= 0L) {

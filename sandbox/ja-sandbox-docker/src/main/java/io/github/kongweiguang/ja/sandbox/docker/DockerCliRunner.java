@@ -51,17 +51,6 @@ public interface DockerCliRunner {
             boolean truncated,
             Duration duration,
             String stdinError) {
-        /** Backward-compatible constructor for invocations without stdin write errors. */
-        public DockerCliResult(
-                int exitCode,
-                byte[] stdout,
-                byte[] stderr,
-                boolean timedOut,
-                boolean truncated,
-                Duration duration) {
-            this(exitCode, stdout, stderr, timedOut, truncated, duration, null);
-        }
-
         /** Defensively clones byte buffers and rejects negative durations. */
         public DockerCliResult {
             stdout = stdout == null ? new byte[0] : stdout.clone();

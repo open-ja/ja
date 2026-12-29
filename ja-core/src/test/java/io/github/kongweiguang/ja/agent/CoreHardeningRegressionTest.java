@@ -327,8 +327,13 @@ class CoreHardeningRegressionTest {
                 Duration.ZERO,
                 16,
                 clock,
-                (key, fence) -> {
+                null,
+                (key, fence, permit) -> {
                 },
+                null,
+                null,
+                null,
+                null,
                 null)) {
             scanner.close(Duration.ZERO);
         }
@@ -823,10 +828,10 @@ class CoreHardeningRegressionTest {
         assertEquals(0, new BigDecimal("1.50").compareTo(summary.estimatedCostByCurrency().get("USD")));
         assertNull(summary.totalEstimatedCost());
 
-        RunStateSummary compat = new RunStateSummary(1, 2, 3, new BigDecimal("5.00"));
-        assertEquals(Map.of("USD", new BigDecimal("5.00")), compat.estimatedCostByCurrency());
-        assertEquals(0, new BigDecimal("5.00").compareTo(compat.totalEstimatedCost()));
-        assertEquals(BigDecimal.ZERO, new RunStateSummary(0, 0, 0, (BigDecimal) null).totalEstimatedCost());
+        RunStateSummary usdOnly = new RunStateSummary(1, 2, 3, Map.of("USD", new BigDecimal("5.00")));
+        assertEquals(Map.of("USD", new BigDecimal("5.00")), usdOnly.estimatedCostByCurrency());
+        assertEquals(0, new BigDecimal("5.00").compareTo(usdOnly.totalEstimatedCost()));
+        assertEquals(BigDecimal.ZERO, new RunStateSummary(0, 0, 0, Map.of()).totalEstimatedCost());
         assertThrows(
                 IllegalArgumentException.class,
                 () -> new RunStateSummary(0, 0, 0, Map.of(" ", BigDecimal.ONE)));

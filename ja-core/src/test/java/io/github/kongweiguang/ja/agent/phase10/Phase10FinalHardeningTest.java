@@ -86,6 +86,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolOutcomeUnknownException;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
@@ -833,7 +834,7 @@ class Phase10FinalHardeningTest {
                 "batch-p1-2-c",
                 0,
                 1,
-                List.of()));
+                List.of(), true));
 
         RunEngine cancelEngine = newEngine(cancelBacking, cancelStore, new Phase9TestFixtures.ScriptedProvider(), clock);
         advanceSegment(cancelEngine,
@@ -876,7 +877,7 @@ class Phase10FinalHardeningTest {
                 "batch-p1-2-b",
                 0,
                 1,
-                List.of()));
+                List.of(), true));
 
         RunEngine budgetEngine = newEngine(budgetStore, budgetStore, new Phase9TestFixtures.ScriptedProvider(), clock);
         advanceSegment(budgetEngine,
@@ -976,7 +977,7 @@ class Phase10FinalHardeningTest {
                 "batch-fg",
                 0,
                 1,
-                List.of()));
+                List.of(), true));
 
         StoredRun fakeTerminal = new StoredRun(
                 running.run().key(),
@@ -1099,8 +1100,18 @@ class Phase10FinalHardeningTest {
                 suspensionService,
                 validator,
                 "scanner-1",
+                Duration.ofSeconds(60L),
+                Duration.ofSeconds(30L),
+                Duration.ofSeconds(5L),
+                128,
                 clock,
-                (key, fence) -> claimedCount.incrementAndGet())) {
+                null,
+                (key, fence, permit) -> claimedCount.incrementAndGet(),
+                null,
+                null,
+                null,
+                null,
+                null)) {
             RunRecoveryScanner.ScanResult result = scanner.scanOnce();
             assertEquals(1, result.claimedRuns());
             assertEquals(0, result.rejectedRuns());
@@ -1467,7 +1478,7 @@ class Phase10FinalHardeningTest {
                 null,
                 null,
                 null,
-                now);
+                now, ToolOrigin.local(), null);
     }
 
     private static CommitResult seedRunWithToolCalls(
@@ -1610,7 +1621,7 @@ class Phase10FinalHardeningTest {
                 ExecutionPhase.EXECUTE_TOOLS,
                 RunState.RUNNING,
                 resumedCp,
-                List.of()));
+                List.of(), List.of()));
     }
 
     /** Claims a parked OUTCOME_UNKNOWN run and commits an operator resolution against its intent. */
@@ -1663,7 +1674,7 @@ class Phase10FinalHardeningTest {
                 confirmedResult,
                 "ops",
                 "verified outcome",
-                clock.instant());
+                clock.instant(), ToolOrigin.local(), null);
         RunCheckpoint resolvedCp = new RunCheckpoint(
                 parkedCp.key(),
                 parkedRun.revision() + 1L,
@@ -1745,7 +1756,15 @@ class Phase10FinalHardeningTest {
                 Duration.ofMinutes(5L),
                 8,
                 QueueDrainMode.ONE_AT_A_TIME,
-                QueueDrainMode.ONE_AT_A_TIME));
+                QueueDrainMode.ONE_AT_A_TIME,
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(),
+                2,
+                null));
     }
 
     private static RunEngine.RunHandle minimalHandle(
@@ -1891,6 +1910,26 @@ class Phase10FinalHardeningTest {
         @Override
         public Optional<CommitResult> admitChildRun(ChildRunAdmission admission) {
             return delegate.admitChildRun(admission);
+        }
+
+        @Override
+        public io.github.kongweiguang.ja.agent.store.RunCommandAck enqueueCommand(
+                io.github.kongweiguang.ja.agent.store.RunCommand command) {
+            return delegate.enqueueCommand(command);
+        }
+
+        @Override
+        public List<io.github.kongweiguang.ja.agent.store.RunCommand> pollPendingCommands(
+                RunKey runKey,
+                io.github.kongweiguang.ja.agent.store.RunCommandKind kind,
+                int limit) {
+            return delegate.pollPendingCommands(runKey, kind, limit);
+        }
+
+        @Override
+        public void markCommandsConsumed(
+                RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+            delegate.markCommandsConsumed(runKey, fence, commandIds, now);
         }
     }
 }

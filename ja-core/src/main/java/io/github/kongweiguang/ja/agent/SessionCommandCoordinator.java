@@ -3,12 +3,16 @@ package io.github.kongweiguang.ja.agent;
 
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.PendingQueues;
+import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
+import io.github.kongweiguang.ja.agent.internal.PendingMessageQueue;
 import io.github.kongweiguang.ja.agent.middleware.InputGuardContext;
 import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
 import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.session.SessionBusyException;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
+import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
 import io.github.kongweiguang.ja.agent.store.RunCommand;
@@ -18,28 +22,30 @@ import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
-import java.util.ArrayDeque;
+import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Routes {@code steer}, {@code followUp}, and {@code cancel} commands, enforces queue ownership and final-boundary sealing, and manages deferred command acknowledgements.
+ * Routes {@code steer}, {@code followUp}, and {@code cancel} commands, enforces queue ownership and final-boundary sealing, and persists active-run commands directly to {@code ja_run_command}.
  *
  * @author kongweiguang
  */
 final class SessionCommandCoordinator {
+    private static final AtomicLong COMMAND_SEQUENCE = new AtomicLong();
+    static final String RUN_NOT_ACCEPTING_COMMANDS_SUFFIX =
+            "is no longer accepting steering or follow-up messages";
+    private static final int MAX_ENQUEUE_RETRIES = 3;
+
     private final AgentSession session;
     private final SessionObserverRegistry state;
-    private final Map<String, Deque<String>> pendingSteeringCommandIds = new LinkedHashMap<>();
-    private final Map<String, Deque<String>> pendingFollowUpCommandIds = new LinkedHashMap<>();
 
     /** Creates this coordinator bound to {@code session} and shared registry {@code state}. */
     SessionCommandCoordinator(AgentSession session, SessionObserverRegistry state) {
@@ -118,7 +124,8 @@ final class SessionCommandCoordinator {
         String safeReason = reason == null
                 ? ""
                 : SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
-        String commandId = UUID.randomUUID().toString();
+        Instant now = session.deps.clock().instant();
+        String commandId = nextCommandId(now);
         RunCommand command = new RunCommand(
                 commandId,
                 runKey,
@@ -127,7 +134,7 @@ final class SessionCommandCoordinator {
                 null,
                 effectiveActor,
                 safeReason,
-                session.deps.clock().instant(),
+                now,
                 null);
         return session.deps.runStore().enqueueCommand(command);
     }
@@ -145,7 +152,8 @@ final class SessionCommandCoordinator {
         String safeReason = reason == null
                 ? ""
                 : SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
-        String commandId = UUID.randomUUID().toString();
+        Instant now = session.deps.clock().instant();
+        String commandId = nextCommandId(now);
         RunCommand command = new RunCommand(
                 commandId,
                 runKey,
@@ -154,7 +162,7 @@ final class SessionCommandCoordinator {
                 null,
                 effectiveActor,
                 safeReason,
-                session.deps.clock().instant(),
+                now,
                 null);
         RunCommandAck ack = session.deps.runStore().enqueueCommand(command);
         if (ack.currentState() == RunState.PAUSED) {
@@ -165,72 +173,130 @@ final class SessionCommandCoordinator {
 
     /** Enqueues one inner-loop steering message; rejected while a suspension owns the session. */
     public void steer(UserMessage message) {
-        Objects.requireNonNull(message, "message");
-        UserMessage effectiveMessage = applyInputGuardrails(null, InputGuardContext.SOURCE_STEER, message);
-        session.runStarter.validateAndDecodeAttachments(List.of(effectiveMessage), session.profileSupport.sessionOperationModel());
-        if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-            throw JaException.invalidArgument("Session is closed: " + session.sessionId());
-        }
-        session.profileSupport.reconcileLocalHandles();
-        session.runStarter.ensureNoOpenSuspension();
-        synchronized (state.stateLock) {
-            if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                throw JaException.invalidArgument("Session is closed: " + session.sessionId());
-            }
-            if (acceptsRunCommandsLocked(state.activeRun)) {
-                session.steeringQueue.enqueue(effectiveMessage);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, effectiveMessage);
-            } else if (state.activeRun != null
-                    || !state.suspendedRunsById.isEmpty()
-                    || !state.reconcilableRunsById.isEmpty()) {
-                session.deferredSteeringQueue.enqueue(effectiveMessage);
-            } else {
-                transferQueueLocked(
-                        session.deferredSteeringQueue::peek,
-                        session.steeringQueue::enqueue,
-                        () -> session.deferredSteeringQueue.drain(QueueDrainMode.ONE_AT_A_TIME));
-                if (session.deferredSteeringQueue.size() > 0) {
-                    session.deferredSteeringQueue.enqueue(effectiveMessage);
-                } else {
-                    session.steeringQueue.enqueue(effectiveMessage);
-                }
-            }
-        }
+        enqueueToSession(message, true);
     }
 
     /** Enqueues one outer-loop follow-up message; rejected while a suspension owns the session. */
     public void followUp(UserMessage message) {
+        enqueueToSession(message, false);
+    }
+
+    /**
+     * Routes a session-scoped steering or follow-up command to the local active run, a remote
+     * active run discovered via the store, or local pre-run queues when the session is idle.
+     *
+     * <p>Active-run commands persist directly to {@code ja_run_command} without double-writing to
+     * local queues so cross-node routing and crash recovery share one source of truth. If a target
+     * run stops accepting commands mid-flight, the command falls back to the standalone pre-run
+     * queue under {@code stateLock} instead of surfacing a spurious conflict error.
+     */
+    private void enqueueToSession(UserMessage message, boolean steering) {
         Objects.requireNonNull(message, "message");
-        UserMessage effectiveMessage = applyInputGuardrails(null, InputGuardContext.SOURCE_FOLLOW_UP, message);
-        session.runStarter.validateAndDecodeAttachments(List.of(effectiveMessage), session.profileSupport.sessionOperationModel());
+        String source = steering ? InputGuardContext.SOURCE_STEER : InputGuardContext.SOURCE_FOLLOW_UP;
+        RunCommandKind kind = steering ? RunCommandKind.STEER : RunCommandKind.FOLLOW_UP;
+        UserMessage effectiveMessage = applyInputGuardrails(null, source, message);
+        session.runStarter.validateAndDecodeAttachments(
+                List.of(effectiveMessage), session.profileSupport.sessionOperationModel());
         if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
             throw JaException.invalidArgument("Session is closed: " + session.sessionId());
         }
-        session.profileSupport.reconcileLocalHandles();
-        session.runStarter.ensureNoOpenSuspension();
+        RunKey rejectedRunKey = null;
+        for (int attempt = 0; attempt < MAX_ENQUEUE_RETRIES; attempt++) {
+            session.profileSupport.reconcileLocalHandles();
+            session.runStarter.ensureNoOpenSuspension();
+            RunKey localActiveRunKey = null;
+            synchronized (state.stateLock) {
+                if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+                    throw JaException.invalidArgument("Session is closed: " + session.sessionId());
+                }
+                if (acceptsRunCommandsLocked(state.activeRun)
+                        && !state.activeRun.runKey().equals(rejectedRunKey)) {
+                    localActiveRunKey = state.activeRun.runKey();
+                } else if ((state.activeRun != null && !state.activeRun.runKey().equals(rejectedRunKey))
+                        || !state.suspendedRunsById.isEmpty()) {
+                    enqueueDeferredLocked(effectiveMessage, steering);
+                    return;
+                }
+            }
+            if (localActiveRunKey != null) {
+                // Persist outside stateLock so slow store I/O never stalls session state transitions.
+                try {
+                    validateAndPersistCommand(localActiveRunKey, kind, effectiveMessage);
+                    return;
+                } catch (SessionConflictException conflict) {
+                    if (!isRunNotAcceptingCommands(conflict)) {
+                        throw conflict;
+                    }
+                    rejectedRunKey = localActiveRunKey;
+                    continue;
+                }
+            }
+            // Check remote active run BEFORE any local reconcilable observer handle fallback so an
+            // observer handle on this node never blocks cross-node command routing.
+            String remoteRunId = session.deps.sessionStore().find(session.key)
+                    .map(SessionSnapshot::activeRunId)
+                    .orElse(null);
+            if (remoteRunId != null && (rejectedRunKey == null || !remoteRunId.equals(rejectedRunKey.runId()))) {
+                RunKey remoteKey = RunKey.of(session.key, remoteRunId);
+                StoredRun remote = session.deps.runStore().findRun(remoteKey).orElse(null);
+                if (remote != null
+                        && !remote.state().isTerminal()
+                        && !remote.isCancelRequested()
+                        && remote.state() != RunState.OUTCOME_UNKNOWN) {
+                    if (remote.state() == RunState.SUSPENDED) {
+                        throw new SessionBusyException(session.sessionId());
+                    }
+                    try {
+                        validateAndPersistCommand(remoteKey, kind, effectiveMessage);
+                        return;
+                    } catch (SessionConflictException conflict) {
+                        if (!isRunNotAcceptingCommands(conflict)) {
+                            throw conflict;
+                        }
+                        rejectedRunKey = remoteKey;
+                        continue;
+                    }
+                }
+            }
+            synchronized (state.stateLock) {
+                if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+                    throw JaException.invalidArgument("Session is closed: " + session.sessionId());
+                }
+                if (acceptsRunCommandsLocked(state.activeRun)
+                        && !state.activeRun.runKey().equals(rejectedRunKey)) {
+                    localActiveRunKey = state.activeRun.runKey();
+                } else if ((state.activeRun != null && !state.activeRun.runKey().equals(rejectedRunKey))
+                        || !state.suspendedRunsById.isEmpty()
+                        || (rejectedRunKey == null && !state.reconcilableRunsById.isEmpty())) {
+                    enqueueDeferredLocked(effectiveMessage, steering);
+                    return;
+                } else {
+                    enqueueStandaloneLocked(effectiveMessage, steering);
+                    return;
+                }
+            }
+            try {
+                validateAndPersistCommand(localActiveRunKey, kind, effectiveMessage);
+                return;
+            } catch (SessionConflictException conflict) {
+                if (!isRunNotAcceptingCommands(conflict)) {
+                    throw conflict;
+                }
+                rejectedRunKey = localActiveRunKey;
+            }
+        }
         synchronized (state.stateLock) {
             if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
                 throw JaException.invalidArgument("Session is closed: " + session.sessionId());
             }
-            if (acceptsRunCommandsLocked(state.activeRun)) {
-                session.followUpQueue.enqueue(effectiveMessage);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, effectiveMessage);
-            } else if (state.activeRun != null
-                    || !state.suspendedRunsById.isEmpty()
-                    || !state.reconcilableRunsById.isEmpty()) {
-                session.deferredFollowUpQueue.enqueue(effectiveMessage);
-            } else {
-                transferQueueLocked(
-                        session.deferredFollowUpQueue::peek,
-                        session.followUpQueue::enqueue,
-                        () -> session.deferredFollowUpQueue.drain(QueueDrainMode.ONE_AT_A_TIME));
-                if (session.deferredFollowUpQueue.size() > 0) {
-                    session.deferredFollowUpQueue.enqueue(effectiveMessage);
-                } else {
-                    session.followUpQueue.enqueue(effectiveMessage);
-                }
-            }
+            enqueueStandaloneLocked(effectiveMessage, steering);
         }
+    }
+
+    /** Returns whether {@code conflict} indicates the target run stopped accepting commands. */
+    private static boolean isRunNotAcceptingCommands(SessionConflictException conflict) {
+        String message = conflict.getMessage();
+        return message != null && message.contains(RUN_NOT_ACCEPTING_COMMANDS_SUFFIX);
     }
 
     /** Enqueues one steering message for the named active run before its final drain closes. */
@@ -244,40 +310,90 @@ final class SessionCommandCoordinator {
     }
 
     /**
-     * Validates and enqueues a run-scoped command under the final queue-selection lock.
+     * Validates and persists a run-scoped command directly to
+     * {@link io.github.kongweiguang.ja.agent.store.RunExecutionStore}, allowing another node to
+     * steer or follow up a live non-cancelled remote run without owning its handle.
      *
      * @param runId active target run identity
      * @param message command payload to enqueue
-     * @param steering whether to enqueue into the inner-loop steering queue
+     * @param steering whether to enqueue as {@link RunCommandKind#STEER} or {@link RunCommandKind#FOLLOW_UP}
      */
     void enqueueForRun(String runId, UserMessage message, boolean steering) {
         Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(message, "message");
         String source = steering ? InputGuardContext.SOURCE_STEER : InputGuardContext.SOURCE_FOLLOW_UP;
+        RunCommandKind kind = steering ? RunCommandKind.STEER : RunCommandKind.FOLLOW_UP;
         UserMessage effectiveMessage = applyInputGuardrails(runId, source, message);
-        session.runStarter.validateAndDecodeAttachments(List.of(effectiveMessage), session.profileSupport.sessionOperationModel(runId));
+        session.runStarter.validateAndDecodeAttachments(
+                List.of(effectiveMessage), session.profileSupport.sessionOperationModel(runId));
         if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
             throw new SessionConflictException(session.sessionId(), "Session is closed: " + session.sessionId());
         }
         session.profileSupport.reconcileLocalHandles();
         session.runStarter.ensureNoOpenSuspension();
+        RunKey localActiveRunKey = null;
         synchronized (state.stateLock) {
             if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
                 throw new SessionConflictException(session.sessionId(), "Session is closed: " + session.sessionId());
             }
-            if (state.activeRun == null
-                    || !state.activeRun.runId().equals(runId)
-                    || !acceptsRunCommandsLocked(state.activeRun)) {
-                throw new SessionConflictException(
-                        session.sessionId(),
-                        "Run '" + runId + "' is no longer accepting steering or follow-up messages");
+            if (state.activeRun != null && state.activeRun.runId().equals(runId)) {
+                if (!acceptsRunCommandsLocked(state.activeRun)) {
+                    throw new SessionConflictException(
+                            session.sessionId(),
+                            "Run '" + runId + "' is no longer accepting steering or follow-up messages");
+                }
+                localActiveRunKey = state.activeRun.runKey();
             }
-            if (steering) {
-                session.steeringQueue.enqueue(effectiveMessage);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, effectiveMessage);
+        }
+        if (localActiveRunKey != null) {
+            // Persist outside stateLock so slow store I/O never stalls session state transitions.
+            validateAndPersistCommand(localActiveRunKey, kind, effectiveMessage);
+            return;
+        }
+        RunKey targetKey = RunKey.of(session.key, runId);
+        StoredRun stored = session.deps.runStore().findRun(targetKey).orElse(null);
+        if (stored == null
+                || stored.state().isTerminal()
+                || stored.isCancelRequested()
+                || stored.state() == RunState.SUSPENDED
+                || stored.state() == RunState.OUTCOME_UNKNOWN) {
+            throw new SessionConflictException(
+                    session.sessionId(),
+                    "Run '" + runId + "' is no longer accepting steering or follow-up messages");
+        }
+        validateAndPersistCommand(targetKey, kind, effectiveMessage);
+    }
+
+    /** Appends a message to the deferred queue while a run is finishing or suspended. */
+    private void enqueueDeferredLocked(UserMessage message, boolean steering) {
+        if (steering) {
+            session.deferredSteeringQueue.enqueue(message);
+        } else {
+            session.deferredFollowUpQueue.enqueue(message);
+        }
+    }
+
+    /** Transfers any deferred items before appending a pre-run message to the standalone queue. */
+    private void enqueueStandaloneLocked(UserMessage message, boolean steering) {
+        if (steering) {
+            transferQueueLocked(
+                    session.deferredSteeringQueue::peek,
+                    session.steeringQueue::enqueue,
+                    () -> session.deferredSteeringQueue.drain(QueueDrainMode.ONE_AT_A_TIME));
+            if (session.deferredSteeringQueue.size() > 0) {
+                session.deferredSteeringQueue.enqueue(message);
             } else {
-                session.followUpQueue.enqueue(effectiveMessage);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, effectiveMessage);
+                session.steeringQueue.enqueue(message);
+            }
+        } else {
+            transferQueueLocked(
+                    session.deferredFollowUpQueue::peek,
+                    session.followUpQueue::enqueue,
+                    () -> session.deferredFollowUpQueue.drain(QueueDrainMode.ONE_AT_A_TIME));
+            if (session.deferredFollowUpQueue.size() > 0) {
+                session.deferredFollowUpQueue.enqueue(message);
+            } else {
+                session.followUpQueue.enqueue(message);
             }
         }
     }
@@ -319,13 +435,14 @@ final class SessionCommandCoordinator {
     }
 
     /**
-     * Selects live commands for the active run and closes its acceptance window atomically if empty.
+     * Selects live pre-run commands for the active run. Active-run commands live strictly in
+     * {@code ja_run_command} and are polled atomically during turn finalization.
      *
      * @param runId active target run identity
      * @param steeringMode inner-loop drain policy
      * @param followUpMode outer-loop drain policy
      * @param allowFollowUp whether follow-up may be selected after steering
-     * @param closeBoundaryIfEmpty whether an empty selection closes run-scoped command acceptance
+     * @param closeBoundaryIfEmpty retained for handle contract compatibility; ignored for durable commands
      * @return selected pending messages by queue category
      */
     PendingQueues drainPendingCommandsForRun(
@@ -345,153 +462,27 @@ final class SessionCommandCoordinator {
             if (steering.isEmpty() && allowFollowUp) {
                 followUp = session.followUpQueue.drain(followUpMode);
             }
-            if (closeBoundaryIfEmpty && steering.isEmpty() && followUp.isEmpty()) {
-                state.commandBoundaryClosedRunId = runId;
-            }
             return new PendingQueues(steering, followUp);
         }
     }
 
     /**
-     * Peeks leading live commands for the active run without releasing queue capacity, optionally
-     * sealing an empty acceptance boundary until durable turn persistence succeeds.
-     */
-    PendingQueues peekPendingCommandsForRun(
-            String runId,
-            QueueDrainMode steeringMode,
-            QueueDrainMode followUpMode,
-            boolean allowFollowUp,
-            boolean closeBoundaryIfEmpty) {
-        synchronized (state.stateLock) {
-            if (state.activeRun == null
-                    || !state.activeRun.runId().equals(runId)
-                    || !acceptsRunCommandsLocked(state.activeRun)) {
-                return PendingQueues.empty();
-            }
-            List<UserMessage> steering = session.steeringQueue.peek(steeringMode);
-            List<UserMessage> followUp = List.of();
-            if (steering.isEmpty() && allowFollowUp) {
-                followUp = session.followUpQueue.peek(followUpMode);
-            }
-            if (closeBoundaryIfEmpty && steering.isEmpty() && followUp.isEmpty()) {
-                state.commandBoundaryClosedRunId = runId;
-            }
-            return new PendingQueues(steering, followUp);
-        }
-    }
-
-    /** Consumes previously peeked head messages after durable turn persistence succeeds. */
-    void confirmPendingCommandsConsumedForRun(
-            String runId, int steeringCount, int followUpCount) {
-        if (runId == null) {
-            return;
-        }
-        List<String> consumedIds = new ArrayList<>();
-        synchronized (state.stateLock) {
-            if (state.pendingCommandAck != null && state.pendingCommandAck.runId().equals(runId)) {
-                state.pendingCommandAck = null;
-            }
-            if (!ownsCommandQueuesLocked(runId)) {
-                return;
-            }
-            if (steeringCount > 0) {
-                session.steeringQueue.consumeHead(steeringCount);
-                drainCommandIdsLocked(pendingSteeringCommandIds, runId, steeringCount, consumedIds);
-            }
-            if (followUpCount > 0) {
-                session.followUpQueue.consumeHead(followUpCount);
-                drainCommandIdsLocked(pendingFollowUpCommandIds, runId, followUpCount, consumedIds);
-            }
-        }
-        markCommandsConsumedBestEffort(RunKey.of(session.key, runId), consumedIds);
-    }
-
-    /** Reopens a closed command acceptance boundary when finalization fails without committing. */
-    void reopenPendingCommandBoundaryForRun(String runId) {
-        if (runId == null) {
-            return;
-        }
-        synchronized (state.stateLock) {
-            if (runId.equals(state.commandBoundaryClosedRunId)) {
-                state.commandBoundaryClosedRunId = null;
-            }
-        }
-    }
-
-    /** Records an unresolved ambiguous turn commit for reconciliation on next durable load. */
-    void deferPendingCommandAckForRun(
-            String runId,
-            long preCommitRevision,
-            int steeringCount,
-            int followUpCount,
-            boolean closedBoundary) {
-        if (runId == null || (!closedBoundary && steeringCount <= 0 && followUpCount <= 0)) {
-            return;
-        }
-        synchronized (state.stateLock) {
-            state.pendingCommandAck = new PendingCommandAck(
-                    runId, preCommitRevision, steeringCount, followUpCount, closedBoundary);
-        }
-    }
-
-    /** Reconciles any deferred ambiguous command acknowledgement against durable run revision. */
-    void reconcilePendingCommandAckForRun(
-            String runId, long durableRevision, boolean terminal) {
-        if (runId == null) {
-            return;
-        }
-        synchronized (state.stateLock) {
-            PendingCommandAck pending = state.pendingCommandAck;
-            if (pending == null || !pending.runId().equals(runId)) {
-                return;
-            }
-            state.pendingCommandAck = null;
-            if (durableRevision > pending.preCommitRevision() || terminal) {
-                if (ownsCommandQueuesLocked(runId)) {
-                    if (pending.steeringCount() > 0) {
-                        session.steeringQueue.consumeHead(pending.steeringCount());
-                    }
-                    if (pending.followUpCount() > 0) {
-                        session.followUpQueue.consumeHead(pending.followUpCount());
-                    }
-                }
-            } else if ((pending.closedBoundary() || runId.equals(state.commandBoundaryClosedRunId))
-                    && runId.equals(state.commandBoundaryClosedRunId)) {
-                state.commandBoundaryClosedRunId = null;
-            }
-        }
-    }
-
-    /**
-     * Returns whether a handle still owns an open command-consumption boundary under {@code stateLock}.
+     * Returns whether a handle can still accept run-scoped commands under {@code stateLock}.
      *
      * @param run active handle to check
-     * @return whether new run-scoped commands can still be consumed
+     * @return whether new run-scoped commands can still be accepted
      */
     boolean acceptsRunCommandsLocked(DefaultAgentRun<?> run) {
         return run != null
                 && !run.state().isTerminal()
-                && run.state() != RunState.CANCEL_REQUESTED
-                && !run.runId().equals(state.commandBoundaryClosedRunId);
+                && run.state() != RunState.CANCEL_REQUESTED;
     }
 
-    /** Deferred ambiguous command consumption or boundary closure pending durable reconciliation. */
-    record PendingCommandAck(
-            String runId,
-            long preCommitRevision,
-            int steeringCount,
-            int followUpCount,
-            boolean closedBoundary) {}
-
     /**
-     * Returns whether {@code runId} currently owns the session's live command queues under
-     * {@link SessionObserverRegistry#stateLock}, preventing stale observer/reconcilable handles from overwriting a newer
-     * run's boundary or clearing its transferred commands.
-     */
-    /**
-     * Transfers local command-queue ownership to {@code runId} under {@link SessionObserverRegistry#stateLock}, discarding
-     * unconsumed run-scoped commands left by a different previous owner while preserving the same
-     * run's own queues across local crash or suspension resumes.
+     * Transfers local command-queue ownership to {@code runId} under
+     * {@link SessionObserverRegistry#stateLock}, discarding unconsumed run-scoped commands left by
+     * a different previous owner while preserving the same run's own queues across local crash or
+     * suspension resumes.
      */
     void activateCommandQueuesLocked(String runId) {
         if (state.commandQueuesOwnerRunId != null && !state.commandQueuesOwnerRunId.equals(runId)) {
@@ -500,6 +491,11 @@ final class SessionCommandCoordinator {
         state.commandQueuesOwnerRunId = runId;
     }
 
+    /**
+     * Returns whether {@code runId} currently owns the session's live command queues under
+     * {@link SessionObserverRegistry#stateLock}, preventing stale observer/reconcilable handles
+     * from clearing a newer run's transferred commands.
+     */
     boolean ownsCommandQueuesLocked(String runId) {
         return (state.activeRun != null && state.activeRun.runId().equals(runId))
                 || (state.activeRun == null && runId.equals(state.commandQueuesOwnerRunId));
@@ -549,28 +545,37 @@ final class SessionCommandCoordinator {
         if (runId.equals(state.commandQueuesFinishedRunId)) {
             return;
         }
-        state.commandBoundaryClosedRunId = runId;
         state.commandQueuesFinishedRunId = runId;
         if (runId.equals(state.commandQueuesOwnerRunId)) {
             state.commandQueuesOwnerRunId = null;
         }
-        if (state.pendingCommandAck != null && state.pendingCommandAck.runId().equals(runId)) {
-            state.pendingCommandAck = null;
-        }
         session.steeringQueue.clear();
         session.followUpQueue.clear();
-        pendingSteeringCommandIds.remove(runId);
-        pendingFollowUpCommandIds.remove(runId);
         transferDeferredCommandsLocked();
     }
 
     /**
-     * Persists a run-scoped command durably after local queue capacity checks pass and tracks its
-     * identifier so durable turn confirmation marks it consumed under the active execution fence.
+     * Validates {@link PendingQueuePolicy} bounds against durable pending commands of the same
+     * kind and persists the new command directly to the store without local queue double-writes.
      */
-    private void persistAndTrackCommandLocked(
+    private void validateAndPersistCommand(
             RunKey runKey, RunCommandKind kind, UserMessage message) {
-        String commandId = UUID.randomUUID().toString();
+        PendingQueuePolicy policy = session.deps.pendingQueuePolicy();
+        List<RunCommand> existing = session.deps.runStore()
+                .pollPendingCommands(runKey, kind, policy.maxItems());
+        List<UserMessage> candidate = new ArrayList<>(existing.size() + 1);
+        for (RunCommand existingCommand : existing) {
+            if (existingCommand.payload() != null) {
+                candidate.add(existingCommand.payload());
+            }
+        }
+        candidate.add(message);
+        String queueName = kind == RunCommandKind.STEER
+                ? "Pending steering queue"
+                : "Pending follow-up queue";
+        PendingMessageQueue.validate(policy, candidate, queueName);
+        Instant now = session.deps.clock().instant();
+        String commandId = nextCommandId(now);
         RunCommand command = new RunCommand(
                 commandId,
                 runKey,
@@ -579,47 +584,28 @@ final class SessionCommandCoordinator {
                 message,
                 "session",
                 null,
-                session.deps.clock().instant(),
+                now,
                 null);
-        session.deps.runStore().enqueueCommand(command);
-        Map<String, Deque<String>> target = kind == RunCommandKind.STEER
-                ? pendingSteeringCommandIds
-                : pendingFollowUpCommandIds;
-        target.computeIfAbsent(runKey.runId(), ignored -> new ArrayDeque<>()).addLast(commandId);
-    }
-
-    /** Pops up to {@code count} tracked durable command IDs for a run under {@code stateLock}. */
-    private static void drainCommandIdsLocked(
-            Map<String, Deque<String>> queueMap,
-            String runId,
-            int count,
-            List<String> target) {
-        Deque<String> deque = queueMap.get(runId);
-        if (deque == null) {
-            return;
-        }
-        for (int index = 0; index < count && !deque.isEmpty(); index++) {
-            target.add(deque.removeFirst());
-        }
-        if (deque.isEmpty()) {
-            queueMap.remove(runId);
+        RunCommandAck ack = session.deps.runStore().enqueueCommand(command);
+        if (ack != null && ack.currentState().isTerminal()) {
+            throw new SessionConflictException(
+                    session.sessionId(),
+                    "Run '" + runKey.runId() + "' is no longer accepting steering or follow-up messages");
         }
     }
 
-    /** Marks confirmed command IDs consumed outside {@code stateLock} when the run holds a fence. */
-    private void markCommandsConsumedBestEffort(RunKey runKey, List<String> consumedIds) {
-        if (consumedIds.isEmpty()) {
-            return;
-        }
-        Optional<StoredRun> stored = session.deps.runStore().findRun(runKey);
-        if (stored.isPresent()
-                && !stored.get().state().isTerminal()
-                && stored.get().fence() != null) {
-            session.deps.runStore().markCommandsConsumed(
-                    runKey,
-                    stored.get().fence(),
-                    consumedIds,
-                    session.deps.clock().instant());
-        }
+    /**
+     * Generates a globally unique, lexicographically sortable command identifier (70 chars, well
+     * within the 128-char {@code command_id} column) so stores sorting by
+     * {@code (created_at_ms, command_id)} preserve FIFO order even within the same millisecond or
+     * under a fixed clock.
+     */
+    private static String nextCommandId(Instant createdAt) {
+        return String.format(
+                Locale.ROOT,
+                "%016x-%016x-%s",
+                createdAt.toEpochMilli(),
+                COMMAND_SEQUENCE.incrementAndGet(),
+                UUID.randomUUID());
     }
 }

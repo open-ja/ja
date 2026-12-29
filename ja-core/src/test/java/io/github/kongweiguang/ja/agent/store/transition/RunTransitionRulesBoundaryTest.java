@@ -22,6 +22,7 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.store.CancellationIntent;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
@@ -190,7 +191,7 @@ class RunTransitionRulesBoundaryTest {
         assertEquals(Duration.ofSeconds(5), configured.toBuilder().build().ttftTimeout());
         assertTrue(configured.toString().contains("ttftTimeout=PT5S"));
 
-        RuntimeSettings legacy22 = new RuntimeSettings(
+        RuntimeSettings noTtft = new RuntimeSettings(
                 defaults.model(),
                 defaults.baseUrl(),
                 defaults.apiKey(),
@@ -212,8 +213,12 @@ class RunTransitionRulesBoundaryTest {
                 defaults.sseHeartbeatInterval(),
                 defaults.sseMaxTimeout(),
                 defaults.temperature(),
-                OkHttpTransportOptions.defaults());
-        assertNull(legacy22.ttftTimeout());
+                OkHttpTransportOptions.defaults(),
+                null,
+                null,
+                null,
+                false);
+        assertNull(noTtft.ttftTimeout());
 
         assertThrows(
                 JaException.class,
@@ -267,6 +272,6 @@ class RunTransitionRulesBoundaryTest {
                 result,
                 resolutionActor,
                 resolutionActor == null ? null : "operator decision",
-                T0);
+                T0, ToolOrigin.local(), null);
     }
 }

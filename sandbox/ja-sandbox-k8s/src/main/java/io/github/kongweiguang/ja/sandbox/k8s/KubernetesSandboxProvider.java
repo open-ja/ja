@@ -34,6 +34,22 @@ public final class KubernetesSandboxProvider {
         return wrap(backend, options, new InMemorySandboxStateStore(), defaultLifecycleOptions(options));
     }
 
+    /**
+     * Creates a managed provider owning a default {@link KubernetesClient} with custom
+     * {@link SandboxStateStore} and lifecycle options so shared-store callers need not construct
+     * a {@link KubernetesClient} manually.
+     */
+    public static ManagedSandboxProvider create(
+            KubernetesSandboxOptions options,
+            SandboxStateStore stateStore,
+            ManagedSandboxProvider.Options lifecycleOptions) {
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(stateStore, "stateStore");
+        Objects.requireNonNull(lifecycleOptions, "lifecycleOptions");
+        KubernetesSandboxBackend backend = new KubernetesSandboxBackend(options);
+        return wrap(backend, options, stateStore, resolveLifecycleOptions(options, lifecycleOptions));
+    }
+
     /** Creates a managed provider with custom {@link SandboxStateStore} and lifecycle options. */
     public static ManagedSandboxProvider create(
             KubernetesClient client,
@@ -45,19 +61,15 @@ public final class KubernetesSandboxProvider {
         Objects.requireNonNull(stateStore, "stateStore");
         Objects.requireNonNull(lifecycleOptions, "lifecycleOptions");
         KubernetesSandboxBackend backend = new KubernetesSandboxBackend(client, options);
+        return wrap(backend, options, stateStore, resolveLifecycleOptions(options, lifecycleOptions));
+    }
+
+    private static ManagedSandboxProvider.Options resolveLifecycleOptions(
+            KubernetesSandboxOptions options, ManagedSandboxProvider.Options lifecycleOptions) {
         String fingerprint = lifecycleOptions.policyFingerprint() != null
                 ? lifecycleOptions.policyFingerprint()
                 : computeFingerprint(options);
-        ManagedSandboxProvider.Options effective =
-                new ManagedSandboxProvider.Options(
-                        lifecycleOptions.maxActiveSandboxes(),
-                        lifecycleOptions.idleTtl(),
-                        lifecycleOptions.reuseSandbox(),
-                        lifecycleOptions.workspaceIdPrefix(),
-                        lifecycleOptions.labels(),
-                        fingerprint,
-                        lifecycleOptions.closeBackendOnClose());
-        return wrap(backend, options, stateStore, effective);
+        return lifecycleOptions.withPolicyFingerprint(fingerprint);
     }
 
     private static ManagedSandboxProvider wrap(

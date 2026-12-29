@@ -399,7 +399,7 @@ public final class ToolBatchExecutor {
                     "runtime",
                     message,
                     now,
-                    ToolOrigin.local());
+                    ToolOrigin.local(), null);
             ToolResultMessage toolMessage = new ToolResultMessage(
                     call.id(), call.name(), result.content(), true, now, result.duration());
             completed.add(new CompletedCall(intent, null, result, toolMessage));
@@ -882,7 +882,7 @@ public final class ToolBatchExecutor {
                     intent.resolutionActor(),
                     intent.resolutionReason(),
                     clock.instant(),
-                    intent.origin());
+                    intent.origin(), null);
             try {
                 lifecycle.onRunning(runningIntent, nextAttempt);
             } catch (JaException error) {

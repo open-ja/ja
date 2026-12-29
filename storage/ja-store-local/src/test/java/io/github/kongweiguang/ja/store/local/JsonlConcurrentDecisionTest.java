@@ -95,11 +95,13 @@ class JsonlConcurrentDecisionTest {
                 runKey, started.run().revision(), "u1", initialFence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "u1", null),
+                List.of(),
                 List.of()));
         CommitResult prepTools = store.commit(new RunCommit.AdvancePhase(
                 runKey, callModel.run().revision(), "u1", initialFence,
                 ExecutionPhase.PREPARE_TOOLS, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "u1", null),
+                List.of(),
                 List.of()));
         store.commit(new RunCommit.PrepareToolBatch(
                 runKey, prepTools.run().revision(), "u1", initialFence, EntryBatch.of(List.of()),

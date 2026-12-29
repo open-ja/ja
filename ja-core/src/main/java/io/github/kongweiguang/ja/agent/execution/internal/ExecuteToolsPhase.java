@@ -128,7 +128,7 @@ final class ExecuteToolsPhase {
                         ExecutionPhase.EXECUTE_TOOLS,
                         RunState.SUSPENDED,
                         parkCheckpoint,
-                        List.of()));
+                        List.of(), List.of()));
                 segment.handle.transitionState(RunState.SUSPENDED);
                 segment.finished = true;
                 return;
@@ -400,7 +400,7 @@ final class ExecuteToolsPhase {
                 ExecutionPhase.FINALIZE_TURN,
                 nextCheckpoint,
                 accounting,
-                commitEvents));
+                commitEvents, null, null, null));
         segment.lastToolResults = outcome.messages();
         segment.returnDirectRequested = outcome.terminate();
     }
@@ -444,7 +444,7 @@ final class ExecuteToolsPhase {
                                 runningIntent.batchId(),
                                 runningIntent.callIndex(),
                                 attempt,
-                                List.of()));
+                                List.of(), true));
                         confirmedDispatchedCalls.add(runningIntent.callIndex());
                     }
                 } catch (SessionConflictException error) {

@@ -324,7 +324,8 @@ final class SessionCompactionCoordinator {
                             session.deps.clock(),
                             () -> compactionCancel.cancel("Manual compaction lease lost"),
                             intent -> compactionCancel.cancel(SessionAbortCoordinator.normalizeAbortReason(intent.reason())),
-                            session.deps.operationalMetrics())) {
+                            session.deps.operationalMetrics(),
+                            null)) {
                 if (!lease.startEnsuringFreshLease()) {
                     throw JaException.runAdmissionOutcomeUnknown(
                             "Manual compaction lease could not be confirmed before summary invocation",

@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.agent.tool;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
-import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -12,69 +11,48 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Optional {@link ToolOutputStore} adapter backed by an {@link AttachmentBlobStore}.
+ * Stateless {@link ToolOutputStore} adapter backed directly by an {@link AttachmentBlobStore}.
  *
- * <p>Stores each offloaded UTF-8 tool output as a {@code text/plain} blob under the owning
- * {@link SessionKey} and verifies SHA-256 integrity on every read through {@link StoredAttachment}.
- * A bounded LRU index tracks {@code outputId -> (outputRef, attachmentRef, storageKey)} in memory
- * for fast single-node ownership checks and paging; multi-node clusters sharing object storage
- * require a shared metadata index or deterministic key lookup to resolve {@code outputId} across
- * pods.
+ * <p>Every offloaded UTF-8 tool output is stored under a deterministic {@code "out-" + UUID}
+ * object identifier within the owning {@link SessionKey} partition. Reads and searches resolve
+ * the storage key directly via {@link AttachmentBlobStore#resolveStorageKey(SessionKey, String)}
+ * without maintaining any node-local index, so cross-node access works immediately and uniformly.
  *
- * <p>{@link #deleteBySession(SessionKey)} removes only tracked tool-output objects via
- * {@link AttachmentBlobStore#delete(SessionKey, String)} rather than calling
- * {@link AttachmentBlobStore#deleteSession(SessionKey)} so sharing one blob store with session
- * media attachments never deletes user attachments.
+ * <p>{@link #deleteBySession(SessionKey)} removes only tool-output blobs matching the
+ * {@value #OUTPUT_ID_PREFIX} prefix via
+ * {@link AttachmentBlobStore#deleteByPrefix(SessionKey, String)} so sharing a blob store with
+ * session media attachments never removes user attachments.
  *
  * @author kongweiguang
  */
 public final class BlobToolOutputStore implements ToolOutputStore {
-    /** Default maximum number of indexed tool outputs retained in this node's LRU map. */
-    public static final int DEFAULT_MAX_ENTRIES = 1024;
+    private static final String OUTPUT_ID_PREFIX = "out-";
     private static final String TEXT_PLAIN_MIME = "text/plain";
-    private static final System.Logger LOGGER =
-            System.getLogger(BlobToolOutputStore.class.getName());
 
     private final AttachmentBlobStore blobStore;
-    private final int maxEntries;
     private final Clock clock;
-    private final Object lock = new Object();
-    /** Updated explicitly only on authorized reads so cross-tenant probes never alter LRU order. */
-    private final LinkedHashMap<String, StoredOutputMeta> index = new LinkedHashMap<>();
 
-    /** Creates a blob-backed tool output store with default index capacity and UTC clock. */
+    /** Creates a stateless blob-backed tool output store using the UTC system clock. */
     public BlobToolOutputStore(AttachmentBlobStore blobStore) {
-        this(blobStore, DEFAULT_MAX_ENTRIES, Clock.systemUTC());
+        this(blobStore, Clock.systemUTC());
     }
 
-    /** Creates a blob-backed tool output store with explicit index capacity and UTC clock. */
-    public BlobToolOutputStore(AttachmentBlobStore blobStore, int maxEntries) {
-        this(blobStore, maxEntries, Clock.systemUTC());
-    }
-
-    /** Creates a blob-backed tool output store with explicit index capacity and clock. */
-    public BlobToolOutputStore(AttachmentBlobStore blobStore, int maxEntries, Clock clock) {
+    /** Creates a stateless blob-backed tool output store using the supplied clock. */
+    public BlobToolOutputStore(AttachmentBlobStore blobStore, Clock clock) {
         this.blobStore = Objects.requireNonNull(blobStore, "blobStore");
-        if (maxEntries < 1) {
-            throw new IllegalArgumentException("maxEntries must be at least 1");
-        }
-        this.maxEntries = maxEntries;
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     /**
-     * Persists UTF-8 output bytes in the configured {@link AttachmentBlobStore} and indexes the
-     * returned {@code storageKey} under {@code outputId}.
+     * Persists UTF-8 output bytes in the configured {@link AttachmentBlobStore} under a fresh
+     * {@code "out-" + UUID} identifier.
      */
     @Override
     public StoredToolOutputRef save(
@@ -87,7 +65,7 @@ public final class BlobToolOutputStore implements ToolOutputStore {
 
         byte[] payload = content.getBytes(StandardCharsets.UTF_8);
         int totalLines = splitLines(content).size();
-        String outputId = "out-" + UUID.randomUUID();
+        String outputId = OUTPUT_ID_PREFIX + UUID.randomUUID();
         AttachmentRef attachmentRef = new AttachmentRef(
                 outputId,
                 MediaModality.TEXT_DOCUMENT,
@@ -100,8 +78,7 @@ public final class BlobToolOutputStore implements ToolOutputStore {
             throw new IllegalStateException(
                     "AttachmentBlobStore returned blank storage key for tool output: " + outputId);
         }
-
-        StoredToolOutputRef ref = new StoredToolOutputRef(
+        return new StoredToolOutputRef(
                 outputId,
                 sessionKey,
                 runId,
@@ -110,25 +87,9 @@ public final class BlobToolOutputStore implements ToolOutputStore {
                 payload.length,
                 totalLines,
                 clock.instant());
-        StoredOutputMeta meta = new StoredOutputMeta(ref, attachmentRef, storageKey);
-
-        List<StoredOutputMeta> evicted = new ArrayList<>();
-        synchronized (lock) {
-            while (!index.isEmpty() && index.size() >= maxEntries) {
-                StoredOutputMeta eldest = evictEldestLocked();
-                if (eldest != null) {
-                    evicted.add(eldest);
-                }
-            }
-            index.put(outputId, meta);
-        }
-        for (StoredOutputMeta item : evicted) {
-            deleteBlobBestEffort(item);
-        }
-        return ref;
     }
 
-    /** Reads a 1-indexed page of lines after verifying session ownership and SHA-256 integrity. */
+    /** Reads a 1-indexed page of lines via deterministic storage-key resolution. */
     @Override
     public Optional<ToolOutputSlice> readLines(
             SessionKey sessionKey, String outputId, int startLine, int maxLines) {
@@ -139,38 +100,12 @@ public final class BlobToolOutputStore implements ToolOutputStore {
         if (maxLines < 1) {
             throw new IllegalArgumentException("maxLines must be at least 1");
         }
-        StoredOutputMeta meta = getOwnedAndPromote(sessionKey, outputId);
-        if (meta == null) {
-            return Optional.empty();
-        }
-        Optional<List<String>> maybeLines = loadVerifiedLines(meta);
-        if (maybeLines.isEmpty()) {
-            return Optional.empty();
-        }
-        List<String> lines = maybeLines.get();
-        StoredToolOutputRef ref = meta.ref();
-        if (lines.isEmpty() || startLine > lines.size()) {
-            return Optional.of(new ToolOutputSlice(
-                    ref.outputId(), "", 0, 0, ref.totalLines(), ref.totalBytes(), false, 0));
-        }
-        int fromIndex = startLine - 1;
-        int toIndex = Math.min(lines.size(), fromIndex + maxLines);
-        String sliceText = String.join("\n", lines.subList(fromIndex, toIndex));
-        boolean truncated = toIndex < lines.size();
-        return Optional.of(new ToolOutputSlice(
-                ref.outputId(),
-                sliceText,
-                startLine,
-                toIndex,
-                ref.totalLines(),
-                ref.totalBytes(),
-                truncated,
-                0));
+        return loadOutput(sessionKey, outputId)
+                .map(output -> sliceLines(output, startLine, maxLines));
     }
 
     /**
-     * Performs a case-insensitive literal substring search after verifying session ownership and
-     * SHA-256 integrity.
+     * Performs a case-insensitive literal substring search via deterministic storage-key lookup.
      *
      * <p>Uses literal matching rather than regular expressions so untrusted queries cannot trigger
      * catastrophic backtracking (ReDoS).
@@ -186,16 +121,62 @@ public final class BlobToolOutputStore implements ToolOutputStore {
         if (maxMatches < 1) {
             throw new IllegalArgumentException("maxMatches must be at least 1");
         }
-        StoredOutputMeta meta = getOwnedAndPromote(sessionKey, outputId);
-        if (meta == null) {
+        return loadOutput(sessionKey, outputId)
+                .map(output -> searchLines(output, query, maxMatches));
+    }
+
+    /**
+     * Deletes every tool output blob belonging to {@code sessionKey} using prefix deletion so
+     * media attachments sharing the same blob store remain intact.
+     */
+    @Override
+    public void deleteBySession(SessionKey sessionKey) {
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        blobStore.deleteByPrefix(sessionKey, OUTPUT_ID_PREFIX);
+    }
+
+    /** Resolves and loads UTF-8 output lines statelessly from the backing blob store. */
+    private Optional<LoadedOutput> loadOutput(SessionKey sessionKey, String outputId) {
+        if (outputId == null || outputId.isBlank()) {
             return Optional.empty();
         }
-        Optional<List<String>> maybeLines = loadVerifiedLines(meta);
-        if (maybeLines.isEmpty()) {
+        Optional<String> resolvedKey = blobStore.resolveStorageKey(sessionKey, outputId);
+        if (resolvedKey.isEmpty()) {
             return Optional.empty();
         }
+        Optional<byte[]> maybeBytes = blobStore.get(sessionKey, resolvedKey.get());
+        if (maybeBytes.isEmpty()) {
+            return Optional.empty();
+        }
+        byte[] bytes = maybeBytes.get();
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        return Optional.of(new LoadedOutput(outputId, splitLines(text), bytes.length));
+    }
+
+    private static ToolOutputSlice sliceLines(LoadedOutput output, int startLine, int maxLines) {
+        List<String> lines = output.lines();
+        if (lines.isEmpty() || startLine > lines.size()) {
+            return new ToolOutputSlice(
+                    output.outputId(), "", 0, 0, lines.size(), output.totalBytes(), false, 0);
+        }
+        int fromIndex = startLine - 1;
+        int toIndex = Math.min(lines.size(), fromIndex + maxLines);
+        String sliceText = String.join("\n", lines.subList(fromIndex, toIndex));
+        boolean truncated = toIndex < lines.size();
+        return new ToolOutputSlice(
+                output.outputId(),
+                sliceText,
+                startLine,
+                toIndex,
+                lines.size(),
+                output.totalBytes(),
+                truncated,
+                0);
+    }
+
+    private static ToolOutputSlice searchLines(LoadedOutput output, String query, int maxMatches) {
         String needle = query.toLowerCase(Locale.ROOT);
-        List<String> lines = maybeLines.get();
+        List<String> lines = output.lines();
         List<String> matched = new ArrayList<>();
         int totalMatches = 0;
         int firstMatchedLine = 0;
@@ -215,99 +196,19 @@ public final class BlobToolOutputStore implements ToolOutputStore {
                 matched.add(lineNumber + ": " + line);
             }
         }
-        StoredToolOutputRef ref = meta.ref();
         if (totalMatches == 0) {
-            return Optional.of(new ToolOutputSlice(
-                    ref.outputId(), "", 0, 0, ref.totalLines(), ref.totalBytes(), false, 0));
+            return new ToolOutputSlice(
+                    output.outputId(), "", 0, 0, lines.size(), output.totalBytes(), false, 0);
         }
-        return Optional.of(new ToolOutputSlice(
-                ref.outputId(),
+        return new ToolOutputSlice(
+                output.outputId(),
                 String.join("\n", matched),
                 firstMatchedLine,
                 lastReturnedLine,
-                ref.totalLines(),
-                ref.totalBytes(),
+                lines.size(),
+                output.totalBytes(),
                 totalMatches > maxMatches,
-                totalMatches));
-    }
-
-    /**
-     * Deletes every tool output currently indexed under {@code sessionKey}.
-     *
-     * <p>Deletes individual tracked keys instead of {@link AttachmentBlobStore#deleteSession} so
-     * sharing the blob store with session media attachments never removes user attachments.
-     */
-    @Override
-    public void deleteBySession(SessionKey sessionKey) {
-        Objects.requireNonNull(sessionKey, "sessionKey");
-        List<StoredOutputMeta> removed = new ArrayList<>();
-        synchronized (lock) {
-            Iterator<Map.Entry<String, StoredOutputMeta>> iterator = index.entrySet().iterator();
-            while (iterator.hasNext()) {
-                StoredOutputMeta meta = iterator.next().getValue();
-                if (meta.ref().sessionKey().equals(sessionKey)) {
-                    removed.add(meta);
-                    iterator.remove();
-                }
-            }
-        }
-        for (StoredOutputMeta meta : removed) {
-            deleteBlobBestEffort(meta);
-        }
-    }
-
-    /** Returns the number of tool outputs currently tracked in the local LRU index. */
-    public int indexedSize() {
-        synchronized (lock) {
-            return index.size();
-        }
-    }
-
-    private Optional<List<String>> loadVerifiedLines(StoredOutputMeta meta) {
-        Optional<byte[]> maybeBytes = blobStore.get(meta.ref().sessionKey(), meta.storageKey());
-        if (maybeBytes.isEmpty()) {
-            return Optional.empty();
-        }
-        // Reuses StoredAttachment's byte-length and SHA-256 verification.
-        StoredAttachment verified = new StoredAttachment(meta.attachmentRef(), maybeBytes.get());
-        String text = new String(verified.content(), StandardCharsets.UTF_8);
-        return Optional.of(splitLines(text));
-    }
-
-    private StoredOutputMeta getOwnedAndPromote(SessionKey sessionKey, String outputId) {
-        if (outputId == null || outputId.isBlank()) {
-            return null;
-        }
-        synchronized (lock) {
-            StoredOutputMeta meta = index.get(outputId);
-            if (meta == null || !meta.ref().sessionKey().equals(sessionKey)) {
-                return null;
-            }
-            index.remove(outputId);
-            index.put(outputId, meta);
-            return meta;
-        }
-    }
-
-    private StoredOutputMeta evictEldestLocked() {
-        Iterator<Map.Entry<String, StoredOutputMeta>> iterator = index.entrySet().iterator();
-        if (!iterator.hasNext()) {
-            return null;
-        }
-        StoredOutputMeta evicted = iterator.next().getValue();
-        iterator.remove();
-        return evicted;
-    }
-
-    private void deleteBlobBestEffort(StoredOutputMeta meta) {
-        try {
-            blobStore.delete(meta.ref().sessionKey(), meta.storageKey());
-        } catch (RuntimeException cleanupError) {
-            LOGGER.log(
-                    System.Logger.Level.WARNING,
-                    "Failed to delete tool output blob ("
-                            + cleanupError.getClass().getSimpleName() + ")");
-        }
+                totalMatches);
     }
 
     private static List<String> splitLines(String text) {
@@ -331,10 +232,10 @@ public final class BlobToolOutputStore implements ToolOutputStore {
         }
     }
 
-    /** Metadata binding an offloaded output handle to its external blob storage key. */
-    private record StoredOutputMeta(
-            StoredToolOutputRef ref,
-            AttachmentRef attachmentRef,
-            String storageKey) {
+    /** Decoded output content ready for paging or literal substring search. */
+    private record LoadedOutput(
+            String outputId,
+            List<String> lines,
+            long totalBytes) {
     }
 }

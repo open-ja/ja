@@ -532,12 +532,13 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.resolutionOperationKey(),
                         delta.resolutionFingerprint());
                 List<String> updatedLines = append(log.lines(), line);
-                if (commit instanceof RunCommit.PauseRun pause && !pause.commandIds().isEmpty()) {
+                // Persist consumed durable commands (from AdvancePhase or PauseRun) in the same atomic rewrite.
+                if (!delta.consumedCommandIds().isEmpty()) {
                     updatedLines = append(
                             updatedLines,
                             SessionStoreJson.runCommandsConsumedLine(
-                                    pause.runKey().runId(),
-                                    pause.commandIds(),
+                                    delta.result().run().runId(),
+                                    delta.consumedCommandIds(),
                                     delta.result().run().updatedAt()));
                 }
                 writeLog(path, updatedLines);

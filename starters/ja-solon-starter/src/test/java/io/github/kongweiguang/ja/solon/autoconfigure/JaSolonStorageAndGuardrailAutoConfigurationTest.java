@@ -39,6 +39,7 @@ import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
@@ -113,7 +114,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         Path localDir = tempDir.resolve("jdbc-local-data");
         Props props = new Props();
         props.setProperty("ja.storage.local.dir", localDir.toString());
-        props.setProperty("ja.agent.store.auto-install-schema", "true");
+        props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
 
         withContext(props, ctx -> ctx.wrapAndPut(DataSource.class, newH2DataSource()), ctx -> {
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
@@ -219,8 +220,8 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         RecordingBlobStore customBlobStore = new RecordingBlobStore();
 
         Props props = new Props();
-        props.setProperty("ja.agent.store.type", "jdbc");
-        props.setProperty("ja.agent.store.auto-install-schema", "true");
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
         props.setProperty("ja.agent.blob.s3.enabled", "true");
 
         withContext(props, ctx -> {
@@ -376,6 +377,22 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
                     .project(callContext, tool, ToolResult.text(oversized));
             String rendered = ((TextContent) projected.content().get(0)).text();
             assertThat(rendered).contains("read_tool_output");
+        });
+    }
+
+    /** Verifies offload prefers stateless BlobToolOutputStore when a persistent blob store exists. */
+    @Test
+    void toolOutputOffloadPrefersBlobToolOutputStoreWithPersistentBlobStore() {
+        RecordingBlobStore customBlobStore = new RecordingBlobStore();
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        props.setProperty("ja.agent.tool-output.offload.enabled", "true");
+
+        withContext(props, ctx -> ctx.wrapAndPut(AttachmentBlobStore.class, customBlobStore), ctx -> {
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isInstanceOf(BlobToolOutputStore.class);
+            assertThat(ctx.getBean(ToolOutputStore.class)).isSameAs(runtime.toolOutputStore());
+            assertThat(runtime.toolOutputProjector()).isInstanceOf(OffloadingToolOutputProjector.class);
         });
     }
 
@@ -546,8 +563,24 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         }
 
         @Override
+        public Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId) {
+            if (objectId == null || objectId.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(sessionKey.tenantId() + "/" + sessionKey.userId()
+                    + "/" + sessionKey.sessionId() + "/" + objectId);
+        }
+
+        @Override
         public void delete(SessionKey sessionKey, String storageKey) {
             blobs.remove(storageKey);
+        }
+
+        @Override
+        public void deleteByPrefix(SessionKey sessionKey, String objectIdPrefix) {
+            String prefix = sessionKey.tenantId() + "/" + sessionKey.userId()
+                    + "/" + sessionKey.sessionId() + "/" + objectIdPrefix;
+            blobs.keySet().removeIf(key -> key.startsWith(prefix));
         }
 
         @Override

@@ -30,13 +30,13 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
 
 /**
  * Optional Spring Boot auto-configuration wiring {@link JdbcAgentStore} when
- * {@code ja.storage.mode=jdbc}, legacy {@code ja.agent.store.type=jdbc}, or
- * {@code ja.storage.mode=auto} with both {@code ja-store-jdbc} and a {@link DataSource} bean.
+ * {@code ja.storage.mode=jdbc} or {@code ja.storage.mode=auto} with both {@code ja-store-jdbc}
+ * and a {@link DataSource} bean.
  *
  * <p>Isolated behind {@link ConditionalOnClass} so applications omitting {@code ja-store-jdbc}
  * carry zero JDBC linkage overhead. Explicit JDBC requests with missing {@link DataSource} beans
- * or uninitialized schemas (when {@code auto-install-schema=false}) fail fast with actionable
- * diagnostics.
+ * or uninitialized schemas (when {@code ja.storage.jdbc.auto-install-schema=false}) fail fast with
+ * actionable diagnostics.
  *
  * @author kongweiguang
  */
@@ -62,15 +62,15 @@ public class JaJdbcStoreAutoConfiguration {
     @ConditionalOnMissingBean(AgentStore.class)
     public AgentStore jdbcAgentStore(
             ObjectProvider<DataSource> dataSourceProvider,
-            JaProperties properties,
+            JaStorageProperties storageProperties,
             ObjectProvider<Clock> clockProvider,
             ObjectProvider<AttachmentBlobStore> blobStoreProvider) {
         DataSource dataSource = dataSourceProvider.getIfAvailable();
         if (dataSource == null) {
             throw new IllegalStateException(
-                    "ja.storage.mode=jdbc / ja.agent.store.type=jdbc requires a javax.sql.DataSource bean");
+                    "ja.storage.mode=jdbc requires a javax.sql.DataSource bean");
         }
-        if (properties.getStore().isAutoInstallSchema()) {
+        if (storageProperties.getJdbc().isAutoInstallSchema()) {
             JdbcAgentSchema.install(dataSource);
         } else {
             JdbcAgentSchema.verify(dataSource);
@@ -99,10 +99,9 @@ public class JaJdbcStoreAutoConfiguration {
         /** Registers the standalone local blob store closed automatically on shutdown. */
         @Bean(destroyMethod = "close")
         @ConditionalOnMissingBean(AttachmentBlobStore.class)
-        AttachmentBlobStore localAttachmentBlobStore(
-                JaStorageProperties storageProperties, JaProperties jaProperties) {
+        AttachmentBlobStore localAttachmentBlobStore(JaStorageProperties storageProperties) {
             Path blobsDir = Path.of(
-                    JaLocalStoreAutoConfiguration.resolveLocalDir(storageProperties, jaProperties))
+                    JaLocalStoreAutoConfiguration.resolveLocalDir(storageProperties))
                     .resolve("blobs");
             return JaLocalStoreAutoConfiguration.openLocalBlobStore(blobsDir);
         }
@@ -158,10 +157,6 @@ public class JaJdbcStoreAutoConfiguration {
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             if (!Boolean.parseBoolean(context.getEnvironment().getProperty("ja.agent.enabled", "true"))) {
                 return false;
-            }
-            String legacyType = normalize(context.getEnvironment().getProperty("ja.agent.store.type"));
-            if (legacyType != null) {
-                return "jdbc".equals(legacyType);
             }
             String mode = normalize(context.getEnvironment().getProperty("ja.storage.mode"));
             if ("jdbc".equals(mode)) {

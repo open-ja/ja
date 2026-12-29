@@ -22,11 +22,11 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Restart-durable local filesystem {@link ToolOutputStore} partitioned by SHA-256 tenant, user,
- * and session digests.
+ * Restart-durable local filesystem {@link ToolOutputStore} partitioned by a single
+ * length-prefixed SHA-256 tenant/user/session digest.
  *
  * <p>Full UTF-8 tool outputs are persisted atomically at
- * {@code {toolOutputsDir}/{sha256(tenant)}/{sha256(user)}/{sha256(session)}/{outputId}.txt}.
+ * {@code {toolOutputsDir}/{sha256(len:tenant|len:user|len:session)}/{outputId}.txt}.
  * Reads and searches derive directly from disk under the caller's {@link SessionKey} rather than
  * maintaining an in-memory index, so stored outputs survive restarts seamlessly and cross-tenant
  * or traversal probes always return {@link Optional#empty()}.

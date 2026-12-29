@@ -54,7 +54,7 @@ final class ChildPermissionNarrower {
         ProfileCeiling ceiling = adapter.profileCeiling();
         AccessScope effectiveTools = parentProfile.toolScope()
                 .intersect(childProfile == null ? AccessScope.all() : childProfile.toolScope())
-                .intersect(AccessScope.fromLegacyAllowlist(parentPolicy.allowedTools()))
+                .intersect(subRunToolScope(parentPolicy.allowedTools()))
                 .intersect(ceiling.toolScope());
         AccessScope effectiveMcp = parentProfile.mcpServerScope()
                 .intersect(childProfile == null
@@ -181,14 +181,21 @@ final class ChildPermissionNarrower {
         return Math.min(first, second);
     }
 
+    /** Maps SubRunPolicy's documented empty-means-inherit tool allowlist onto an explicit scope. */
+    private static AccessScope subRunToolScope(Set<String> allowedTools) {
+        return allowedTools == null || allowedTools.isEmpty()
+                ? AccessScope.all()
+                : AccessScope.only(allowedTools);
+    }
+
     /** Narrows grandchild policy without allowing a deny-all scope to become inherit-all. */
     private static SubRunPolicy narrowSubRunPolicy(
             SubRunPolicy parentPolicy, SubRunPolicy childPolicy, AccessScope effectiveTools) {
         int maxDepth = Math.min(parentPolicy.maxDepth(), childPolicy.maxDepth());
         int maxConcurrent = Math.min(
                 parentPolicy.maxConcurrentChildren(), childPolicy.maxConcurrentChildren());
-        AccessScope narrowedTools = AccessScope.fromLegacyAllowlist(parentPolicy.allowedTools())
-                .intersect(AccessScope.fromLegacyAllowlist(childPolicy.allowedTools()))
+        AccessScope narrowedTools = subRunToolScope(parentPolicy.allowedTools())
+                .intersect(subRunToolScope(childPolicy.allowedTools()))
                 .intersect(effectiveTools);
         if (maxDepth == 0 || maxConcurrent == 0 || narrowedTools.isNone()) {
             return SubRunPolicy.disabled();

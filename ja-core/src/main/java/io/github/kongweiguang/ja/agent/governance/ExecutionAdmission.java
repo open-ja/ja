@@ -59,6 +59,24 @@ public interface ExecutionAdmission {
     /** Returns the approximate count of currently active global tool permits. */
     int activeGlobalTools();
 
+    /**
+     * Returns the count of run permits currently held by this JVM node.
+     *
+     * <p>Distributed implementations must return an O(1) node-local count so
+     * {@code AgentRuntime.drain()} and health checks never block on peer replicas or external
+     * broker latency.
+     */
+    int activeLocalRuns();
+
+    /**
+     * Returns the count of tool permits currently held by this JVM node.
+     *
+     * <p>Distributed implementations must return an O(1) node-local count so
+     * {@code AgentRuntime.drain()} and health checks never block on peer replicas or external
+     * broker latency.
+     */
+    int activeLocalTools();
+
     /** Returns the count of tenant slots currently retained by waiting or active runs. */
     int activeTenantSlots();
 

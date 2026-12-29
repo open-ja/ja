@@ -296,7 +296,6 @@ final class SessionLifecycleCoordinator {
                 state.reconcilableRunsById.clear();
                 state.carriedCompactionAccounting.clear();
                 state.latestPublishedSegmentByRunId.clear();
-                state.pendingCommandAck = null;
                 state.observersByRunId.clear();
                 state.pendingSignals.clear();
                 state.pendingAbortReasons.clear();

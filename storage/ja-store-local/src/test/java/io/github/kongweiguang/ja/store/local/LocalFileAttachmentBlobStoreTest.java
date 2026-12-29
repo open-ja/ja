@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
+import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.StoredToolOutputRef;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.store.local.internal.LocalPathHasher;
@@ -172,6 +175,100 @@ class LocalFileAttachmentBlobStoreTest {
         store.close();
         assertThrows(IllegalStateException.class, () -> store.get(SESSION_B, keyB));
         assertThrows(IllegalStateException.class, () -> store.deleteSession(SESSION_B));
+    }
+
+    @Test
+    void resolveStorageKeyMatchesPutRejectsUnsafeSegmentsAndSupportsCrossNodeToolOutputs(@TempDir Path dir) {
+        Path blobsDir = dir.resolve("blobs");
+        try (LocalFileAttachmentBlobStore store = new LocalFileAttachmentBlobStore(blobsDir)) {
+            byte[] payload = "local-det".getBytes(StandardCharsets.UTF_8);
+            String putKey = store.put(SESSION_A, refFor("att-det.txt", "text/plain", payload), payload);
+            assertEquals(Optional.of(putKey), store.resolveStorageKey(SESSION_A, "att-det.txt"));
+
+            for (String unsafe : new String[] {"", "   ", "../etc/passwd", "a/b", "a\\b", "C:evil", "..", "."}) {
+                assertEquals(Optional.empty(), store.resolveStorageKey(SESSION_A, unsafe));
+            }
+            assertThrows(NullPointerException.class, () -> store.resolveStorageKey(null, "ok"));
+            assertThrows(NullPointerException.class, () -> store.resolveStorageKey(SESSION_A, null));
+
+            BlobToolOutputStore nodeA = new BlobToolOutputStore(store);
+            BlobToolOutputStore nodeB = new BlobToolOutputStore(store);
+            String content = "alpha\nBeta target\ngamma\nbeta second";
+            StoredToolOutputRef first = nodeA.save(SESSION_A, "run-1", "call-1", "shell", content);
+            nodeA.save(SESSION_A, "run-1", "call-2", "shell", "second");
+            nodeA.save(SESSION_A, "run-1", "call-3", "shell", "third");
+
+            // nodeB reads statelessly directly from local storage without any shared in-memory index.
+            ToolOutputSlice page = nodeB.readLines(SESSION_A, first.outputId(), 2, 2).orElseThrow();
+            assertEquals("Beta target\ngamma", page.content());
+            assertEquals(4, page.totalLines());
+            assertEquals(content.getBytes(StandardCharsets.UTF_8).length, page.totalBytes());
+            ToolOutputSlice hits = nodeB.search(SESSION_A, first.outputId(), "beta", 5).orElseThrow();
+            assertEquals(2, hits.matchCount());
+
+            assertTrue(nodeB.readLines(SESSION_B, first.outputId(), 1, 5).isEmpty());
+            assertTrue(nodeB.search(SESSION_B, first.outputId(), "beta", 5).isEmpty());
+            assertTrue(nodeB.readLines(SESSION_A, "../etc/passwd", 1, 5).isEmpty());
+            assertTrue(nodeB.readLines(SESSION_A, "  ", 1, 5).isEmpty());
+
+            store.close();
+            assertThrows(IllegalStateException.class, () -> store.resolveStorageKey(SESSION_A, "ok"));
+        }
+    }
+
+    @Test
+    void singleHashPartitionLayoutAndDeleteByPrefixCleansOnlyMatchingEntriesAndSidecars(@TempDir Path dir) {
+        Path blobsDir = dir.resolve("blobs");
+        SessionKey missingSession = new SessionKey("tenant-missing", "user-1", "session-0");
+
+        String prefixA = LocalPathHasher.sessionRelativePrefix(SESSION_A);
+        assertEquals(65, prefixA.length());
+        assertEquals(64, prefixA.indexOf('/'));
+        assertEquals(blobsDir.toAbsolutePath().normalize(), LocalPathHasher.sessionDirectory(blobsDir, SESSION_A).getParent());
+
+        try (LocalFileAttachmentBlobStore store = new LocalFileAttachmentBlobStore(blobsDir)) {
+            // Missing session directory succeeds idempotently.
+            store.deleteByPrefix(missingSession, "out-");
+
+            byte[] payload = "prefix-test".getBytes(StandardCharsets.UTF_8);
+            String outKey1 = store.put(SESSION_A, refFor("out-1.txt", "text/plain", payload), payload);
+            String outKey2 = store.put(SESSION_A, refFor("out-2.txt", "text/plain", payload), payload);
+            String attKey = store.put(SESSION_A, refFor("att-1.bin", "application/octet-stream", payload), payload);
+            String otherOutKey = store.put(SESSION_B, refFor("out-1.txt", "text/plain", payload), payload);
+
+            Path sessionDirA = LocalPathHasher.sessionDirectory(store.rootDir(), SESSION_A);
+            assertTrue(Files.isRegularFile(sessionDirA.resolve(".ja-meta").resolve("out-1.txt")));
+            assertTrue(Files.isRegularFile(sessionDirA.resolve(".ja-meta").resolve("out-2.txt")));
+            assertTrue(Files.isRegularFile(sessionDirA.resolve(".ja-meta").resolve("att-1.bin")));
+
+            // Non-matching prefix leaves all files and sidecars intact.
+            store.deleteByPrefix(SESSION_A, "missing-");
+            assertTrue(store.get(SESSION_A, outKey1).isPresent());
+
+            // Deleting "out-" removes only out-* blobs and their .ja-meta sidecars in SESSION_A.
+            store.deleteByPrefix(SESSION_A, "out-");
+            assertEquals(Optional.empty(), store.get(SESSION_A, outKey1));
+            assertEquals(Optional.empty(), store.get(SESSION_A, outKey2));
+            assertFalse(Files.exists(sessionDirA.resolve(".ja-meta").resolve("out-1.txt")));
+            assertFalse(Files.exists(sessionDirA.resolve(".ja-meta").resolve("out-2.txt")));
+            assertArrayEquals(payload, store.get(SESSION_A, attKey).orElseThrow());
+            assertTrue(Files.isRegularFile(sessionDirA.resolve(".ja-meta").resolve("att-1.bin")));
+            assertArrayEquals(payload, store.get(SESSION_B, otherOutKey).orElseThrow());
+
+            // Attempting a prefix matching ".ja-meta" never deletes the metadata directory.
+            store.deleteByPrefix(SESSION_A, ".ja");
+            assertTrue(Files.isDirectory(sessionDirA.resolve(".ja-meta")));
+            assertArrayEquals(payload, store.get(SESSION_A, attKey).orElseThrow());
+
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, ""));
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, "../escape"));
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, "out/sub"));
+            assertThrows(NullPointerException.class, () -> store.deleteByPrefix(null, "out-"));
+            assertThrows(NullPointerException.class, () -> store.deleteByPrefix(SESSION_A, null));
+
+            store.close();
+            assertThrows(IllegalStateException.class, () -> store.deleteByPrefix(SESSION_A, "out-"));
+        }
     }
 
     private static AttachmentRef refFor(String id, String mimeType, byte[] payload) {

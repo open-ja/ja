@@ -83,33 +83,6 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 QueueDrainMode followUpMode,
                 boolean allowFollowUp,
                 boolean closeBoundaryIfEmpty);
-
-        /** Peeks pending messages without releasing queue capacity, optionally sealing an empty boundary. */
-        default PendingQueues peek(
-                String runId,
-                QueueDrainMode steeringMode,
-                QueueDrainMode followUpMode,
-                boolean allowFollowUp,
-                boolean closeBoundaryIfEmpty) {
-            return drain(runId, steeringMode, followUpMode, allowFollowUp, closeBoundaryIfEmpty);
-        }
-
-        /** Consumes previously peeked leading messages after durable turn persistence succeeds. */
-        default void confirmConsumed(String runId, int steeringCount, int followUpCount) {}
-
-        /** Reopens a closed command boundary when turn finalization fails without committing. */
-        default void reopenBoundary(String runId) {}
-
-        /** Records an unresolved ambiguous turn commit for revision-based reconciliation on next load. */
-        default void deferAck(
-                String runId,
-                long preCommitRevision,
-                int steeringCount,
-                int followUpCount,
-                boolean closedBoundary) {}
-
-        /** Reconciles any deferred ambiguous command acknowledgement against durable run revision. */
-        default void reconcileAck(String runId, long durableRevision, boolean terminal) {}
     }
 
     /** Serializes live sequence allocation and channel delivery for one run key. */
@@ -1023,60 +996,6 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             return new PendingQueues(steering, List.of());
         }
         return new PendingQueues(List.of(), drainFollowUp(followUpMode));
-    }
-
-    /** Peeks pending live commands without releasing queue capacity until durable commit succeeds. */
-    @Override
-    public PendingQueues peekPendingCommands(
-            QueueDrainMode steeringMode,
-            QueueDrainMode followUpMode,
-            boolean allowFollowUp,
-            boolean closeBoundaryIfEmpty) {
-        CommandHandler handler = commandHandler;
-        if (handler != null) {
-            return handler.peek(runId(), steeringMode, followUpMode, allowFollowUp, closeBoundaryIfEmpty);
-        }
-        return drainPendingCommands(steeringMode, followUpMode, allowFollowUp, closeBoundaryIfEmpty);
-    }
-
-    /** Consumes previously peeked head messages once durable turn persistence has committed. */
-    @Override
-    public void confirmPendingCommandsConsumed(int steeringCount, int followUpCount) {
-        CommandHandler handler = commandHandler;
-        if (handler != null) {
-            handler.confirmConsumed(runId(), steeringCount, followUpCount);
-        }
-    }
-
-    /** Reopens a closed acceptance boundary when finalization fails without committing. */
-    @Override
-    public void reopenPendingCommandBoundary() {
-        CommandHandler handler = commandHandler;
-        if (handler != null) {
-            handler.reopenBoundary(runId());
-        }
-    }
-
-    /** Records an ambiguous turn commit so the next durable state load resolves command consumption. */
-    @Override
-    public void deferPendingCommandAck(
-            long preCommitRevision,
-            int steeringCount,
-            int followUpCount,
-            boolean closedBoundary) {
-        CommandHandler handler = commandHandler;
-        if (handler != null) {
-            handler.deferAck(runId(), preCommitRevision, steeringCount, followUpCount, closedBoundary);
-        }
-    }
-
-    /** Reconciles a deferred ambiguous command acknowledgement against the authoritative durable revision. */
-    @Override
-    public void reconcilePendingCommandAck(long durableRevision, boolean terminal) {
-        CommandHandler handler = commandHandler;
-        if (handler != null) {
-            handler.reconcileAck(runId(), durableRevision, terminal);
-        }
     }
 
     /** Returns the optional structured-output contract governing this run. */

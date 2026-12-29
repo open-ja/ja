@@ -300,7 +300,7 @@ final class SessionAbortCoordinator {
                                 ExecutionPhase.FINALIZE_RUN,
                                 RunState.CANCEL_REQUESTED,
                                 cancelCp,
-                                List.of())).run();
+                                List.of(), List.of())).run();
                     }
                     RunAccounting carriedAccounting;
                     synchronized (state.stateLock) {
@@ -558,7 +558,7 @@ final class SessionAbortCoordinator {
                                             intent.toolCallId(),
                                             intent.toolName(),
                                             intent.executionKey(),
-                                            reason))));
+                                            reason)), null));
                     current = intentCommit.run();
                     unknownIntents.add(intent);
                     Long toolCursor = findEventCursor(
@@ -589,7 +589,7 @@ final class SessionAbortCoordinator {
                     targetPhase,
                     RunState.CANCEL_REQUESTED,
                     cancelCp,
-                    List.of())).run();
+                    List.of(), List.of())).run();
         }
         RunCheckpoint unknownCp = buildTransitionCheckpoint(
                 current.key(), current, existingCp, tipEntryId, targetPhase);
@@ -601,7 +601,7 @@ final class SessionAbortCoordinator {
                 targetPhase,
                 RunState.OUTCOME_UNKNOWN,
                 unknownCp,
-                List.of(RunTransitionRules.runOutcomeUnknownDraft(batchId, unknownIntents))));
+                List.of(RunTransitionRules.runOutcomeUnknownDraft(batchId, unknownIntents)), List.of()));
         transitionHandleToOutcomeUnknown(run);
         for (PendingToolUnknownEvent pending : pendingToolEvents) {
             state.publishRunEvent(current.key(), pending.event(), pending.cursor());

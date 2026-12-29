@@ -53,6 +53,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolOutcomeUnknownException;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
@@ -182,7 +183,7 @@ class RunEngineRecoveryAndIntentTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
 
         // All four guards true -> allowed.
         assertTrue(safeRunning.canSafeReplay(ReplayPolicy.SAFE, "fp-v1", true));
@@ -210,7 +211,7 @@ class RunEngineRecoveryAndIntentTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         assertFalse(unsafeRunning.canSafeReplay(ReplayPolicy.SAFE, "fp-v1", true));
 
         // Already SUCCEEDED -> never replayed.
@@ -230,7 +231,7 @@ class RunEngineRecoveryAndIntentTest {
                 ToolResult.text("cached"),
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         assertFalse(alreadySucceeded.canSafeReplay(ReplayPolicy.SAFE, "fp-v1", true));
     }
 
@@ -276,7 +277,7 @@ class RunEngineRecoveryAndIntentTest {
                     null,
                     null,
                     null,
-                    clock.instant());
+                    clock.instant(), ToolOrigin.local(), null);
             RunCheckpoint checkpoint = new RunCheckpoint(
                     runKey,
                     started.checkpoint().revision() + 1L,
@@ -354,7 +355,7 @@ class RunEngineRecoveryAndIntentTest {
                             RunAccounting.ZERO,
                             OutputProgress.none(),
                             PendingQueues.empty()),
-                    List.of()));
+                    List.of(), List.of()));
 
             // Advance past lease expiry so resolution must reconcile without an active lease.
             clock.advance(Duration.ofMinutes(10L));
@@ -449,7 +450,7 @@ class RunEngineRecoveryAndIntentTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         ToolIntent writeIntent = new ToolIntent(
                 runKey,
                 "b1",
@@ -466,7 +467,7 @@ class RunEngineRecoveryAndIntentTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         ToolExecutionPolicy shortTimeout = new ToolExecutionPolicy(
                 Duration.ofMillis(60L), ToolExecutionMode.SEQUENTIAL, 1, 0);
 
@@ -581,10 +582,15 @@ class RunEngineRecoveryAndIntentTest {
                 Duration.ofSeconds(2L),
                 32,
                 clock,
-                (runKey, fence) -> claimedKeys.add(runKey),
+                null,
+                (runKey, fence, permit) -> claimedKeys.add(runKey),
                 (runKey, rejected) -> {
                     // Observe rejections if any.
-                })) {
+                },
+                null,
+                null,
+                null,
+                null)) {
             // Advance past both lease expiry (5m) and suspension deadline (30s).
             clock.advance(Duration.ofMinutes(10L));
             RunRecoveryScanner.ScanResult scan = scanner.scanOnce();
@@ -714,7 +720,7 @@ class RunEngineRecoveryAndIntentTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         RunCheckpoint cp = new RunCheckpoint(
                 started.run().key(),
                 started.run().revision() + 1L,
@@ -784,7 +790,7 @@ class RunEngineRecoveryAndIntentTest {
                     null,
                     null,
                     null,
-                    BASE_TIME);
+                    BASE_TIME, ToolOrigin.local(), null);
             ToolBatchExecutor executor = new ToolBatchExecutor();
             ToolExecutionPolicy policy =
                     new ToolExecutionPolicy(Duration.ofSeconds(5L), mode, 4, 1);
@@ -847,7 +853,7 @@ class RunEngineRecoveryAndIntentTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         List<ToolIntent> recordedOutcomes = new CopyOnWriteArrayList<>();
         ToolBatchExecutor executor = new ToolBatchExecutor();
 

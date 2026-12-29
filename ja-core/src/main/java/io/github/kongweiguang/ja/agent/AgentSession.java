@@ -633,47 +633,5 @@ public final class AgentSession implements AutoCloseable {
             return commandCoordinator.drainPendingCommandsForRun(
                     runId, steeringMode, followUpMode, allowFollowUp, closeBoundaryIfEmpty);
         }
-
-        /** Peeks leading live commands without releasing capacity until durable commit succeeds. */
-        @Override
-        public PendingQueues peek(
-                String runId,
-                QueueDrainMode steeringMode,
-                QueueDrainMode followUpMode,
-                boolean allowFollowUp,
-                boolean closeBoundaryIfEmpty) {
-            return commandCoordinator.peekPendingCommandsForRun(
-                    runId, steeringMode, followUpMode, allowFollowUp, closeBoundaryIfEmpty);
-        }
-
-        /** Consumes previously peeked head messages after durable turn persistence succeeds. */
-        @Override
-        public void confirmConsumed(String runId, int steeringCount, int followUpCount) {
-            commandCoordinator.confirmPendingCommandsConsumedForRun(runId, steeringCount, followUpCount);
-        }
-
-        /** Reopens a closed command boundary when turn finalization fails without committing. */
-        @Override
-        public void reopenBoundary(String runId) {
-            commandCoordinator.reopenPendingCommandBoundaryForRun(runId);
-        }
-
-        /** Records an unresolved ambiguous turn commit for reconciliation on next durable load. */
-        @Override
-        public void deferAck(
-                String runId,
-                long preCommitRevision,
-                int steeringCount,
-                int followUpCount,
-                boolean closedBoundary) {
-            commandCoordinator.deferPendingCommandAckForRun(
-                    runId, preCommitRevision, steeringCount, followUpCount, closedBoundary);
-        }
-
-        /** Reconciles any deferred ambiguous command acknowledgement against durable revision. */
-        @Override
-        public void reconcileAck(String runId, long durableRevision, boolean terminal) {
-            commandCoordinator.reconcilePendingCommandAckForRun(runId, durableRevision, terminal);
-        }
     }
 }

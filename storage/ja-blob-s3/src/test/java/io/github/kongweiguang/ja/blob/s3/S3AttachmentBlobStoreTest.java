@@ -11,6 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
+import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.StoredToolOutputRef;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
+import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
@@ -283,6 +287,126 @@ class S3AttachmentBlobStoreTest {
         store.close();
     }
 
+    @Test
+    void resolveStorageKeyMatchesPutRejectsUnsafeSegmentsAndSupportsCrossNodeToolOutputs() {
+        InMemoryS3Stub stub = new InMemoryS3Stub();
+        S3BlobStoreOptions options = S3BlobStoreOptions.builder("test-bucket")
+                .prefix("ja-out")
+                .build();
+
+        try (S3AttachmentBlobStore store = new S3AttachmentBlobStore(stub.client(), options)) {
+            byte[] payload = "s3-det".getBytes(StandardCharsets.UTF_8);
+            String putKey = store.put(SESSION_A, refFor("att-s3.txt", "text/plain", payload), payload);
+            assertEquals(Optional.of(putKey), store.resolveStorageKey(SESSION_A, "att-s3.txt"));
+
+            for (String unsafe : new String[] {"", "   ", "../etc/passwd", "a/b", "a\\b", "..", "."}) {
+                assertEquals(Optional.empty(), store.resolveStorageKey(SESSION_A, unsafe));
+            }
+            assertThrows(NullPointerException.class, () -> store.resolveStorageKey(null, "ok"));
+            assertThrows(NullPointerException.class, () -> store.resolveStorageKey(SESSION_A, null));
+
+            BlobToolOutputStore nodeA = new BlobToolOutputStore(store);
+            BlobToolOutputStore nodeB = new BlobToolOutputStore(store);
+            String content = "row-1\nRow-2 match\nrow-3\nROW-4 match";
+            StoredToolOutputRef first = nodeA.save(SESSION_A, "run-1", "call-1", "shell", content);
+            nodeA.save(SESSION_A, "run-1", "call-2", "shell", "second");
+            nodeA.save(SESSION_A, "run-1", "call-3", "shell", "third");
+
+            // nodeB reads & searches statelessly directly from S3 with zero shared local index.
+            assertEquals(4, stub.objects.size());
+            ToolOutputSlice page = nodeB.readLines(SESSION_A, first.outputId(), 2, 2).orElseThrow();
+            assertEquals("Row-2 match\nrow-3", page.content());
+            assertEquals(4, page.totalLines());
+            assertEquals(content.getBytes(StandardCharsets.UTF_8).length, page.totalBytes());
+            ToolOutputSlice hits = nodeB.search(SESSION_A, first.outputId(), "match", 5).orElseThrow();
+            assertEquals(2, hits.matchCount());
+
+            assertTrue(nodeB.readLines(SESSION_B, first.outputId(), 1, 5).isEmpty());
+            assertTrue(nodeB.search(SESSION_B, first.outputId(), "match", 5).isEmpty());
+            assertTrue(nodeB.readLines(SESSION_A, "../etc/passwd", 1, 5).isEmpty());
+            assertTrue(nodeB.readLines(SESSION_A, "  ", 1, 5).isEmpty());
+
+            store.close();
+            assertThrows(IllegalStateException.class, () -> store.resolveStorageKey(SESSION_A, "ok"));
+        }
+    }
+
+    @Test
+    void deleteByPrefixIsIsolatedPaginatedAndRejectsUnsafePrefixes() {
+        InMemoryS3Stub stub = new InMemoryS3Stub();
+        stub.listPageSize = 400;
+        S3BlobStoreOptions options = S3BlobStoreOptions.builder("test-bucket").build();
+
+        try (S3AttachmentBlobStore store = new S3AttachmentBlobStore(stub.client(), options)) {
+            byte[] payload = "prefix".getBytes(StandardCharsets.UTF_8);
+            for (int index = 0; index < 1005; index++) {
+                store.put(SESSION_A, refFor("out-" + index, "text/plain", payload), payload);
+            }
+            String attKey = store.put(SESSION_A, refFor("att-keep", "application/octet-stream", payload), payload);
+            String otherOutKey = store.put(SESSION_B, refFor("out-keep", "text/plain", payload), payload);
+
+            // Non-matching prefix succeeds idempotently without touching any object.
+            store.deleteByPrefix(SESSION_A, "none-");
+            assertEquals(1007, stub.objects.size());
+
+            store.deleteByPrefix(SESSION_A, "out-");
+            assertEquals(2, stub.objects.size());
+            assertTrue(stub.objects.containsKey(attKey));
+            assertTrue(stub.objects.containsKey(otherOutKey));
+            assertTrue(stub.deleteBatchCallCount.get() >= 2);
+
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, ""));
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, "../escape"));
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, "out/sub"));
+            assertThrows(IllegalArgumentException.class, () -> store.deleteByPrefix(SESSION_A, "out\\sub"));
+            assertThrows(NullPointerException.class, () -> store.deleteByPrefix(null, "out-"));
+            assertThrows(NullPointerException.class, () -> store.deleteByPrefix(SESSION_A, null));
+
+            store.close();
+            assertThrows(IllegalStateException.class, () -> store.deleteByPrefix(SESSION_A, "out-"));
+        }
+    }
+
+    @Test
+    void putAndGetVerifySha256IntegrityAndGetEnforcesMaxObjectBytes() {
+        InMemoryS3Stub stub = new InMemoryS3Stub();
+        S3BlobStoreOptions options = S3BlobStoreOptions.builder("test-bucket")
+                .maxObjectBytes(16L)
+                .build();
+
+        try (S3AttachmentBlobStore store = new S3AttachmentBlobStore(stub.client(), options)) {
+            byte[] valid = "integrity-ok".getBytes(StandardCharsets.UTF_8);
+            AttachmentRef wrongHash = new AttachmentRef(
+                    "bad-hash", MediaModality.TEXT_DOCUMENT, "text/plain", "bad-hash", valid.length,
+                    "0".repeat(64));
+            assertThrows(IllegalArgumentException.class, () -> store.put(SESSION_A, wrongHash, valid));
+            assertTrue(stub.objects.isEmpty());
+
+            String key = store.put(SESSION_A, refFor("doc-ok", "text/plain", valid), valid);
+
+            // Corrupt stored bytes while keeping original ja-sha256 metadata.
+            StoredObject original = stub.objects.get(key);
+            byte[] tampered = valid.clone();
+            tampered[0] ^= 0x5A;
+            stub.objects.put(key, new StoredObject(tampered, original.contentType, original.metadata));
+            JaException hashMismatch = assertThrows(JaException.class, () -> store.get(SESSION_A, key));
+            assertTrue(hashMismatch.getMessage().contains("SHA-256"));
+
+            // Exceed maxObjectBytes via actual stored payload length.
+            byte[] oversized = "01234567890123456789".getBytes(StandardCharsets.UTF_8);
+            stub.objects.put(key, new StoredObject(
+                    oversized, original.contentType, Map.of(S3AttachmentBlobStore.SHA256_METADATA_KEY, sha256Hex(oversized))));
+            JaException tooLarge = assertThrows(JaException.class, () -> store.get(SESSION_A, key));
+            assertTrue(tooLarge.getMessage().contains("maxObjectBytes"));
+
+            // Exceed maxObjectBytes via reported contentLength header.
+            stub.objects.put(key, original);
+            stub.contentLengthOverride = 100L;
+            JaException headerTooLarge = assertThrows(JaException.class, () -> store.get(SESSION_A, key));
+            assertTrue(headerTooLarge.getMessage().contains("maxObjectBytes"));
+        }
+    }
+
     private static AttachmentRef refFor(String attachmentId, String mimeType, byte[] payload) {
         return new AttachmentRef(
                 attachmentId,
@@ -313,6 +437,7 @@ class S3AttachmentBlobStoreTest {
         int listPageSize = 1000;
         boolean throw404OnGet;
         boolean failDeleteObjectsWithError;
+        Long contentLengthOverride;
         RuntimeException putException;
 
         S3Client client() {
@@ -360,6 +485,7 @@ class S3AttachmentBlobStoreTest {
             }
             GetObjectResponse response = GetObjectResponse.builder()
                     .contentType(stored.contentType)
+                    .contentLength(contentLengthOverride != null ? contentLengthOverride : (long) stored.bytes.length)
                     .metadata(stored.metadata)
                     .build();
             return ResponseBytes.fromByteArray(response, stored.bytes.clone());

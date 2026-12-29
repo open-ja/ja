@@ -37,6 +37,7 @@ import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.DefaultApprovalArgumentProjector;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
@@ -65,6 +66,7 @@ import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.spring.properties.JaGuardrailProperties;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.spring.properties.JaRedisProperties;
 import io.github.kongweiguang.ja.spring.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.spring.properties.JaToolOutputProperties;
 import java.lang.reflect.Method;
@@ -77,12 +79,7 @@ import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.core.env.ConfigurableEnvironment;
-import org.springframework.core.env.EnumerablePropertySource;
-import org.springframework.core.env.Environment;
-import org.springframework.core.env.PropertySource;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -95,7 +92,6 @@ import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.io.ResourceLoader;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
 
@@ -121,15 +117,15 @@ public class JaAutoConfiguration {
             "io.github.kongweiguang.ja.sandbox.docker.DockerSandboxProvider";
     private static final String JDBC_STORE_CLASS =
             "io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore";
-    private static final String JSONL_STORE_CLASS =
-            "io.github.kongweiguang.ja.store.local.JsonlAgentStore";
+    private static final String REDIS_LIVE_EVENT_CHANNEL_CLASS =
+            "io.github.kongweiguang.ja.redis.RedisLiveEventChannel";
+    private static final String REDIS_EXECUTION_ADMISSION_CLASS =
+            "io.github.kongweiguang.ja.redis.RedisExecutionAdmission";
+    private static final String JEDIS_POOL_CLASS =
+            "redis.clients.jedis.JedisPool";
     private static final String EPHEMERAL_BLOB_STORE_WARNING =
             "Ja is using ephemeral InMemoryAttachmentBlobStore; attachment binaries will NOT survive "
                     + "restart. Add ja-store-local or enable ja-blob-s3 for persistence.";
-    private static final List<String> OBSOLETE_ROUTING_PROPERTIES = List.of(
-            "ja.agent.model.endpoint",
-            "ja.agent.compaction.summary.model-endpoint",
-            "ja.agent.compaction.summary.modelEndpoint");
 
     /**
      * Creates the tool post-processor early enough to observe every application bean.
@@ -140,15 +136,6 @@ public class JaAutoConfiguration {
     @ConditionalOnMissingBean(JaToolBeanScanner.class)
     public static JaToolBeanScanner jaToolBeanScanner() {
         return new JaToolBeanScanner();
-    }
-
-    /**
-     * Fails fast on removed Ja 0.x routing properties whenever {@code ja.agent.enabled=true},
-     * including applications that register a custom {@link AgentRuntime} bean.
-     */
-    @Bean
-    public InitializingBean obsoleteRoutingPropertyGuard(Environment environment) {
-        return () -> rejectObsoleteRoutingProperties(environment);
     }
 
     /**
@@ -219,43 +206,25 @@ public class JaAutoConfiguration {
      * Creates the fallback {@link AgentStore} when neither a host bean nor JDBC/local
      * auto-configuration supplied one.
      *
-     * <p>Fails fast when {@code ja.storage.mode=jdbc/local} or legacy {@code store.type=jdbc/local}
-     * is explicitly requested without the required optional module, keeps legacy {@code jsonl}
-     * working, and logs an explicit warning before falling back to ephemeral
+     * <p>Fails fast when {@code ja.storage.mode=jdbc/local} is explicitly requested without the
+     * required optional module, and logs an explicit warning before falling back to ephemeral
      * {@link InMemoryAgentStore}.
      */
     @Bean
     @ConditionalOnMissingBean(AgentStore.class)
     public AgentStore agentStore(
-            JaProperties properties,
             JaStorageProperties storageProperties,
-            ObjectProvider<Clock> clock,
-            ResourceLoader resourceLoader) {
+            ObjectProvider<Clock> clock) {
         Clock effectiveClock = clock.getIfAvailable(Clock::systemUTC);
-        JaProperties.StoreProperties store = properties.getStore();
-        JaProperties.StoreType legacyType = store.getType();
-        if (legacyType == JaProperties.StoreType.JDBC
-                || (legacyType == null && storageProperties.getMode() == JaStorageProperties.Mode.JDBC)) {
+        if (storageProperties.getMode() == JaStorageProperties.Mode.JDBC) {
             throw new IllegalStateException(
-                    "ja.storage.mode=jdbc / ja.agent.store.type=jdbc requires ja-store-jdbc and a "
+                    "ja.storage.mode=jdbc requires ja-store-jdbc and a "
                             + "javax.sql.DataSource bean (or a custom AgentStore bean)");
         }
-        if (legacyType == JaProperties.StoreType.LOCAL
-                || (legacyType == null && storageProperties.getMode() == JaStorageProperties.Mode.LOCAL)) {
+        if (storageProperties.getMode() == JaStorageProperties.Mode.LOCAL) {
             throw new IllegalStateException(
-                    "ja.storage.mode=local / ja.agent.store.type=local requires ja-store-local on "
+                    "ja.storage.mode=local requires ja-store-local on "
                             + "the classpath (or a custom AgentStore bean)");
-        }
-        if (legacyType == JaProperties.StoreType.JSONL) {
-            ClassLoader loader = resourceLoader.getClassLoader() != null
-                    ? resourceLoader.getClassLoader()
-                    : ClassUtils.getDefaultClassLoader();
-            if (!ClassUtils.isPresent(JSONL_STORE_CLASS, loader)) {
-                throw new IllegalStateException(
-                        "ja.agent.store.type=jsonl requires ja-store-local on the classpath "
-                                + "(or a custom AgentStore bean)");
-            }
-            return JaLocalStoreAutoConfiguration.createJsonlStore(store.getDirectory(), effectiveClock);
         }
         LOGGER.warn("Ja is using ephemeral InMemoryAgentStore; sessions and data will NOT survive "
                 + "restart. Add ja-store-local or ja-store-jdbc for persistence.");
@@ -313,9 +282,10 @@ public class JaAutoConfiguration {
             ObjectProvider<Clock> clock,
             ObjectProvider<AgentRuntimeCustomizer> customizers,
             JaToolBeanScanner toolScanner,
-            ConfigurableApplicationContext applicationContext,
-            Environment environment) {
-        rejectObsoleteRoutingProperties(environment);
+            ConfigurableApplicationContext applicationContext) {
+        LiveEventChannel resolvedLiveChannel = liveEventChannel.getIfAvailable();
+        ExecutionAdmission resolvedAdmission = executionAdmission.getIfAvailable();
+        validateRedisAvailability(properties.getRedis(), resolvedLiveChannel, resolvedAdmission, applicationContext);
         toolScanner.scan(applicationContext);
         RuntimeSettings settings = properties.toRuntimeSettings();
         ModelRef primaryModel = ModelRouteResolver.resolvePrimary(properties.getModel());
@@ -364,8 +334,12 @@ public class JaAutoConfiguration {
                         attachments.getMaxAttachmentsPerRequest(),
                         AttachmentLimits.defaults().allowedMimeTypes()));
 
-        liveEventChannel.ifAvailable(builder::liveEventChannel);
-        executionAdmission.ifAvailable(builder::executionAdmission);
+        if (resolvedLiveChannel != null) {
+            builder.liveEventChannel(resolvedLiveChannel);
+        }
+        if (resolvedAdmission != null) {
+            builder.executionAdmission(resolvedAdmission);
+        }
         turnPlanner.ifAvailable(builder::turnPlanner);
         modelRouter.ifAvailable(builder::modelRouter);
         costEstimator.ifAvailable(builder::costEstimator);
@@ -428,7 +402,7 @@ public class JaAutoConfiguration {
                 subrun.getMaxDepth(),
                 subrun.getMaxConcurrentChildren(),
                 subrun.isInheritAttachments(),
-                subrun.getAllowedTools());
+                subrun.getAllowedTools(), true);
     }
 
     /**
@@ -460,44 +434,35 @@ public class JaAutoConfiguration {
                 policy.maxSummaryCalls());
     }
 
-    /** Fails fast with migration guidance when a removed routing property is present. */
-    private static void rejectObsoleteRoutingProperties(Environment environment) {
-        for (String key : OBSOLETE_ROUTING_PROPERTIES) {
-            if (containsExactProperty(environment, key)) {
-                throw obsoleteRoutingProperty(key);
-            }
+    /**
+     * Fails fast when {@code ja.agent.redis.enabled=true} requires {@code ja-redis} classes for
+     * either live events or distributed admission that are not overridden by custom beans.
+     */
+    private static void validateRedisAvailability(
+            JaRedisProperties redis,
+            LiveEventChannel liveEventChannel,
+            ExecutionAdmission executionAdmission,
+            ConfigurableApplicationContext applicationContext) {
+        boolean needsRedisLiveEvents = liveEventChannel == null
+                && redis.isEnabled()
+                && redis.isLiveEventsEnabled();
+        boolean needsRedisAdmission = executionAdmission == null
+                && redis.isEnabled()
+                && redis.isAdmissionEnabled();
+        if (!needsRedisLiveEvents && !needsRedisAdmission) {
+            return;
         }
-        for (String key : OBSOLETE_ROUTING_PROPERTIES) {
-            if (environment.containsProperty(key)) {
-                throw obsoleteRoutingProperty(key);
-            }
+        ClassLoader loader = applicationContext.getClassLoader() != null
+                ? applicationContext.getClassLoader()
+                : ClassUtils.getDefaultClassLoader();
+        boolean available = ClassUtils.isPresent(REDIS_LIVE_EVENT_CHANNEL_CLASS, loader)
+                && ClassUtils.isPresent(REDIS_EXECUTION_ADMISSION_CLASS, loader)
+                && ClassUtils.isPresent(JEDIS_POOL_CLASS, loader);
+        if (!available) {
+            throw new IllegalStateException(
+                    "ja.agent.redis.enabled=true requires ja-redis on the classpath "
+                            + "(or custom LiveEventChannel/ExecutionAdmission beans)");
         }
-    }
-
-    /** Checks exact stored property names so camelCase reports its own spelling before relaxed lookup. */
-    private static boolean containsExactProperty(Environment environment, String key) {
-        if (environment instanceof ConfigurableEnvironment configurable) {
-            for (PropertySource<?> source : configurable.getPropertySources()) {
-                if (source instanceof EnumerablePropertySource<?> enumerable) {
-                    for (String name : enumerable.getPropertyNames()) {
-                        if (key.equals(name)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    /** Creates the migration error naming the obsolete key and its replacement. */
-    private static IllegalArgumentException obsoleteRoutingProperty(String key) {
-        String replacement = key.startsWith("ja.agent.compaction.summary.")
-                ? "ja.agent.compaction.summary.model-base-url"
-                : "ja.agent.model.base-url";
-        return new IllegalArgumentException(
-                "Property '" + key + "' was removed in Ja 1.0; use '"
-                        + replacement + "' instead");
     }
 
     /** Returns whether an optional configuration override carries non-whitespace text. */
@@ -717,8 +682,11 @@ public class JaAutoConfiguration {
     }
 
     /**
-     * Opt-in bounded in-memory {@link ToolOutputStore} activated when
-     * {@code ja.agent.tool-output.offload.enabled=true}.
+     * Opt-in {@link ToolOutputStore} activated when {@code ja.agent.tool-output.offload.enabled=true}.
+     *
+     * <p>Prefers stateless {@link BlobToolOutputStore} when a persistent {@link AttachmentBlobStore}
+     * is registered so offloaded outputs survive restarts and share across nodes; otherwise falls
+     * back to bounded {@link InMemoryToolOutputStore}.
      *
      * @author kongweiguang
      */
@@ -728,11 +696,17 @@ public class JaAutoConfiguration {
             name = "enabled",
             havingValue = "true")
     static class ToolOutputOffloadConfiguration {
-        /** Creates the default bounded in-memory store unless the host supplies one. */
+        /** Creates a blob-backed or bounded in-memory store unless the host supplies one. */
         @Bean
         @ConditionalOnMissingBean(ToolOutputStore.class)
         ToolOutputStore jaToolOutputStore(
-                JaProperties properties, ObjectProvider<Clock> clockProvider) {
+                JaProperties properties,
+                ObjectProvider<AttachmentBlobStore> blobStoreProvider,
+                ObjectProvider<Clock> clockProvider) {
+            AttachmentBlobStore blobStore = blobStoreProvider.getIfAvailable();
+            if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {
+                return new BlobToolOutputStore(blobStore);
+            }
             JaToolOutputProperties.OffloadProperties offload =
                     properties.getToolOutput().getOffload();
             return new InMemoryToolOutputStore(

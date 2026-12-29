@@ -41,7 +41,7 @@ import org.noear.solon.core.Props;
  *
  * @author kongweiguang
  */
-class JaAgentCompactionSolonTest {
+class JaCompactionAutoConfigurationTest {
 
     /** Binds all compaction, pruning, summary, and overflow-recovery keys in kebab and camelCase. */
     @Test
@@ -161,6 +161,7 @@ class JaAgentCompactionSolonTest {
     @Test
     void modelSummaryModeHonorsDedicatedSummaryRoute() {
         Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
         props.setProperty("ja.agent.model.provider", "mock");
         props.setProperty("ja.agent.model.name", "primary-model");
         props.setProperty("ja.agent.model.api", ModelApi.MOCK);
@@ -227,7 +228,9 @@ class JaAgentCompactionSolonTest {
                 CompactionOutcome.skipped(
                         CompactionOutcome.SkipReason.BELOW_THRESHOLD, Usage.ZERO, Duration.ZERO);
 
-        AppContext ctx = new AppContext(new Props());
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         ctx.wrapAndPut(TokenEstimator.class, customEstimator);
@@ -250,6 +253,7 @@ class JaAgentCompactionSolonTest {
     void hostSummaryGeneratorIsUsedByDefaultStrategy() {
         SummaryGenerator customSummary = messages -> "host-summary";
         Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
         props.setProperty("ja.agent.compaction.summary.mode", "model");
         props.setProperty("ja.agent.model.name", "test-model");
         props.setProperty("ja.agent.model.api", "unregistered-api");
@@ -271,6 +275,9 @@ class JaAgentCompactionSolonTest {
 
     /** Starts a fresh Solon context with the Ja plugin and always tears both down cleanly. */
     private static void withStartedContext(Props props, Consumer<AppContext> assertion) {
+        if (!props.containsKey("ja.storage.mode")) {
+            props.setProperty("ja.storage.mode", "ephemeral");
+        }
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);

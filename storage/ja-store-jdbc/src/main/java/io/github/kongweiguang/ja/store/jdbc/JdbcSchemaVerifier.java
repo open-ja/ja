@@ -2,7 +2,6 @@
 package io.github.kongweiguang.ja.store.jdbc;
 
 import io.github.kongweiguang.ja.agent.session.SessionStorageException;
-import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.store.jdbc.JdbcSchemaCatalog.ColumnKind;
 import io.github.kongweiguang.ja.store.jdbc.JdbcSchemaCatalog.ColumnSpec;
 import io.github.kongweiguang.ja.store.jdbc.JdbcSchemaCatalog.ForeignKeyColumn;
@@ -28,20 +27,18 @@ import java.util.Set;
 /**
  * Strict read-only JDBC metadata verifier for the Ja 1.0 schema.
  *
- * <p>Validates table identity strictly inside the active catalog/schema namespace, rejects legacy
- * {@code 0.3.x} or structurally incompatible pre-existing tables fail-fast, and never issues
- * runtime DDL or schema migration patches.
+ * <p>Validates table identity strictly inside the active catalog/schema namespace, rejects
+ * structurally incompatible pre-existing tables fail-fast, and never issues runtime DDL or schema
+ * migration patches.
  *
  * @author kongweiguang
  */
 final class JdbcSchemaVerifier {
     /**
-     * Minimum physical character capacity accepted for large-JSON columns.
-     *
-     * <p>Tied directly to {@link AttachmentLimits#DEFAULT_MAX_FILE_BYTES} (10 MiB) so bounded
+     * Minimum physical character capacity (10 MiB) accepted for large-text/JSON columns so bounded
      * declarations fail verification rather than silently truncating valid payloads at runtime.
      */
-    private static final long MIN_LARGE_COLUMN_SIZE = AttachmentLimits.DEFAULT_MAX_FILE_BYTES;
+    private static final long MIN_LARGE_COLUMN_SIZE = 10L * 1024L * 1024L;
 
     private JdbcSchemaVerifier() {
     }
@@ -49,7 +46,6 @@ final class JdbcSchemaVerifier {
     /** Verifies all tables, constraints, indexes, collations, and schema version compatibility. */
     static void verify(Connection connection, boolean requireVersionRow) throws SQLException {
         JdbcDialect dialect = JdbcDialect.detect(connection);
-        rejectLegacyTables(connection, dialect);
         List<TableSpec> tables = JdbcSchemaCatalog.tables();
         Map<String, TableRef> resolved = new LinkedHashMap<>();
         for (TableSpec spec : tables) {
@@ -66,8 +62,8 @@ final class JdbcSchemaVerifier {
                         connection, tableRef, spec.name(), index.name(), false, index.columns());
             }
             for (ColumnSpec column : spec.columns()) {
-                if (column.kind() == ColumnKind.LARGE_JSON) {
-                    verifyLargeJsonColumn(actualColumns, spec.name(), column.name(), dialect);
+                if (column.kind() == ColumnKind.LARGE_TEXT) {
+                    verifyLargeTextColumn(actualColumns, spec.name(), column.name(), dialect);
                 }
             }
         }
@@ -88,19 +84,6 @@ final class JdbcSchemaVerifier {
             verifyMysqlExactIdentityCollation(connection, resolved);
         }
         JdbcAgentSchema.verifySchemaVersionRow(connection, requireVersionRow);
-    }
-
-    /** Fails immediately if any removed {@code 0.3.x} table exists in the active namespace. */
-    static void rejectLegacyTables(Connection connection, JdbcDialect dialect)
-            throws SQLException {
-        for (String legacyTable : JdbcSchemaCatalog.LEGACY_TABLES) {
-            if (findTable(connection, dialect, legacyTable) != null) {
-                throw new SessionStorageException(
-                        "Legacy 0.3.x schema table detected: " + legacyTable
-                                + "; Ja 1.0 requires a clean-slate 12-table database",
-                        null);
-            }
-        }
     }
 
     /** Rejects any pre-existing 1.0 table whose columns or primary key already diverge. */
@@ -144,8 +127,8 @@ final class JdbcSchemaVerifier {
         }
     }
 
-    /** Requires a large-JSON column to use a dialect-appropriate unbounded large-object type. */
-    private static void verifyLargeJsonColumn(
+    /** Requires a large-text/JSON column to use a dialect-appropriate unbounded large-object type. */
+    private static void verifyLargeTextColumn(
             Map<String, ColumnInfo> actual,
             String table,
             String column,
@@ -161,7 +144,7 @@ final class JdbcSchemaVerifier {
                 info.typeName(), info.size(), dialect);
         if (!valid) {
             throw new SessionStorageException(
-                    "Invalid large JSON column type on " + table + "." + column
+                    "Invalid large text column type on " + table + "." + column
                             + ": expected " + dialect.largeJsonType() + " with at least "
                             + MIN_LARGE_COLUMN_SIZE + " bytes or an unbounded declaration but found "
                             + info.typeName() + "(" + info.size() + ")",

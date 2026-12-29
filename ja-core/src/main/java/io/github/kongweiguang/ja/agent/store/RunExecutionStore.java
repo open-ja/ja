@@ -68,9 +68,7 @@ public interface RunExecutionStore {
      * Looks up a persisted idempotent start-operation binding inside {@code sessionKey} so callers
      * can replay in-flight retries without acquiring the session's exclusive execution permit.
      */
-    default Optional<StoredOperation> findOperation(SessionKey sessionKey, String operationKey) {
-        return Optional.empty();
-    }
+    Optional<StoredOperation> findOperation(SessionKey sessionKey, String operationKey);
 
     /** Lists durable runs belonging to one session in deterministic creation order. */
     List<StoredRun> listRuns(SessionKey sessionKey);
@@ -103,27 +101,24 @@ public interface RunExecutionStore {
     /**
      * Persists a durable per-run command idempotently by {@code (runKey, operationKey)}.
      *
+     * <p>Implementations reject {@code STEER} and {@code FOLLOW_UP} commands inside the store
+     * transaction (without inserting orphan rows) when the run is terminal, suspended,
+     * {@code OUTCOME_UNKNOWN}, or has cancellation requested.
+     *
      * @return acknowledgement indicating whether the command was newly stored or replayed
      */
-    default RunCommandAck enqueueCommand(RunCommand command) {
-        throw new UnsupportedOperationException(
-                getClass().getName() + " does not implement enqueueCommand");
-    }
+    RunCommandAck enqueueCommand(RunCommand command);
 
     /**
      * Lists unconsumed commands for {@code runKey} in creation order, optionally filtered by
      * {@code kind} when non-null.
      */
-    default List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
-        return List.of();
-    }
+    List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit);
 
     /**
      * Marks the specified {@code commandIds} consumed under {@code fence} so retries remain
      * idempotent and stale owners cannot consume another worker's commands.
      */
-    default void markCommandsConsumed(
-            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
-        // Optional default no-op for minimal test stubs.
-    }
+    void markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now);
 }

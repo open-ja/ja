@@ -26,6 +26,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -95,7 +96,7 @@ final class JsonlTestFixtures {
                 null,
                 null,
                 null,
-                T0);
+                T0, ToolOrigin.local(), null);
     }
 
     /** Creates an OPEN single-item approval suspension batch. */

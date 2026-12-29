@@ -1,8 +1,14 @@
 <!-- @author kongweiguang -->
 
-# Ja 0.3.4 HITL, Durability & Graceful Drain
+# Ja 0.3.4 HITL, `EXTERNAL_CALL`, Durable Commands & Hardening
 
-## 1. Bounded, Terminal-Aware Approval Resume Loop
+## 1. Unified `RunState` & `SuspensionKind`
+
+- `RunState`: `ACCEPTED`, `RUNNING`, `SUSPENDED`, `PAUSED`, `OUTCOME_UNKNOWN`, `CANCEL_REQUESTED`, `COMPLETED`, `CANCELLED`, `FAILED`.
+- `SuspensionKind`: `APPROVAL`, `USER_INPUT`, `CHILD_WAIT`, `EXTERNAL_CALL`.
+- `ToolExecutionTarget`: `HOST` (default, JVM execution) | `EXTERNAL` (suspends with `EXTERNAL_CALL` for client/remote worker execution).
+
+## 2. Bounded, Terminal-Aware Approval / External Resume Loop
 
 Never block on `run.result().join()` before answering a suspended batch.
 
@@ -41,68 +47,30 @@ long remainMs = Math.max(1L, Duration.between(Instant.now(), deadline).toMillis(
 AgentResult<String> result = resultFuture.get(remainMs, TimeUnit.MILLISECONDS);
 ```
 
-## 2. Interactive `ask_user` (`InputRequest` + `InputSubmission`) & `ApprovalPolicy`
+## 3. Unified Durable Active-Run Commands (`ja_run_command`)
 
-`ask_user` is enabled by default (disable via `.enableAskUserTool(false)`). When `item.request() instanceof InputRequest req`, validate/render `req.schema()` and resume with `InputSubmission`:
-
-```java
-JsonObject formValues = JsonObject.builder()
-        .put("environment", "staging")
-        .put("confirmBackup", true)
-        .build();
-session.submitSuspension(runId, batch.batchId(), new SuspensionSubmission(
-        item.itemId(), batch.revision(), "input-" + item.itemId(),
-        "user-42", new InputSubmission(formValues)));
-
-// Custom ApprovalPolicy (default 24h timeout, strict metadata projector, policyRevision="v1"):
-ApprovalPolicy policy = new ApprovalPolicy(
-        Duration.ofHours(12),
-        DefaultApprovalArgumentProjector.strictDefault(),
-        "v2",
-        Map.of("refund_order", Duration.ofHours(2)),
-        Set.of("refund_order"));
-```
-
-Mandatory approvals (`@JaTool(requiresApproval = true)` or `ApprovalPolicy.requiredTools`) can **never** be bypassed by `AskInput`, `ask_user`, or `wait_subtasks`.
-
-## 3. Durable Cancellation & Lease Renewal
+Active-run control commands (`RunCommandKind`: `STEER`, `FOLLOW_UP`, `PAUSE`, `RESUME`) persist durably in `ja_run_command`:
+- **Pre-run queues** drain into `initialCheckpoint.queues()` at run start.
+- **`enqueueCommand`** validates run state transactionally and rejects invalid `STEER`/`FOLLOW_UP` with zero orphan rows.
+- **`AdvancePhase`** consumes processed command IDs atomically.
+- **`FinishRun(COMPLETED)`** guards against newly arrived pending `STEER`/`FOLLOW_UP` commands.
+- Operator pause/resume API on `AgentSession`:
 
 ```java
-// Returns CancelResult(runKey, state, newlyRequested, terminal).
-// state() is the durable lifecycle state (remains RUNNING while cancel intent is persisted);
-// StoredRun.effectiveState() projects CANCEL_REQUESTED; newlyRequested() reports fresh intent;
-// terminal() reports whether the run reached a terminal state.
-CancelResult cancel = session.cancel(runId, new CancelRequest(runKey, "cancel-op-1", "operator", "user cancel"));
-CancelResult childCancel = session.cancelChild(parentRunId, childRunId, new CancelRequest(childRunKey, "cancel-child-1", "operator", "abort child"));
-RunState effective = storedRun.effectiveState(); // surfaces CANCEL_REQUESTED when non-terminal with durable cancel intent
-RunStateSummary summary = store.summarizeRunStates(); // activeRuns, waitingRuns, unknownOutcomeRuns, estimatedCostByCurrency (totalEstimatedCost() is null for mixed currencies)
+RunCommandAck pauseAck = session.pause(runId, "operator-alice", "manual inspection");
+RunCommandAck resumeAck = session.resume(runId, "operator-alice", "resume after check");
 ```
 
-- `renew(...)` returns **`RenewResult`** with `LeaseStatus`: `RENEWED`, `CANCEL_REQUESTED`, or `FENCE_LOST`.
-- During `CANCEL_REQUESTED`, leases stay renewed so confirmed non-`SAFE` tool results can commit before closing.
+Note: `session.resume(runId, ...)` resumes a `PAUSED` run via `ja_run_command`, whereas `session.submitSuspension(...)` answers an `OPEN` `SuspensionBatch` (`APPROVAL`, `USER_INPUT`, `EXTERNAL_CALL`).
 
-## 4. Admission Unknown (`C0409`) & Tool Unknown (`B0400`)
+## 4. Distributed Recovery & Shared Lease Heartbeats
 
-- **`C0409` (`RUN_ADMISSION_OUTCOME_UNKNOWN`)**: Never switch `operationKey`. Query the original `operationKey` to reconcile whether admission succeeded.
-- **`B0400` (`RUN_OUTCOME_UNKNOWN`)**: Never silently replay. Verify downstream truth, then resolve via `OutcomeDisposition` (`CONFIRM_SUCCEEDED`, `CONFIRM_FAILED`, `AUTHORIZE_RETRY`, or `TERMINATE_RUN`):
+- **`RunRecoveryScanner`**: adds startup jitter, unshuffled keyset cursor pagination + per-page shuffle, refreshes `clock.instant()` per `claim`, and uses `FOR UPDATE SKIP LOCKED` on both `ja_session` and `ja_run` on PostgreSQL and MySQL (no synchronous startup session scan on `AgentRuntime` boot).
+- **`SegmentLease`**: uses a shared timer scheduler dispatching virtual-thread renewals with a single-flight guard (`renewInFlight`). On `LeaseStatus.CANCEL_REQUESTED`, renewal continues until cleanup commits; on `LeaseStatus.FENCE_LOST`, execution stops.
 
-```java
-session.resolveUnknownOutcome(new OutcomeResolutionRequest(
-        runKey,
-        batchId,
-        callIndex,
-        expectedRunRevision,
-        OutcomeDisposition.CONFIRM_SUCCEEDED, // CONFIRM_FAILED | AUTHORIZE_RETRY | TERMINATE_RUN
-        "operator-alice",
-        "Verified refund settled in payment ledger",
-        "resolve-op-1",
-        ToolResult.text("refunded ORD-1024")));
-```
+## 5. Durable Cancellation, `C0409` & `B0400`
 
-## 5. Two-Phase Graceful Drain
-
-```java
-// Transitions RuntimeState: RUNNING -> DRAINING -> CLOSING -> CLOSED
-DrainResult drained = runtime.drain(Duration.ofSeconds(15));
-runtime.close();
-```
+- `session.cancel(runId, CancelRequest)` / `store.requestCancel(...)` returns `CancelResult(runKey, state, newlyRequested, terminal)`.
+- **`C0409` (`RUN_ADMISSION_OUTCOME_UNKNOWN`)**: never switch `operationKey`; query the original key.
+- **`B0400` (`RUN_OUTCOME_UNKNOWN`)**: never silently replay; verify downstream truth and call `session.resolveUnknownOutcome(OutcomeResolutionRequest)` with `CONFIRM_SUCCEEDED`, `CONFIRM_FAILED`, `AUTHORIZE_RETRY`, or `TERMINATE_RUN`.
+- **Two-phase graceful drain**: `runtime.drain(Duration.ofSeconds(15))` transitions `RUNNING -> DRAINING -> CLOSING -> CLOSED`; `ExecutionAdmission.activeLocalRuns()` / `activeLocalTools()` are abstract O(1) methods so drain/health never block on remote brokers.

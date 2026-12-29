@@ -192,8 +192,8 @@ class JaAutoConfigurationTest {
         props.setProperty("ja.agent.model.credential-id", "DEEPSEEK_API_KEY");
         props.setProperty("ja.agent.model.thinking-level", "medium");
         props.setProperty("ja.agent.model.max-tokens", "2048");
-        props.setProperty("ja.agent.store.type", "jsonl");
-        props.setProperty("ja.agent.store.directory", tempDir.resolve("sessions").toString());
+        props.setProperty("ja.storage.mode", "local");
+        props.setProperty("ja.storage.local.dir", tempDir.resolve("local-data").toString());
         props.setProperty("ja.agent.budget.max-model-calls", "10");
         props.setProperty("ja.agent.budget.maxToolCalls", "20");
         props.setProperty("ja.agent.budget.max-input-tokens", "50000");
@@ -343,7 +343,7 @@ class JaAutoConfigurationTest {
             assertThat(bound.getModel().getThinkingLevel()).isEqualTo(ThinkingLevel.MEDIUM);
             assertThat(bound.getModel().getMaxTokens()).isEqualTo(2048);
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JsonlAgentStore.class);
-            assertThat(tempDir.resolve("sessions")).exists();
+            assertThat(tempDir.resolve("local-data").resolve("sessions")).isDirectory();
             assertThat(runtime.contextBudget().contextWindowTokens()).isEqualTo(64_000);
             assertThat(runtime.contextBudget().outputReserveTokens()).isEqualTo(4_096);
             assertThat(runtime.contextBudget().autoCompactThreshold()).isEqualTo(0.75);
@@ -385,11 +385,11 @@ class JaAutoConfigurationTest {
         LiveEventChannel customChannel = new InMemoryLiveEventChannel();
         ApprovalPolicy customApproval = new ApprovalPolicy(
                 Duration.ofMinutes(30L), DefaultApprovalArgumentProjector.strictDefault(), "custom-v9");
-        SubRunPolicy customSubRun = new SubRunPolicy(1, 2, true, Set.of("read_only"));
+        SubRunPolicy customSubRun = new SubRunPolicy(1, 2, true, Set.of("read_only"), true);
         AtomicBoolean transportClosed = new AtomicBoolean();
         HttpTransport customTransport = new NoOpTransport(transportClosed);
 
-        AppContext ctx = new AppContext(new Props());
+        AppContext ctx = new AppContext(ephemeralProps());
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         ctx.wrapAndPut(AgentStore.class, customStore);
@@ -416,7 +416,7 @@ class JaAutoConfigurationTest {
     /** Discovers every 1.0 extension bean type, honors defaultProfile, and executes tools ({@code SP02, SP08}). */
     @Test
     void customExtensionsAreComposedAndExecutable() throws Exception {
-        Props props = new Props();
+        Props props = ephemeralProps();
         props.setProperty("ja.agent.model.provider", "mock");
         props.setProperty("ja.agent.model.name", "test-model");
         props.setProperty("ja.agent.model.api", "mock");
@@ -543,7 +543,7 @@ class JaAutoConfigurationTest {
                 new Class<?>[]{ProxiedToolInterface.class},
                 (p, method, args) -> method.invoke(target, args));
 
-        AppContext ctx = new AppContext(new Props());
+        AppContext ctx = new AppContext(ephemeralProps());
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
         BeanWrap wrap = new BeanWrap(ctx, DefaultProxiedTool.class, target, "proxiedToolBean", true);
@@ -566,7 +566,7 @@ class JaAutoConfigurationTest {
     /** Explicit local API key takes precedence and is always redacted in diagnostics and JSON ({@code SP02, SP04}). */
     @Test
     void explicitApiKeyIsPreferredAndRedacted() {
-        Props props = new Props();
+        Props props = ephemeralProps();
         props.setProperty("ja.agent.model.credential-id", "JA_TEST_LOCAL_KEY");
         props.setProperty("ja.agent.model.api-key", "local-test-secret");
         withStartedContext(props, ctx -> {
@@ -591,7 +591,7 @@ class JaAutoConfigurationTest {
     /** Binds {@code approval.requiredTools} in camelCase indexed form into {@link ApprovalPolicy}. */
     @Test
     void approvalRequiredToolsSupportsCamelCaseIndexedBinding() {
-        Props props = new Props();
+        Props props = ephemeralProps();
         props.setProperty("ja.agent.approval.requiredTools[0]", "wire_transfer");
         props.setProperty("ja.agent.approval.requiredTools[1]", "drop_table");
         withStartedContext(props, ctx -> {
@@ -610,6 +610,7 @@ class JaAutoConfigurationTest {
     void solonStartAutoDiscoversPluginViaSpi() {
         try {
             SolonApp app = Solon.start(JaAutoConfigurationTest.class, new String[0], a -> {
+                a.cfg().setProperty("ja.storage.mode", "ephemeral");
                 a.enableHttp(false);
                 a.enableScanning(false);
             });
@@ -621,6 +622,13 @@ class JaAutoConfigurationTest {
         } finally {
             Solon.stopBlock();
         }
+    }
+
+    /** Creates test props pinned to ephemeral storage so tests never write {@code ./ja-data}. */
+    private static Props ephemeralProps() {
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
+        return props;
     }
 
     /** Runs a started Solon context with the plugin enabled and tears both down cleanly. */

@@ -64,6 +64,9 @@ public final class RunTransitionRules {
     public static final String EVENT_RUN_OUTCOME_UNKNOWN = "run.outcome_unknown";
     /** Canonical journal event type emitted when a run enters {@code PAUSED}. */
     public static final String EVENT_RUN_PAUSED = "run.paused";
+    /** Prefix identifying a FinishRun rejection caused by newly arrived durable commands. */
+    public static final String PENDING_COMMANDS_CONFLICT_PREFIX =
+            "Cannot complete run while pending STEER/FOLLOW_UP commands exist: ";
 
     private static final Comparator<ToolIntent> INTENT_ORDER =
             Comparator.comparing(ToolIntent::batchId).thenComparingInt(ToolIntent::callIndex);

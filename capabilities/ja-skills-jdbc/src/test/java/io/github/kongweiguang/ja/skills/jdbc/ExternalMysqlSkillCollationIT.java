@@ -48,7 +48,7 @@ class ExternalMysqlSkillCollationIT {
                         description VARCHAR(1024) NOT NULL,
                         body LONGTEXT NOT NULL,
                         disable_model_invocation BOOLEAN NOT NULL DEFAULT FALSE,
-                        updated_at TIMESTAMP NOT NULL,
+                        updated_at_ms BIGINT NOT NULL,
                         PRIMARY KEY (tenant_id, namespace, name)
                     ) ENGINE=InnoDB
                     """);

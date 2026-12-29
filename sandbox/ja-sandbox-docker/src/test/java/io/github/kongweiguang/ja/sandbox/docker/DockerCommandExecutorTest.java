@@ -49,7 +49,7 @@ class DockerCommandExecutorTest {
             calls.add(List.copyOf(argv));
             if (argv.contains(DockerCommandExecutor.VERIFY_WORKDIR_SCRIPT)) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                        0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
             }
             return new DockerCliRunner.DockerCliResult(
                     0,
@@ -57,7 +57,7 @@ class DockerCommandExecutorTest {
                     new byte[0],
                     false,
                     false,
-                    Duration.ofMillis(5L));
+                    Duration.ofMillis(5L), null);
         });
 
         CommandRequest request = new CommandRequest(
@@ -105,7 +105,7 @@ class DockerCommandExecutorTest {
         DockerCommandExecutor executor = createExecutor((argv, stdin, timeout, maxBytes, cancel) -> {
             calls.add(List.copyOf(argv));
             return new DockerCliRunner.DockerCliResult(
-                    45, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                    45, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
         });
 
         CommandRequest request = new CommandRequest(List.of("ls"), "escape-link", null, "exec-link");
@@ -124,7 +124,7 @@ class DockerCommandExecutorTest {
         DockerCommandExecutor executor = createExecutor((argv, stdin, timeout, maxBytes, cancel) -> {
             calls.add(List.copyOf(argv));
             return new DockerCliRunner.DockerCliResult(
-                    0, "ok".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                    0, "ok".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
         });
 
         executor.execute(new CommandRequest(List.of("pwd"), "", null, "exec-root"), CancellationToken.none())
@@ -139,7 +139,7 @@ class DockerCommandExecutorTest {
         DockerCommandExecutor executor = createExecutor((argv, stdin, timeout, maxBytes, cancel) -> {
             called.set(true);
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         });
 
         CommandRequest request = new CommandRequest(List.of("ls"), "../outside", null, "exec-1");
@@ -170,7 +170,7 @@ class DockerCommandExecutorTest {
     void timeoutAndDaemonDisconnectThrowToolOutcomeUnknownException() {
         DockerCommandExecutor timedOut = createExecutor((argv, stdin, timeout, maxBytes, cancel) ->
                 new DockerCliRunner.DockerCliResult(
-                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(3L)));
+                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(3L), null));
         CompletionException timeoutError = assertThrows(
                 CompletionException.class,
                 () -> timedOut.execute(new CommandRequest(List.of("make"), "", null, "ek-to"), CancellationToken.none())
@@ -185,7 +185,7 @@ class DockerCommandExecutorTest {
                         "Cannot connect to the Docker daemon at unix:///var/run/docker.sock".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ofMillis(20L)));
+                        Duration.ofMillis(20L), null));
         CompletionException disconnectError = assertThrows(
                 CompletionException.class,
                 () -> disconnected.execute(
@@ -213,7 +213,7 @@ class DockerCommandExecutorTest {
         DockerCliRunner fake = (argv, stdin, timeout, maxBytes, cancel) -> {
             if ("run".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, "cid-live\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO);
+                        0, "cid-live\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null);
             }
             if ("exec".equals(argv.get(1))) {
                 return new DockerCliRunner.DockerCliResult(
@@ -222,10 +222,10 @@ class DockerCommandExecutorTest {
                         "error during connect: connection reset by peer".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ofMillis(10L));
+                        Duration.ofMillis(10L), null);
             }
             return new DockerCliRunner.DockerCliResult(
-                    0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                    0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
         };
 
         DockerSandboxOptions options = DockerSandboxOptions.builder("alpine:3.20").build();
@@ -264,7 +264,7 @@ class DockerCommandExecutorTest {
                     new byte[0],
                     false,
                     false,
-                    Duration.ofMillis(2L));
+                    Duration.ofMillis(2L), null);
         });
         assertEquals(
                 DockerCommandExecutor.ExecutionStatus.RUNNING,
@@ -279,14 +279,14 @@ class DockerCommandExecutorTest {
 
         DockerCommandExecutor absent = createExecutor((a, stdin, timeout, maxBytes, cancel) ->
                 new DockerCliRunner.DockerCliResult(
-                        0, "UNKNOWN\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO));
+                        0, "UNKNOWN\n".getBytes(StandardCharsets.UTF_8), new byte[0], false, false, Duration.ZERO, null));
         assertEquals(
                 DockerCommandExecutor.ExecutionStatus.UNKNOWN,
                 absent.lookupExecution("exec-missing"));
 
         DockerCommandExecutor errored = createExecutor((a, stdin, timeout, maxBytes, cancel) ->
                 new DockerCliRunner.DockerCliResult(
-                        125, new byte[0], "daemon down".getBytes(StandardCharsets.UTF_8), false, false, Duration.ZERO));
+                        125, new byte[0], "daemon down".getBytes(StandardCharsets.UTF_8), false, false, Duration.ZERO, null));
         assertEquals(
                 DockerCommandExecutor.ExecutionStatus.UNKNOWN,
                 errored.lookupExecution("exec-err"));
@@ -301,7 +301,7 @@ class DockerCommandExecutorTest {
                 throw new RuntimeException("kill failed");
             }
             return new DockerCliRunner.DockerCliResult(
-                    -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                    -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
         });
         CompletionException timeoutErr = assertThrows(
                 CompletionException.class,
@@ -323,7 +323,7 @@ class DockerCommandExecutorTest {
             calls.add(List.copyOf(argv));
             if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                 return new DockerCliRunner.DockerCliResult(
-                        0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                        0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
             }
             token.cancel("cancelled mid-run");
             throw JaException.cancelled("cancelled mid-run");
@@ -342,7 +342,7 @@ class DockerCommandExecutorTest {
     @Test
     void isDaemonDisconnectTightensExit125Matching() {
         assertTrue(DockerCommandExecutor.isDaemonDisconnect(
-                new DockerCliRunner.DockerCliResult(-1, new byte[0], new byte[0], false, false, Duration.ZERO)));
+                new DockerCliRunner.DockerCliResult(-1, new byte[0], new byte[0], false, false, Duration.ZERO, null)));
         assertTrue(DockerCommandExecutor.isDaemonDisconnect(
                 new DockerCliRunner.DockerCliResult(
                         125,
@@ -350,7 +350,7 @@ class DockerCommandExecutorTest {
                         "permission denied while trying to connect to socket".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO)));
+                        Duration.ZERO, null)));
         assertFalse(DockerCommandExecutor.isDaemonDisconnect(
                 new DockerCliRunner.DockerCliResult(
                         125,
@@ -358,7 +358,7 @@ class DockerCommandExecutorTest {
                         "unknown flag: --bad docker.sock".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ZERO)));
+                        Duration.ZERO, null)));
     }
 
     @Test
@@ -376,7 +376,7 @@ class DockerCommandExecutorTest {
                 (argv, stdin, timeout, maxBytes, cancel) -> {
                     observedTimeouts.add(timeout);
                     return new DockerCliRunner.DockerCliResult(
-                            0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                            0, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
                 });
 
         executor.execute(new CommandRequest(List.of("echo", "1"), "", Duration.ofSeconds(60L), "k1"),
@@ -404,10 +404,10 @@ class DockerCommandExecutorTest {
                         killAttemptedOnTimeout.set(true);
                         // Empty PID scan exiting 0 must NOT prevent tainting/quarantine.
                         return new DockerCliRunner.DockerCliResult(
-                                0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                                0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
                     }
                     return new DockerCliRunner.DockerCliResult(
-                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
                 },
                 () -> taintedOnTimeout.set(true));
         CompletionException timeoutErr = assertThrows(
@@ -431,11 +431,11 @@ class DockerCommandExecutorTest {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         killAttemptedOnCancelReturn.set(true);
                         return new DockerCliRunner.DockerCliResult(
-                                0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                                0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
                     }
                     returnToken.cancel("stopped");
                     return new DockerCliRunner.DockerCliResult(
-                            130, new byte[0], new byte[0], false, false, Duration.ofMillis(10L));
+                            130, new byte[0], new byte[0], false, false, Duration.ofMillis(10L), null);
                 },
                 () -> taintedOnCancelReturn.set(true));
         CompletionException cancelReturnErr = assertThrows(
@@ -459,7 +459,7 @@ class DockerCommandExecutorTest {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         killAttemptedOnCancelThrow.set(true);
                         return new DockerCliRunner.DockerCliResult(
-                                0, new byte[0], new byte[0], false, false, Duration.ZERO);
+                                0, new byte[0], new byte[0], false, false, Duration.ZERO, null);
                     }
                     throwToken.cancel("aborted");
                     throw JaException.cancelled("aborted");
@@ -482,10 +482,10 @@ class DockerCommandExecutorTest {
                 (argv, stdin, timeout, maxBytes, cancel) -> {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         return new DockerCliRunner.DockerCliResult(
-                                1, new byte[0], new byte[0], false, false, Duration.ZERO);
+                                1, new byte[0], new byte[0], false, false, Duration.ZERO, null);
                     }
                     return new DockerCliRunner.DockerCliResult(
-                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
                 },
                 () -> taintedOnFailedKill.set(true));
         assertThrows(
@@ -516,10 +516,10 @@ class DockerCommandExecutorTest {
                 (argv, stdin, timeout, maxBytes, cancel) -> {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         return new DockerCliRunner.DockerCliResult(
-                                1, new byte[0], new byte[0], false, false, Duration.ofSeconds(2L));
+                                1, new byte[0], new byte[0], false, false, Duration.ofSeconds(2L), null);
                     }
                     return new DockerCliRunner.DockerCliResult(
-                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
                 },
                 () -> taintedOnSurvivor.set(true));
         CompletionException survivorErr = assertThrows(
@@ -539,10 +539,10 @@ class DockerCommandExecutorTest {
                 (argv, stdin, timeout, maxBytes, cancel) -> {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         return new DockerCliRunner.DockerCliResult(
-                                -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(5L));
+                                -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(5L), null);
                     }
                     return new DockerCliRunner.DockerCliResult(
-                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
                 },
                 () -> taintedOnKillTimeout.set(true));
         assertThrows(
@@ -561,10 +561,10 @@ class DockerCommandExecutorTest {
                 (argv, stdin, timeout, maxBytes, cancel) -> {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         return new DockerCliRunner.DockerCliResult(
-                                0, new byte[0], new byte[0], false, true, Duration.ZERO);
+                                0, new byte[0], new byte[0], false, true, Duration.ZERO, null);
                     }
                     return new DockerCliRunner.DockerCliResult(
-                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L));
+                            -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(2L), null);
                 },
                 () -> taintedOnTruncatedKill.set(true));
         assertThrows(
@@ -584,7 +584,7 @@ class DockerCommandExecutorTest {
                 (argv, stdin, timeout, maxBytes, cancel) -> {
                     if (argv.contains(DockerCommandExecutor.KILL_EXECUTION_SCRIPT)) {
                         return new DockerCliRunner.DockerCliResult(
-                                1, new byte[0], new byte[0], false, false, Duration.ZERO);
+                                1, new byte[0], new byte[0], false, false, Duration.ZERO, null);
                     }
                     token.cancel("stop");
                     throw JaException.cancelled("stop");
@@ -614,7 +614,7 @@ class DockerCommandExecutorTest {
                         "Cannot connect to the Docker daemon".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ofMillis(10L)),
+                        Duration.ofMillis(10L), null),
                 taints::incrementAndGet);
         CompletionException discErr = assertThrows(
                 CompletionException.class,
@@ -630,7 +630,7 @@ class DockerCommandExecutorTest {
                 "cid-1",
                 options,
                 (argv, stdin, timeout, maxBytes, cancel) -> new DockerCliRunner.DockerCliResult(
-                        -1, new byte[0], new byte[0], false, false, Duration.ofMillis(10L)),
+                        -1, new byte[0], new byte[0], false, false, Duration.ofMillis(10L), null),
                 taints::incrementAndGet);
         CompletionException minusOneErr = assertThrows(
                 CompletionException.class,

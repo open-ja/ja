@@ -24,12 +24,6 @@ public record CompactionPayload(
         long tokensBefore,
         long tokensAfter,
         CompactionDetails details) {
-    /** Creates a legacy compaction payload without extended metadata. */
-    public CompactionPayload(
-            String firstKeptEntryId, String summary, long tokensBefore, long tokensAfter) {
-        this(firstKeptEntryId, summary, tokensBefore, tokensAfter, null);
-    }
-
     /** Rejects incomplete boundaries and negative token accounting. */
     public CompactionPayload {
         Objects.requireNonNull(firstKeptEntryId, "firstKeptEntryId");

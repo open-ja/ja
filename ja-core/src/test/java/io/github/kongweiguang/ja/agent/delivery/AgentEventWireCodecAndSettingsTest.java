@@ -133,8 +133,8 @@ class AgentEventWireCodecAndSettingsTest {
         assertThrows(JaException.class, () -> defaults.toBuilder().temperature(Double.POSITIVE_INFINITY).build());
         assertThrows(NullPointerException.class, () -> defaults.toBuilder().httpOptions(null).build());
 
-        // 20-arg backward-compatible constructor populates defaults cleanly.
-        RuntimeSettings legacy = new RuntimeSettings(
+        // Canonical constructor populates defaults cleanly via explicit nulls/false.
+        RuntimeSettings canonical = new RuntimeSettings(
                 defaults.model(),
                 defaults.baseUrl(),
                 defaults.apiKey(),
@@ -154,9 +154,15 @@ class AgentEventWireCodecAndSettingsTest {
                 defaults.executingClaimLease(),
                 defaults.sseBufferSize(),
                 defaults.sseHeartbeatInterval(),
-                defaults.sseMaxTimeout());
-        assertNull(legacy.temperature());
-        assertEquals(OkHttpTransportOptions.defaults(), legacy.httpOptions());
+                defaults.sseMaxTimeout(),
+                null,
+                OkHttpTransportOptions.defaults(),
+                null,
+                null,
+                null,
+                false);
+        assertNull(canonical.temperature());
+        assertEquals(OkHttpTransportOptions.defaults(), canonical.httpOptions());
     }
 
     /** {@link LiveRunEvent} and {@link EventDeliveryOptions} enforce coordinate and limit bounds. */

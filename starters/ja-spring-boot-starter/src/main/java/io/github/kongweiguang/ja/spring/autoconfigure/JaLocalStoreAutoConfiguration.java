@@ -4,9 +4,7 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
 import io.github.kongweiguang.ja.spring.properties.JaStorageProperties;
-import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalStorageBundle;
 import java.nio.file.Path;
@@ -27,9 +25,9 @@ import org.springframework.util.ClassUtils;
 
 /**
  * Optional Spring Boot auto-configuration opening a single-node {@link LocalStorageBundle}
- * ({@code sessions/}, {@code blobs/}, {@code tool-outputs/}) when {@code ja.storage.mode=local},
- * legacy {@code ja.agent.store.type=local}, or {@code ja.storage.mode=auto} with
- * {@code ja-store-local} on the classpath and no JDBC store activated.
+ * ({@code sessions/}, {@code blobs/}, {@code tool-outputs/}) when {@code ja.storage.mode=local}
+ * or {@code ja.storage.mode=auto} with {@code ja-store-local} on the classpath and no JDBC store
+ * activated.
  *
  * <p>Child store beans intentionally clear {@code destroyMethod} so Spring closes only the owning
  * {@link LocalStorageBundle} once during shutdown.
@@ -40,7 +38,7 @@ import org.springframework.util.ClassUtils;
         after = JaJdbcStoreAutoConfiguration.class,
         before = JaAutoConfiguration.class)
 @ConditionalOnClass(name = "io.github.kongweiguang.ja.store.local.LocalStorageBundle")
-@EnableConfigurationProperties({JaProperties.class, JaStorageProperties.class})
+@EnableConfigurationProperties(JaStorageProperties.class)
 @Conditional(JaLocalStoreAutoConfiguration.LocalStoreEnabledCondition.class)
 public class JaLocalStoreAutoConfiguration {
     private static final String JDBC_STORE_CLASS =
@@ -52,9 +50,8 @@ public class JaLocalStoreAutoConfiguration {
     @ConditionalOnMissingBean(LocalStorageBundle.class)
     public LocalStorageBundle localStorageBundle(
             JaStorageProperties storageProperties,
-            JaProperties jaProperties,
             ObjectProvider<Clock> clockProvider) {
-        String configuredDir = resolveLocalDir(storageProperties, jaProperties);
+        String configuredDir = resolveLocalDir(storageProperties);
         Clock effectiveClock = clockProvider.getIfAvailable(Clock::systemUTC);
         return LocalStorageBundle.open(Path.of(configuredDir), effectiveClock);
     }
@@ -80,26 +77,13 @@ public class JaLocalStoreAutoConfiguration {
         return bundle.toolOutputStore();
     }
 
-    /** Opens a legacy session-only {@link JsonlAgentStore} when {@code ja.agent.store.type=jsonl}. */
-    static AgentStore createJsonlStore(String configuredDirectory, Clock clock) {
-        Path dir = (configuredDirectory != null && !configuredDirectory.isBlank())
-                ? Path.of(configuredDirectory)
-                : Path.of(System.getProperty("java.io.tmpdir"), "ja-agent-sessions");
-        return new JsonlAgentStore(dir, clock);
-    }
-
     /** Opens a standalone {@link LocalFileAttachmentBlobStore} rooted at {@code blobsDir}. */
     static AttachmentBlobStore openLocalBlobStore(Path blobsDir) {
         return new LocalFileAttachmentBlobStore(blobsDir);
     }
 
-    /** Resolves local bundle root directory, honoring legacy {@code ja.agent.store.directory} when set. */
-    static String resolveLocalDir(JaStorageProperties storageProperties, JaProperties jaProperties) {
-        String legacyDir = jaProperties.getStore().getDirectory();
-        if (jaProperties.getStore().getType() == JaProperties.StoreType.LOCAL
-                && legacyDir != null && !legacyDir.isBlank()) {
-            return legacyDir;
-        }
+    /** Resolves local bundle root directory, defaulting to {@link JaStorageProperties#DEFAULT_LOCAL_DIR}. */
+    static String resolveLocalDir(JaStorageProperties storageProperties) {
         String localDir = storageProperties.getLocal().getDir();
         return localDir == null || localDir.isBlank()
                 ? JaStorageProperties.DEFAULT_LOCAL_DIR
@@ -125,10 +109,6 @@ public class JaLocalStoreAutoConfiguration {
             }
             if (hasExistingAgentStoreBean(context)) {
                 return false;
-            }
-            String legacyType = normalize(context.getEnvironment().getProperty("ja.agent.store.type"));
-            if (legacyType != null) {
-                return "local".equals(legacyType);
             }
             String mode = normalize(context.getEnvironment().getProperty("ja.storage.mode"));
             if (mode == null || "auto".equals(mode)) {

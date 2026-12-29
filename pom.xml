@@ -11,7 +11,7 @@
 
     <name>Ja Parent</name>
     <description>Pure Java 21 backend agent runtime framework inspired by Pi's minimal philosophy.</description>
-    <url>https://github.com/kongweiguang/Ja</url>
+    <url>https://github.com/open-ja/ja</url>
     <inceptionYear>2026</inceptionYear>
 
     <licenses>
@@ -34,9 +34,9 @@
     </developers>
 
     <scm>
-        <connection>scm:git:https://github.com/kongweiguang/Ja.git</connection>
-        <developerConnection>scm:git:ssh://git@github.com/kongweiguang/Ja.git</developerConnection>
-        <url>https://github.com/kongweiguang/Ja</url>
+        <connection>scm:git:https://github.com/open-ja/ja.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/open-ja/ja.git</developerConnection>
+        <url>https://github.com/open-ja/ja</url>
         <tag>v0.3.4</tag>
     </scm>
 
@@ -55,6 +55,7 @@
         <json-schema-validator.version>1.5.9</json-schema-validator.version>
         <h2.version>2.3.232</h2.version>
         <okhttp.version>4.12.0</okhttp.version>
+        <jedis.version>5.2.0</jedis.version>
         <opentelemetry.version>1.48.0</opentelemetry.version>
         <skipUTs>false</skipUTs>
 
@@ -126,6 +127,11 @@
                 <artifactId>opentelemetry-api</artifactId>
                 <version>${opentelemetry.version}</version>
             </dependency>
+            <dependency>
+                <groupId>redis.clients</groupId>
+                <artifactId>jedis</artifactId>
+                <version>${jedis.version}</version>
+            </dependency>
 
             <dependency>
                 <groupId>org.noear</groupId>
@@ -196,6 +202,11 @@
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
                 <artifactId>ja-observability</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.kongweiguang</groupId>
+                <artifactId>ja-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -450,6 +461,7 @@
         <module>capabilities/ja-skills-jdbc</module>
         <module>capabilities/ja-mcp</module>
         <module>capabilities/ja-observability</module>
+        <module>capabilities/ja-redis</module>
         <module>starters/ja-spring-boot-starter</module>
         <module>starters/ja-solon-starter</module>
         <module>ja-testkit</module>

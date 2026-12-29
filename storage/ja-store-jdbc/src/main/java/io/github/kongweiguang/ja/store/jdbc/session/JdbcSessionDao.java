@@ -38,6 +38,9 @@ public final class JdbcSessionDao {
     private static final String SELECT_BY_KEY_FOR_UPDATE =
             SELECT_BY_KEY + " FOR UPDATE";
 
+    private static final String SELECT_BY_KEY_FOR_UPDATE_SKIP_LOCKED =
+            SELECT_BY_KEY + " FOR UPDATE SKIP LOCKED";
+
     private static final String INSERT_SESSION =
             "INSERT INTO ja_session ("
                     + "tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, "
@@ -107,13 +110,24 @@ public final class JdbcSessionDao {
     /** Reads a session header without acquiring a row lock. */
     public Optional<SessionSnapshot> find(Connection connection, SessionKey key)
             throws SQLException {
-        return select(connection, key, false);
+        return select(connection, key, false, false);
     }
 
     /** Reads and optionally row-locks a session header as the first lock in the store hierarchy. */
     public Optional<SessionSnapshot> lock(Connection connection, SessionKey key, boolean forUpdate)
             throws SQLException {
-        return select(connection, key, forUpdate);
+        return select(connection, key, forUpdate, false);
+    }
+
+    /**
+     * Reads and optionally locks a session header using {@code FOR UPDATE SKIP LOCKED} when
+     * requested so competing recovery workers return empty immediately instead of blocking on a
+     * peer-held {@code ja_session} lock.
+     */
+    public Optional<SessionSnapshot> lock(
+            Connection connection, SessionKey key, boolean forUpdate, boolean skipLocked)
+            throws SQLException {
+        return select(connection, key, forUpdate, skipLocked);
     }
 
     /** Loads and optionally row-locks a session header, throwing when absent. */
@@ -288,9 +302,17 @@ public final class JdbcSessionDao {
     }
 
     private Optional<SessionSnapshot> select(
-            Connection connection, SessionKey key, boolean forUpdate) throws SQLException {
+            Connection connection, SessionKey key, boolean forUpdate, boolean skipLocked)
+            throws SQLException {
         Objects.requireNonNull(key, "key");
-        String sql = forUpdate ? SELECT_BY_KEY_FOR_UPDATE : SELECT_BY_KEY;
+        String sql;
+        if (!forUpdate) {
+            sql = SELECT_BY_KEY;
+        } else if (skipLocked) {
+            sql = SELECT_BY_KEY_FOR_UPDATE_SKIP_LOCKED;
+        } else {
+            sql = SELECT_BY_KEY_FOR_UPDATE;
+        }
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             JdbcValues.bindSessionKey(statement, 1, key);
             try (ResultSet rows = statement.executeQuery()) {

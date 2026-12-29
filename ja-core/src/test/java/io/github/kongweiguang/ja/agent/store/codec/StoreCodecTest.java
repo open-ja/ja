@@ -223,7 +223,7 @@ class StoreCodecTest {
         ToolIntent intent = new ToolIntent(
                 runKey, "b1", 0, "tc-1", "custom_alias", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-1", ToolIntentState.PREPARED, 0, 1L,
-                null, null, null, T0, mcpOrigin);
+                null, null, null, T0, mcpOrigin, null);
         JsonObject encodedIntent = StoreRecordCodec.toolIntentToJson(intent);
         assertEquals(mcpOrigin, StoreRecordCodec.toolIntentFromJson(encodedIntent).origin());
 

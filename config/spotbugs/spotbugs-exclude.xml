@@ -183,12 +183,12 @@
     </Match>
     <Match>
         <Class name="io.github.kongweiguang.ja.spring.properties.JaProperties"/>
-        <Field name="store"/>
+        <Field name="subrun"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.spring.properties.JaProperties"/>
-        <Field name="subrun"/>
+        <Class name="io.github.kongweiguang.ja.spring.properties.JaStorageProperties"/>
+        <Field name="jdbc"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
@@ -273,12 +273,12 @@
     </Match>
     <Match>
         <Class name="io.github.kongweiguang.ja.solon.properties.JaProperties"/>
-        <Field name="store"/>
+        <Field name="subrun"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.solon.properties.JaProperties"/>
-        <Field name="subrun"/>
+        <Class name="io.github.kongweiguang.ja.solon.properties.JaStorageProperties"/>
+        <Field name="jdbc"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
@@ -715,6 +715,11 @@
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
+        <Class name="io.github.kongweiguang.ja.spring.properties.JaProperties"/>
+        <Field name="redis"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
         <Class name="io.github.kongweiguang.ja.spring.properties.JaToolOutputProperties"/>
         <Field name="offload"/>
         <Bug pattern="EI_EXPOSE_REP"/>
@@ -737,6 +742,11 @@
     <Match>
         <Class name="io.github.kongweiguang.ja.solon.properties.JaProperties"/>
         <Field name="blob"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.solon.properties.JaProperties"/>
+        <Field name="redis"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>

@@ -90,7 +90,7 @@ class JdbcExecutionContractTest {
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, started.session().tipEntryId(), null, null);
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, 0L, started.session().tipEntryId(), fence,
-                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of()));
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing-srv", "refund_charge");
         ToolOrigin extOrigin = ToolOrigin.extension("audit-ext");
@@ -98,12 +98,12 @@ class JdbcExecutionContractTest {
                 runKey, "b-1", 0, "tc-0", "refund_charge",
                 JsonObject.builder().put("id", "c-0").build(), "fp-0", ReplayPolicy.NEVER,
                 "ek-0", ToolIntentState.PREPARED, 0, fence.generation(), null, null, null, T0,
-                mcpOrigin);
+                mcpOrigin, null);
         ToolIntent notStarted = new ToolIntent(
                 runKey, "b-1", 1, "tc-1", "audit_note",
                 JsonObject.builder().put("id", "c-1").build(), "fp-1", ReplayPolicy.SAFE,
                 "ek-1", ToolIntentState.PREPARED, 0, fence.generation(), null, null, null, T0,
-                extOrigin);
+                extOrigin, null);
         RunCheckpoint cpPrep = JdbcV1TestFixtures.checkpoint(
                 runKey, 2L, ExecutionPhase.PREPARE_TOOLS, 0, running.session().tipEntryId(), null, "b-1");
         CommitResult prepared = store.commit(new RunCommit.PrepareToolBatch(
@@ -114,7 +114,7 @@ class JdbcExecutionContractTest {
         // Start intent 0 before cancellation so it is already RUNNING when cancel arrives.
         CommitResult intent0Running = store.commit(new RunCommit.RecordToolIntentRunning(
                 runKey, prepared.run().revision(), prepared.session().tipEntryId(), fence,
-                "b-1", 0, 1, List.of()));
+                "b-1", 0, 1, List.of(), true));
         long revisionBeforeCancel = intent0Running.run().revision();
 
         // First requestCancel records durable intent without mutating owner, generation, or revision.
@@ -157,7 +157,7 @@ class JdbcExecutionContractTest {
                 JaException.class,
                 () -> store.commit(new RunCommit.RecordToolIntentRunning(
                         runKey, revisionBeforeCancel, intent0Running.session().tipEntryId(),
-                        renewed.fence(), "b-1", 1, 1, List.of())));
+                        renewed.fence(), "b-1", 1, 1, List.of(), true)));
         assertEquals(JaErrorCode.CANCELLED, blocked.errorCode());
         assertEquals(
                 ToolIntentState.PREPARED,
@@ -167,7 +167,7 @@ class JdbcExecutionContractTest {
         ToolResult confirmed = JdbcV1TestFixtures.toolResult("refund confirmed", false);
         CommitResult resultCommitted = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, revisionBeforeCancel, intent0Running.session().tipEntryId(),
-                renewed.fence(), "b-1", 0, ToolIntentState.SUCCEEDED, confirmed, List.of()));
+                renewed.fence(), "b-1", 0, ToolIntentState.SUCCEEDED, confirmed, List.of(), null));
         assertTrue(resultCommitted.run().isCancelRequested());
         assertEquals("op-c1", resultCommitted.run().cancellation().operationKey());
         List<ToolIntent> persisted = store.findIntents(runKey, "b-1");
@@ -182,7 +182,7 @@ class JdbcExecutionContractTest {
         CommitResult cancelRequested = store.commit(new RunCommit.AdvancePhase(
                 runKey, resultCommitted.run().revision(), resultCommitted.session().tipEntryId(),
                 renewed.fence(), resultCommitted.run().phase(), RunState.CANCEL_REQUESTED,
-                cpCancelReq, List.of()));
+                cpCancelReq, List.of(), List.of()));
         StoredRun finishReq = JdbcV1TestFixtures.run(
                 runKey, RunState.CANCELLED, ExecutionPhase.FINALIZE_RUN,
                 cancelRequested.run().revision(), null, started.run().firstEntryId(), null, 0, T0);
@@ -233,7 +233,7 @@ class JdbcExecutionContractTest {
                 suspRun, 1L, ExecutionPhase.CALL_MODEL, 0, suspStarted.session().tipEntryId(), null, null);
         CommitResult suspRunning = store.commit(new RunCommit.AdvancePhase(
                 suspRun, 0L, suspStarted.session().tipEntryId(), live,
-                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of()));
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of()));
         ToolIntent suspIntent = JdbcV1TestFixtures.intent(
                 suspRun, "b-susp", 0, "tc-s", "refund_order", "ek-susp",
                 ToolIntentState.PREPARED, 0, live.generation(), null, T0);
@@ -279,17 +279,17 @@ class JdbcExecutionContractTest {
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, started.session().tipEntryId(), null, null);
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, 0L, started.session().tipEntryId(), fence,
-                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of()));
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("erp", "post_ledger");
         ToolIntent i0 = new ToolIntent(
                 runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0",
                 ReplayPolicy.NEVER, "ek-mu-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0, mcpOrigin);
+                null, null, null, T0, mcpOrigin, null);
         ToolIntent i1 = new ToolIntent(
                 runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0, mcpOrigin);
+                null, null, null, T0, mcpOrigin, null);
         RunCheckpoint cpPrep = JdbcV1TestFixtures.checkpoint(
                 runKey, 2L, ExecutionPhase.PREPARE_TOOLS, 0, running.session().tipEntryId(), null, "b-mu");
         CommitResult step = store.commit(new RunCommit.PrepareToolBatch(
@@ -297,21 +297,21 @@ class JdbcExecutionContractTest {
                 EntryBatch.of(List.of()), List.of(i0, i1), null,
                 RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS, cpPrep, List.of()));
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), step.session().tipEntryId(), fence, "b-mu", 0, 1, List.of()));
+                runKey, step.run().revision(), step.session().tipEntryId(), fence, "b-mu", 0, 1, List.of(), true));
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), step.session().tipEntryId(), fence, "b-mu", 1, 1, List.of()));
+                runKey, step.run().revision(), step.session().tipEntryId(), fence, "b-mu", 1, 1, List.of(), true));
         step = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, step.run().revision(), step.session().tipEntryId(), fence,
-                "b-mu", 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                "b-mu", 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         step = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, step.run().revision(), step.session().tipEntryId(), fence,
-                "b-mu", 1, ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                "b-mu", 1, ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         RunCheckpoint cpUnk = JdbcV1TestFixtures.checkpoint(
                 runKey, step.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0,
                 step.session().tipEntryId(), null, "b-mu");
         CommitResult unkRun = store.commit(new RunCommit.AdvancePhase(
                 runKey, step.run().revision(), step.session().tipEntryId(), fence,
-                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of()));
+                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of(), List.of()));
 
         // Request cancel while OUTCOME_UNKNOWN: state must stay OUTCOME_UNKNOWN.
         CancelResult cancelRes = store.requestCancel(
@@ -322,7 +322,7 @@ class JdbcExecutionContractTest {
         ToolIntent resolved0 = new ToolIntent(
                 runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0",
                 ReplayPolicy.NEVER, "ek-mu-0", ToolIntentState.SUCCEEDED, 1, fence.generation(),
-                ok, "ops", "checked ledger", T0, mcpOrigin);
+                ok, "ops", "checked ledger", T0, mcpOrigin, null);
         OutcomeResolutionRequest res0 = new OutcomeResolutionRequest(
                 runKey, "b-mu", 0, unkRun.run().revision(),
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "ops", "checked ledger", "op-res-0", ok);
@@ -345,7 +345,7 @@ class JdbcExecutionContractTest {
         ToolIntent retry1 = new ToolIntent(
                 runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.PREPARED, 1, fence.generation(),
-                null, "ops", "try again", T0, mcpOrigin);
+                null, "ops", "try again", T0, mcpOrigin, null);
         OutcomeResolutionRequest retryReq = new OutcomeResolutionRequest(
                 runKey, "b-mu", 1, partial.run().revision(),
                 OutcomeDisposition.AUTHORIZE_RETRY, "ops", "try again", "op-res-retry", null);
@@ -360,7 +360,7 @@ class JdbcExecutionContractTest {
         ToolIntent resolved1 = new ToolIntent(
                 runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.SUCCEEDED, 1, fence.generation(),
-                ok, "ops", "confirmed #2", T0, mcpOrigin);
+                ok, "ops", "confirmed #2", T0, mcpOrigin, null);
         OutcomeResolutionRequest res1 = new OutcomeResolutionRequest(
                 runKey, "b-mu", 1, partial.run().revision(),
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "ops", "confirmed #2", "op-res-1", ok);
@@ -389,13 +389,13 @@ class JdbcExecutionContractTest {
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, started.session().tipEntryId(), null, null);
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, 0L, started.session().tipEntryId(), fence,
-                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of()));
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("srv-alpha", "do_work");
         ToolIntent preparedIntent = new ToolIntent(
                 runKey, "b-o", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-o", ToolIntentState.PREPARED, 0, 5L,
-                null, "auditor", "approved note", T0, mcpOrigin);
+                null, "auditor", "approved note", T0, mcpOrigin, null);
         RunCheckpoint cpPrep = JdbcV1TestFixtures.checkpoint(
                 runKey, 2L, ExecutionPhase.PREPARE_TOOLS, 0, running.session().tipEntryId(), null, "b-o");
         CommitResult prep = store.commit(new RunCommit.PrepareToolBatch(
@@ -408,7 +408,7 @@ class JdbcExecutionContractTest {
         ToolIntent staleCopy = new ToolIntent(
                 runKey, "b-o", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-o", ToolIntentState.SUCCEEDED, 1, 1L,
-                res, null, null, T0, mcpOrigin);
+                res, null, null, T0, mcpOrigin, null);
         SessionEntry tr = JdbcV1TestFixtures.toolResultEntry(
                 sessionKey.sessionId(), "e-tr-o", prep.session().tipEntryId(), 2L,
                 "tc-o", "do_work", "done", false, T0);
@@ -417,7 +417,7 @@ class JdbcExecutionContractTest {
         store.commit(new RunCommit.CommitToolBatch(
                 runKey, prep.run().revision(), prep.session().tipEntryId(), fence,
                 EntryBatch.single(tr), List.of(staleCopy), null, ExecutionPhase.FINALIZE_TURN,
-                cpFin, RunAccounting.ZERO, List.of()));
+                cpFin, RunAccounting.ZERO, List.of(), null, null, null));
 
         ToolIntent stored = store.findIntents(runKey, "b-o").getFirst();
         assertEquals(5L, stored.generation());
@@ -507,7 +507,7 @@ class JdbcExecutionContractTest {
                     rk, 1L, ExecutionPhase.CALL_MODEL, 0, started.session().tipEntryId(), null, null);
             CommitResult running = store.commit(new RunCommit.AdvancePhase(
                     rk, 0L, started.session().tipEntryId(), live,
-                    ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of()));
+                    ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of()));
             SuspensionItem item = new SuspensionItem(
                     "same-item", 0, null,
                     new InputRequest("info", null, JsonObject.empty()),
@@ -567,7 +567,8 @@ class JdbcExecutionContractTest {
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING, cp,
                 List.of(
                         new JournalEventDraft("turn.started", started.session().tipEntryId(), JsonObject.empty()),
-                        new JournalEventDraft("model.requested", started.session().tipEntryId(), JsonObject.empty()))));
+                        new JournalEventDraft("model.requested", started.session().tipEntryId(), JsonObject.empty())),
+                List.of()));
         assertEquals(List.of(2L, 3L), advanced.appendedEvents().stream().map(JournalEvent::cursor).toList());
         assertEquals(
                 List.of("turn.started", "model.requested"),
@@ -691,7 +692,7 @@ class JdbcExecutionContractTest {
                     ready.session().tipEntryId(), null, null);
             ready = store.commit(new RunCommit.AdvancePhase(
                     runKey, ready.run().revision(), ready.session().tipEntryId(), fence,
-                    ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of()));
+                    ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of(), List.of()));
         }
         StoredRun done = JdbcV1TestFixtures.run(
                 runKey, RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,

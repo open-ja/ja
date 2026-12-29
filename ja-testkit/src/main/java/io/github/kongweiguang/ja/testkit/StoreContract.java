@@ -186,7 +186,7 @@ public abstract class StoreContract {
                 RunAccounting.ZERO,
                 List.of(draft("message.end", "e-2"))));
 
-        CompactionPayload payload = new CompactionPayload("e-2", "summary-1", 120L, 40L);
+        CompactionPayload payload = new CompactionPayload("e-2", "summary-1", 120L, 40L, null);
         SessionEntry compaction = SessionEntry.compaction(
                 "e-cmp", key.sessionId(), "e-2", 3L, payload, T0.plusSeconds(2L));
         RunCheckpoint cp3 = checkpoint(
@@ -301,7 +301,7 @@ public abstract class StoreContract {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         cp,
-                        List.of())));
+                        List.of(), List.of())));
 
         // Stale revision is rejected.
         Assertions.assertThrows(
@@ -314,7 +314,7 @@ public abstract class StoreContract {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         cp,
-                        List.of())));
+                        List.of(), List.of())));
 
         // Stale tip is rejected.
         Assertions.assertThrows(
@@ -327,7 +327,7 @@ public abstract class StoreContract {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         cp,
-                        List.of())));
+                        List.of(), List.of())));
 
         // Current owner with matching revision and tip succeeds.
         CommitResult advanced = store.commit(new RunCommit.AdvancePhase(
@@ -338,7 +338,7 @@ public abstract class StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 cp,
-                List.of(draft("turn.started", "e-1"))));
+                List.of(draft("turn.started", "e-1")), List.of()));
         Assertions.assertEquals(RunState.RUNNING, advanced.run().state());
         Assertions.assertEquals(ExecutionPhase.CALL_MODEL, advanced.run().phase());
     }
@@ -365,7 +365,7 @@ public abstract class StoreContract {
                 ExecutionPhase.FINALIZE_RUN,
                 RunState.RUNNING,
                 cp,
-                List.of()));
+                List.of(), List.of()));
 
         CommitResult finished = finishRun(
                 running, fence, EntryBatch.of(List.of()), "e-1", RunState.COMPLETED);
@@ -393,7 +393,7 @@ public abstract class StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey,
                 callModel.run().revision(),
@@ -402,7 +402,7 @@ public abstract class StoreContract {
                 ExecutionPhase.PREPARE_TOOLS,
                 RunState.RUNNING,
                 checkpoint(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         String batchId = "batch-1";
         ToolIntent prepared = new ToolIntent(
@@ -421,7 +421,7 @@ public abstract class StoreContract {
                 null,
                 null,
                 null,
-                T0);
+                T0, ToolOrigin.local(), null);
         SuspensionBatch batch = new SuspensionBatch(
                 batchId,
                 runKey,
@@ -459,7 +459,7 @@ public abstract class StoreContract {
                 batchId,
                 0,
                 1,
-                List.of(draft("tool.execution_start", "e-1"))));
+                List.of(draft("tool.execution_start", "e-1")), true));
         Assertions.assertEquals(
                 ToolIntentState.RUNNING,
                 store.findIntents(runKey, batchId).getFirst().state());
@@ -473,7 +473,7 @@ public abstract class StoreContract {
                 0,
                 ToolIntentState.OUTCOME_UNKNOWN,
                 null,
-                List.of(draft("tool.outcome_unknown", "e-1"))));
+                List.of(draft("tool.outcome_unknown", "e-1")), null));
         Assertions.assertEquals(
                 ToolIntentState.OUTCOME_UNKNOWN,
                 store.findIntents(runKey, batchId).getFirst().state());
@@ -485,7 +485,7 @@ public abstract class StoreContract {
                 ExecutionPhase.EXECUTE_TOOLS,
                 RunState.OUTCOME_UNKNOWN,
                 checkpointWithBatch(runKey, unknown.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, "e-1", batchId, started.run().profile()),
-                List.of(draft("run.outcome_unknown", "e-1"))));
+                List.of(draft("run.outcome_unknown", "e-1")), List.of()));
 
         ToolResult confirmedResult = ToolResult.text("refunded:O-1");
         ToolIntent resolvedIntent = new ToolIntent(
@@ -504,7 +504,7 @@ public abstract class StoreContract {
                 confirmedResult,
                 "auditor",
                 "verified ledger",
-                T0.plusSeconds(5L));
+                T0.plusSeconds(5L), ToolOrigin.local(), null);
         OutcomeResolutionRequest resolution = new OutcomeResolutionRequest(
                 runKey,
                 batchId,
@@ -551,17 +551,17 @@ public abstract class StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         String batchId = "sus-1";
         Instant deadline = T0.plusSeconds(30L);
         ToolIntent si0 = new ToolIntent(
                 runKey, batchId, 0, "c-1", "refund_order", JsonObject.empty(), "fp-t",
                 ReplayPolicy.NEVER, "ek-sus-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         ToolIntent si1 = new ToolIntent(
                 runKey, batchId, 1, "c-2", "refund_order", JsonObject.empty(), "fp-t",
                 ReplayPolicy.NEVER, "ek-sus-1", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         SuspensionBatch batch = new SuspensionBatch(
                 batchId,
                 runKey,
@@ -666,7 +666,7 @@ public abstract class StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of(draft("turn.started", "e-1"), draft("model.call_started", "e-1"))));
+                List.of(draft("turn.started", "e-1"), draft("model.call_started", "e-1")), List.of()));
 
         Assertions.assertEquals(3L, store.highWatermark(runKey));
         List<JournalEvent> page1 = store.readAfter(runKey, 0L, 2);
@@ -833,7 +833,7 @@ public abstract class StoreContract {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                        List.of())));
+                        List.of(), List.of())));
     }
 
     /** Verifies inconsistent PrepareToolBatch commits and duplicate batch preparation are rejected. */
@@ -849,16 +849,16 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         ToolIntent b1 = new ToolIntent(
                 runKey, "b-1", 0, "c-1", "t1", JsonObject.empty(), "fp-1",
                 ReplayPolicy.SAFE, "ek-pi-1", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         ToolIntent b2 = new ToolIntent(
                 runKey, "b-2", 0, "c-2", "t2", JsonObject.empty(), "fp-2",
                 ReplayPolicy.SAFE, "ek-pi-2", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
 
         // Mismatched checkpoint phase.
         Assertions.assertThrows(
@@ -930,13 +930,13 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         String batchId = "b-ca";
         ToolIntent intent = new ToolIntent(
                 runKey, batchId, 0, "tc-ca", "refund_order", JsonObject.empty(), "fp-ca",
                 ReplayPolicy.NEVER, "ek-ca-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         SuspensionBatch susp = new SuspensionBatch(
                 batchId, runKey, 0L, SuspensionState.OPEN,
                 List.of(approvalItem("item-ca", 0, intent.intentId(), "tc-ca", Instant.now().plusSeconds(300L))),
@@ -967,7 +967,7 @@ public abstract class StoreContract {
         ToolIntent earlyCopy = new ToolIntent(
                 runKey, batchId, 0, "tc-ca", "refund_order", JsonObject.empty(), "fp-ca",
                 ReplayPolicy.NEVER, "ek-ca-0", ToolIntentState.SUCCEEDED, 1, resumed.generation(),
-                confirmed, "auditor", "early", now);
+                confirmed, "auditor", "early", now, ToolOrigin.local(), null);
         Assertions.assertThrows(
                 JaException.class,
                 () -> store.commit(new RunCommit.ResolveUnknownOutcome(
@@ -981,15 +981,15 @@ public abstract class StoreContract {
 
         // Drive intent and run to OUTCOME_UNKNOWN, then resolve and verify read-only lookup & audit preservation.
         CommitResult running = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, suspended.run().revision(), "e-1", resumed, batchId, 0, 1, List.of()));
+                runKey, suspended.run().revision(), "e-1", resumed, batchId, 0, 1, List.of(), true));
         CommitResult unkIntent = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, running.run().revision(), "e-1", resumed, batchId, 0,
-                ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         CommitResult unkRun = store.commit(new RunCommit.AdvancePhase(
                 runKey, unkIntent.run().revision(), "e-1", resumed,
                 ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN,
                 checkpointWithBatch(runKey, unkIntent.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, "e-1", batchId, started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         OutcomeResolutionRequest okReq = new OutcomeResolutionRequest(
                 runKey, batchId, 0, unkRun.run().revision(),
@@ -997,7 +997,7 @@ public abstract class StoreContract {
         ToolIntent resolvedCopy = new ToolIntent(
                 runKey, batchId, 0, "tc-ca", "refund_order", JsonObject.empty(), "fp-ca",
                 ReplayPolicy.NEVER, "ek-ca-0", ToolIntentState.SUCCEEDED, 1, resumed.generation(),
-                confirmed, "auditor", "verified ledger", now);
+                confirmed, "auditor", "verified ledger", now, ToolOrigin.local(), null);
         CommitResult afterResolve = store.commit(new RunCommit.ResolveUnknownOutcome(
                 runKey, unkRun.run().revision(), "e-1", resumed, okReq, resolvedCopy,
                 RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS,
@@ -1015,7 +1015,7 @@ public abstract class StoreContract {
         ToolIntent staleCopy = new ToolIntent(
                 runKey, batchId, 0, "tc-ca", "refund_order", JsonObject.empty(), "fp-ca",
                 ReplayPolicy.NEVER, "ek-ca-0", ToolIntentState.SUCCEEDED, 1, 0L,
-                confirmed, null, null, now);
+                confirmed, null, null, now, ToolOrigin.local(), null);
         SessionEntry tr = SessionEntry.message(
                 "tr-ca", key.sessionId(), "e-1", 2L,
                 new ToolResultMessage(
@@ -1025,7 +1025,7 @@ public abstract class StoreContract {
                 runKey, afterResolve.run().revision(), "e-1", f3, EntryBatch.single(tr),
                 List.of(staleCopy), null, ExecutionPhase.FINALIZE_TURN,
                 checkpoint(runKey, afterResolve.run().revision() + 1L, ExecutionPhase.FINALIZE_TURN, "tr-ca", started.run().profile()),
-                RunAccounting.ZERO, List.of()));
+                RunAccounting.ZERO, List.of(), null, null, null));
         ToolIntent persisted = store.findIntents(runKey, batchId).getFirst();
         Assertions.assertEquals(resumed.generation(), persisted.generation());
         Assertions.assertEquals("auditor", persisted.resolutionActor());
@@ -1045,13 +1045,13 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         String batchId = "b-ts";
         ToolIntent intent = new ToolIntent(
                 runKey, batchId, 0, "tc-ts", "refund_order", JsonObject.empty(), "fp-ts",
                 ReplayPolicy.NEVER, "ek-ts-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         SuspensionBatch susp = new SuspensionBatch(
                 batchId, runKey, 0L, SuspensionState.OPEN,
                 List.of(approvalItem("item-ts", 0, intent.intentId(), "tc-ts", Instant.now().plusSeconds(300L))),
@@ -1070,15 +1070,15 @@ public abstract class StoreContract {
         ExecutionFence f2 = store.claim(runKey, "owner-2", Instant.now(), Instant.now().plusSeconds(300L))
                 .orElseThrow();
         CommitResult running = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, suspended.run().revision(), "e-1", f2, batchId, 0, 1, List.of()));
+                runKey, suspended.run().revision(), "e-1", f2, batchId, 0, 1, List.of(), true));
         CommitResult unkIntent = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, running.run().revision(), "e-1", f2, batchId, 0,
-                ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         CommitResult unkRun = store.commit(new RunCommit.AdvancePhase(
                 runKey, unkIntent.run().revision(), "e-1", f2,
                 ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN,
                 checkpointWithBatch(runKey, unkIntent.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, "e-1", batchId, started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         // Terminate run and verify READY suspension batch is cancelled, checkpoint cleared, and slot freed.
         OutcomeResolutionRequest termReq = new OutcomeResolutionRequest(
@@ -1087,7 +1087,7 @@ public abstract class StoreContract {
         ToolIntent failedIntent = new ToolIntent(
                 runKey, batchId, 0, "tc-ts", "refund_order", JsonObject.empty(), "fp-ts",
                 ReplayPolicy.NEVER, "ek-ts-0", ToolIntentState.FAILED, 1, f2.generation(),
-                ToolResult.error("abort run"), "ops", "abort run", Instant.now());
+                ToolResult.error("abort run"), "ops", "abort run", Instant.now(), ToolOrigin.local(), null);
         CommitResult terminated = store.commit(new RunCommit.ResolveUnknownOutcome(
                 runKey, unkRun.run().revision(), "e-1", f2, termReq, failedIntent,
                 RunState.FAILED, ExecutionPhase.FINALIZE_RUN,
@@ -1131,7 +1131,7 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing-srv", "refund_charge");
         ToolOrigin extOrigin = ToolOrigin.extension("audit-ext");
@@ -1139,12 +1139,12 @@ public abstract class StoreContract {
                 runKey, "b-cc", 0, "tc-0", "refund_charge",
                 JsonObject.builder().put("id", "c-0").build(), "fp-0", ReplayPolicy.NEVER,
                 "ek-cc-0", ToolIntentState.PREPARED, 0, fence.generation(), null, null, null, T0,
-                mcpOrigin);
+                mcpOrigin, null);
         ToolIntent notStarted = new ToolIntent(
                 runKey, "b-cc", 1, "tc-1", "audit_note",
                 JsonObject.builder().put("id", "c-1").build(), "fp-1", ReplayPolicy.SAFE,
                 "ek-cc-1", ToolIntentState.PREPARED, 0, fence.generation(), null, null, null, T0,
-                extOrigin);
+                extOrigin, null);
         CommitResult prepared = store.commit(new RunCommit.PrepareToolBatch(
                 runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
                 List.of(inFlight, notStarted), null, RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS,
@@ -1152,7 +1152,7 @@ public abstract class StoreContract {
                 List.of()));
 
         CommitResult intent0Running = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, prepared.run().revision(), "e-1", fence, "b-cc", 0, 1, List.of()));
+                runKey, prepared.run().revision(), "e-1", fence, "b-cc", 0, 1, List.of(), true));
         long revBeforeCancel = intent0Running.run().revision();
 
         CancelResult first = store.requestCancel(
@@ -1193,7 +1193,7 @@ public abstract class StoreContract {
         JaException blocked = Assertions.assertThrows(
                 JaException.class,
                 () -> store.commit(new RunCommit.RecordToolIntentRunning(
-                        runKey, revBeforeCancel, "e-1", renewed.fence(), "b-cc", 1, 1, List.of())));
+                        runKey, revBeforeCancel, "e-1", renewed.fence(), "b-cc", 1, 1, List.of(), true)));
         Assertions.assertEquals(JaErrorCode.CANCELLED, blocked.errorCode());
         Assertions.assertEquals(
                 ToolIntentState.PREPARED,
@@ -1203,7 +1203,7 @@ public abstract class StoreContract {
         ToolResult confirmed = ToolResult.text("refund confirmed");
         CommitResult resultCommitted = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, revBeforeCancel, "e-1", renewed.fence(),
-                "b-cc", 0, ToolIntentState.SUCCEEDED, confirmed, List.of()));
+                "b-cc", 0, ToolIntentState.SUCCEEDED, confirmed, List.of(), null));
         Assertions.assertTrue(resultCommitted.run().isCancelRequested());
         Assertions.assertEquals("op-c1", resultCommitted.run().cancellation().operationKey());
         List<ToolIntent> persisted = store.findIntents(runKey, "b-cc");
@@ -1262,11 +1262,11 @@ public abstract class StoreContract {
                 suspRun, started.run().revision(), "e-susp", live,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(suspRun, 1L, ExecutionPhase.CALL_MODEL, "e-susp", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         ToolIntent intent = new ToolIntent(
                 suspRun, "b-susp", 0, "tc-s", "refund_order", JsonObject.empty(), "fp-s",
                 ReplayPolicy.NEVER, "ek-cc-susp", ToolIntentState.PREPARED, 0, live.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         SuspensionBatch batch = new SuspensionBatch(
                 "b-susp", suspRun, 0L, SuspensionState.OPEN,
                 List.of(approvalItem("item-susp", 0, intent.intentId(), "tc-s", now.plusSeconds(300L))),
@@ -1306,37 +1306,37 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("erp", "post_ledger");
         ToolIntent i0 = new ToolIntent(
                 runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0",
                 ReplayPolicy.NEVER, "ek-mu-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0, mcpOrigin);
+                null, null, null, T0, mcpOrigin, null);
         ToolIntent i1 = new ToolIntent(
                 runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0, mcpOrigin);
+                null, null, null, T0, mcpOrigin, null);
         CommitResult step = store.commit(new RunCommit.PrepareToolBatch(
                 runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
                 List.of(i0, i1), null, RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS,
                 checkpointWithBatch(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "e-1", "b-mu", started.run().profile()),
                 List.of()));
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), "e-1", fence, "b-mu", 0, 1, List.of()));
+                runKey, step.run().revision(), "e-1", fence, "b-mu", 0, 1, List.of(), true));
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), "e-1", fence, "b-mu", 1, 1, List.of()));
+                runKey, step.run().revision(), "e-1", fence, "b-mu", 1, 1, List.of(), true));
         step = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, step.run().revision(), "e-1", fence, "b-mu", 0,
-                ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         step = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, step.run().revision(), "e-1", fence, "b-mu", 1,
-                ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         RunCheckpoint cpUnk = checkpointWithBatch(
                 runKey, step.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, "e-1", "b-mu", started.run().profile());
         CommitResult unkRun = store.commit(new RunCommit.AdvancePhase(
                 runKey, step.run().revision(), "e-1", fence,
-                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of()));
+                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of(), List.of()));
 
         CancelResult cancelRes = store.requestCancel(
                 new CancelRequest(runKey, "op-c-mu", "ops", "cancel pending review"));
@@ -1347,7 +1347,7 @@ public abstract class StoreContract {
         ToolIntent resolved0 = new ToolIntent(
                 runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0",
                 ReplayPolicy.NEVER, "ek-mu-0", ToolIntentState.SUCCEEDED, 1, fence.generation(),
-                ok, "ops", "checked ledger", T0, mcpOrigin);
+                ok, "ops", "checked ledger", T0, mcpOrigin, null);
         OutcomeResolutionRequest res0 = new OutcomeResolutionRequest(
                 runKey, "b-mu", 0, unkRun.run().revision(),
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "ops", "checked ledger", "op-res-0", ok);
@@ -1370,7 +1370,7 @@ public abstract class StoreContract {
         ToolIntent retry1 = new ToolIntent(
                 runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.PREPARED, 1, fence.generation(),
-                null, "ops", "try again", T0, mcpOrigin);
+                null, "ops", "try again", T0, mcpOrigin, null);
         OutcomeResolutionRequest retryReq = new OutcomeResolutionRequest(
                 runKey, "b-mu", 1, partial.run().revision(),
                 OutcomeDisposition.AUTHORIZE_RETRY, "ops", "try again", "op-res-retry", null);
@@ -1385,7 +1385,7 @@ public abstract class StoreContract {
         ToolIntent resolved1 = new ToolIntent(
                 runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.SUCCEEDED, 1, fence.generation(),
-                ok, "ops", "confirmed #2", T0, mcpOrigin);
+                ok, "ops", "confirmed #2", T0, mcpOrigin, null);
         OutcomeResolutionRequest res1 = new OutcomeResolutionRequest(
                 runKey, "b-mu", 1, partial.run().revision(),
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "ops", "confirmed #2", "op-res-1", ok);
@@ -1417,7 +1417,7 @@ public abstract class StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 checkpoint(runKey, started.run().revision() + 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         CommitResult preparingPhase = store.commit(new RunCommit.AdvancePhase(
                 runKey,
                 running.run().revision(),
@@ -1431,7 +1431,7 @@ public abstract class StoreContract {
                         ExecutionPhase.PREPARE_TOOLS,
                         "e-1",
                         started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         ToolIntent preparedIntent = new ToolIntent(
                 runKey,
                 "b-tool-budget",
@@ -1449,7 +1449,7 @@ public abstract class StoreContract {
                 null,
                 null,
                 T0,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
         CommitResult prepared = store.commit(new RunCommit.PrepareToolBatch(
                 runKey,
                 preparingPhase.run().revision(),
@@ -1477,7 +1477,7 @@ public abstract class StoreContract {
                 "b-tool-budget",
                 0,
                 1,
-                List.of()));
+                List.of(), true));
         Assertions.assertEquals(1, marked.run().accounting().toolCalls());
         Assertions.assertEquals(1, marked.checkpoint().accounting().toolCalls());
 
@@ -1489,7 +1489,7 @@ public abstract class StoreContract {
                 "b-tool-budget",
                 0,
                 1,
-                List.of()));
+                List.of(), true));
         Assertions.assertEquals(1, replayedAttempt.run().accounting().toolCalls());
         Assertions.assertEquals(1, replayedAttempt.checkpoint().accounting().toolCalls());
 
@@ -1502,7 +1502,7 @@ public abstract class StoreContract {
                 0,
                 ToolIntentState.SUCCEEDED,
                 ToolResult.text("charged"),
-                List.of()));
+                List.of(), null));
         Assertions.assertEquals(1, result.run().accounting().toolCalls());
         Assertions.assertEquals(1, result.checkpoint().accounting().toolCalls());
     }
@@ -1520,13 +1520,13 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("srv-alpha", "do_work");
         ToolIntent preparedIntent = new ToolIntent(
                 runKey, "b-orig", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-orig", ToolIntentState.PREPARED, 0, 5L,
-                null, "auditor", "approved note", T0, mcpOrigin);
+                null, "auditor", "approved note", T0, mcpOrigin, null);
         CommitResult prep = store.commit(new RunCommit.PrepareToolBatch(
                 runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
                 List.of(preparedIntent), null, RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS,
@@ -1537,7 +1537,7 @@ public abstract class StoreContract {
         ToolIntent staleCopy = new ToolIntent(
                 runKey, "b-orig", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-orig", ToolIntentState.SUCCEEDED, 1, 1L,
-                result, null, null, T0, ToolOrigin.local());
+                result, null, null, T0, ToolOrigin.local(), null);
         SessionEntry tr = SessionEntry.message(
                 "tr-orig", key.sessionId(), "e-1", 2L,
                 new ToolResultMessage(
@@ -1547,7 +1547,7 @@ public abstract class StoreContract {
                 runKey, prep.run().revision(), "e-1", fence, EntryBatch.single(tr),
                 List.of(staleCopy), null, ExecutionPhase.FINALIZE_TURN,
                 checkpoint(runKey, prep.run().revision() + 1L, ExecutionPhase.FINALIZE_TURN, "tr-orig", started.run().profile()),
-                RunAccounting.ZERO, List.of()));
+                RunAccounting.ZERO, List.of(), null, null, null));
 
         ToolIntent stored = store.findIntents(runKey, "b-orig").getFirst();
         Assertions.assertEquals(5L, stored.generation());
@@ -1630,7 +1630,7 @@ public abstract class StoreContract {
                     rk, started.run().revision(), "e-1", live,
                     ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                     checkpoint(rk, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                    List.of()));
+                    List.of(), List.of()));
             SuspensionItem item = new SuspensionItem(
                     "same-item", 0, null,
                     new InputRequest("info", null, JsonObject.empty()),
@@ -1682,7 +1682,7 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of(draft("turn.started", "e-1"), draft("model.requested", "e-1"))));
+                List.of(draft("turn.started", "e-1"), draft("model.requested", "e-1")), List.of()));
         Assertions.assertEquals(
                 List.of(2L, 3L),
                 advanced.appendedEvents().stream().map(JournalEvent::cursor).toList());
@@ -1791,28 +1791,28 @@ public abstract class StoreContract {
                 runKey, started.run().revision(), "e-1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing", "refund_order");
         ToolIntent intent = new ToolIntent(
                 runKey, "b-uc", 0, "tc-uc", "refund_order", JsonObject.empty(), "fp-uc",
                 ReplayPolicy.NEVER, "ek-uc-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0, mcpOrigin);
+                null, null, null, T0, mcpOrigin, null);
         CommitResult step = store.commit(new RunCommit.PrepareToolBatch(
                 runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
                 List.of(intent), null, RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS,
                 checkpointWithBatch(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "e-1", "b-uc", started.run().profile()),
                 List.of()));
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), "e-1", fence, "b-uc", 0, 1, List.of()));
+                runKey, step.run().revision(), "e-1", fence, "b-uc", 0, 1, List.of(), true));
         step = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, step.run().revision(), "e-1", fence, "b-uc", 0,
-                ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         CommitResult unkRun = store.commit(new RunCommit.AdvancePhase(
                 runKey, step.run().revision(), "e-1", fence,
                 ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN,
                 checkpointWithBatch(runKey, step.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, "e-1", "b-uc", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         CancelResult cancelRes = store.requestCancel(
                 new CancelRequest(runKey, "op-c-uc", "ops", "cancel after unknown"));
@@ -1824,7 +1824,7 @@ public abstract class StoreContract {
         ToolIntent resolvedIntent = new ToolIntent(
                 runKey, "b-uc", 0, "tc-uc", "refund_order", JsonObject.empty(), "fp-uc",
                 ReplayPolicy.NEVER, "ek-uc-0", ToolIntentState.SUCCEEDED, 1, fence.generation(),
-                confirmed, "ops", "verified ledger", T0, mcpOrigin);
+                confirmed, "ops", "verified ledger", T0, mcpOrigin, null);
         StoredRun cancelledUnknown = store.findRun(runKey).orElseThrow();
         RunTransitionRules.OutcomeResolutionPlan plan = RunTransitionRules.planOutcomeResolution(
                 cancelledUnknown, List.of(resolvedIntent), OutcomeDisposition.CONFIRM_SUCCEEDED);
@@ -1877,7 +1877,7 @@ public abstract class StoreContract {
                 parentRun, parentStarted.run().revision(), "p-1", parentFence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(parentRun, 1L, ExecutionPhase.CALL_MODEL, "p-1", parentStarted.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         CancelResult cancelled = store.requestCancel(
                 new CancelRequest(parentRun, "op-pc-stop", "alice", "stop parent"));
@@ -1919,7 +1919,7 @@ public abstract class StoreContract {
                 liveRun, started.run().revision(), "e-live", liveFence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(liveRun, 1L, ExecutionPhase.CALL_MODEL, "e-live", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         store.requestCancel(new CancelRequest(liveRun, "op-c-live", "alice", "stop live"));
         store.requestCancel(new CancelRequest(liveRun, "op-c-live-dup", "bob", "duplicate"));
@@ -1963,11 +1963,11 @@ public abstract class StoreContract {
                 suspRun, suspStarted.run().revision(), "e-susp", liveFence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 checkpoint(suspRun, 1L, ExecutionPhase.CALL_MODEL, "e-susp", suspStarted.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         ToolIntent intent = new ToolIntent(
                 suspRun, "b-susp-ev", 0, "tc-sev", "refund_order", JsonObject.empty(), "fp-sev",
                 ReplayPolicy.NEVER, "ek-sev-0", ToolIntentState.PREPARED, 0, liveFence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         SuspensionBatch batch = new SuspensionBatch(
                 "b-susp-ev", suspRun, 0L, SuspensionState.OPEN,
                 List.of(approvalItem("item-sev", 0, intent.intentId(), "tc-sev", now.plusSeconds(300L))),
@@ -2096,7 +2096,7 @@ public abstract class StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
         CommitResult prepareTools = store.commit(new RunCommit.AdvancePhase(
                 runKey,
                 callModel.run().revision(),
@@ -2105,17 +2105,17 @@ public abstract class StoreContract {
                 ExecutionPhase.PREPARE_TOOLS,
                 RunState.RUNNING,
                 checkpoint(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "e-1", started.run().profile()),
-                List.of()));
+                List.of(), List.of()));
 
         String batchId = "b-proj";
         ToolIntent prepared0 = new ToolIntent(
                 runKey, batchId, 0, "tc-proj-0", "fetch_receipt", JsonObject.empty(), "fp-proj-0",
                 ReplayPolicy.SAFE, "ek-proj-0", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         ToolIntent prepared1 = new ToolIntent(
                 runKey, batchId, 1, "tc-proj-1", "legacy_tool", JsonObject.empty(), "fp-proj-1",
                 ReplayPolicy.SAFE, "ek-proj-1", ToolIntentState.PREPARED, 0, fence.generation(),
-                null, null, null, T0);
+                null, null, null, T0, ToolOrigin.local(), null);
         CommitResult step = store.commit(new RunCommit.PrepareToolBatch(
                 runKey,
                 prepareTools.run().revision(),
@@ -2130,9 +2130,9 @@ public abstract class StoreContract {
                 List.of()));
 
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), "e-1", fence, batchId, 0, 1, List.of()));
+                runKey, step.run().revision(), "e-1", fence, batchId, 0, 1, List.of(), true));
         step = store.commit(new RunCommit.RecordToolIntentRunning(
-                runKey, step.run().revision(), "e-1", fence, batchId, 1, 1, List.of()));
+                runKey, step.run().revision(), "e-1", fence, batchId, 1, 1, List.of(), true));
 
         String privateMarker = "PRIVATE_RECEIPT_MARKER_XYZ";
         String safeDiagnostic = "projected-safe-diagnostic";
@@ -2158,7 +2158,7 @@ public abstract class StoreContract {
                 1,
                 ToolIntentState.SUCCEEDED,
                 ToolResult.text(legacyText),
-                List.of()));
+                List.of(), null));
 
         List<ToolIntent> allIntents = store.findAllIntents(runKey);
         Assertions.assertEquals(2, allIntents.size());
@@ -2479,7 +2479,7 @@ public abstract class StoreContract {
                             ExecutionPhase.PREPARE_TURN,
                             ready.session().tipEntryId(),
                             ready.run().profile()),
-                    List.of()));
+                    List.of(), List.of()));
         } else if (ready.run().state() == RunState.RUNNING && terminalState == RunState.CANCELLED) {
             ready = store.commit(new RunCommit.AdvancePhase(
                     ready.run().key(),
@@ -2494,7 +2494,7 @@ public abstract class StoreContract {
                             ready.run().phase(),
                             ready.session().tipEntryId(),
                             ready.run().profile()),
-                    List.of()));
+                    List.of(), List.of()));
         }
         StoredRun active = ready.run();
         StoredRun terminal = new StoredRun(

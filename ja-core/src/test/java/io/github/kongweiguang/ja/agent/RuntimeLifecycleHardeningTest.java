@@ -86,6 +86,9 @@ import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.StoredOperation;
@@ -319,7 +322,9 @@ class RuntimeLifecycleHardeningTest {
                 Duration.ofSeconds(10),
                 Clock.fixed(T0.plusSeconds(5), ZoneOffset.UTC),
                 () -> fenceLost.set(true),
-                intent -> cancelCallbacks.incrementAndGet())) {
+                intent -> cancelCallbacks.incrementAndGet(),
+                null,
+                null)) {
             assertTrue(lease.renewNow());
             assertFalse(lease.isCancelRequested());
 
@@ -610,6 +615,22 @@ class RuntimeLifecycleHardeningTest {
             public Optional<CommitResult> admitChildRun(ChildRunAdmission admission) {
                 return baseStore.admitChildRun(admission);
             }
+
+            @Override
+            public RunCommandAck enqueueCommand(RunCommand command) {
+                return baseStore.enqueueCommand(command);
+            }
+
+            @Override
+            public List<RunCommand> pollPendingCommands(RunKey rk, RunCommandKind kind, int limit) {
+                return baseStore.pollPendingCommands(rk, kind, limit);
+            }
+
+            @Override
+            public void markCommandsConsumed(
+                    RunKey rk, ExecutionFence fence, List<String> commandIds, Instant now) {
+                baseStore.markCommandsConsumed(rk, fence, commandIds, now);
+            }
         };
 
         RecoveryValidator validator = new RecoveryValidator(
@@ -619,7 +640,8 @@ class RuntimeLifecycleHardeningTest {
         try (RunRecoveryScanner scanner = new RunRecoveryScanner(
                 advancingStore, baseStore, baseStore, suspensionService, validator,
                 "node-b", Duration.ofSeconds(60), Duration.ofSeconds(30), Duration.ofSeconds(2),
-                1, mutableClock, null, (rk, f, p) -> claimedFences.add(f), null)) {
+                1, mutableClock, null, (rk, f, p) -> claimedFences.add(f), null,
+                null, null, null, null)) {
             RunRecoveryScanner.ScanResult scan = scanner.scanOnce();
             assertEquals(2, scan.claimedRuns());
             assertEquals(2, claimedFences.size());
@@ -792,6 +814,22 @@ class RuntimeLifecycleHardeningTest {
             public Optional<CommitResult> admitChildRun(ChildRunAdmission admission) {
                 return baseStore.admitChildRun(admission);
             }
+
+            @Override
+            public RunCommandAck enqueueCommand(RunCommand command) {
+                return baseStore.enqueueCommand(command);
+            }
+
+            @Override
+            public List<RunCommand> pollPendingCommands(RunKey key, RunCommandKind kind, int limit) {
+                return baseStore.pollPendingCommands(key, kind, limit);
+            }
+
+            @Override
+            public void markCommandsConsumed(
+                    RunKey key, ExecutionFence currentFence, List<String> commandIds, Instant now) {
+                baseStore.markCommandsConsumed(key, currentFence, commandIds, now);
+            }
         };
 
         ExecutorService rejectingExecutor = new AbstractExecutorService() {
@@ -923,7 +961,7 @@ class RuntimeLifecycleHardeningTest {
             ToolIntent i1 = new ToolIntent(
                     rk1, batch1, 0, "tc-1", "pay", JsonObject.builder().build(),
                     "tfp-1", ReplayPolicy.NEVER, "ek-1", ToolIntentState.PREPARED,
-                    0, 0L, null, null, null, T0, ToolOrigin.local());
+                    0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cp1b = new RunCheckpoint(
                     rk1, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h1.tipEntryId(), null, batch1, snap1,
                     TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
@@ -932,17 +970,17 @@ class RuntimeLifecycleHardeningTest {
                     List.of(i1), null, RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS, cp1b, List.of())).run();
             afterPrep1 = store.commit(new RunCommit.CommitToolIntentResult(
                     rk1, afterPrep1.revision(), h1.tipEntryId(), fence1, batch1, 0,
-                    ToolIntentState.RUNNING, null, List.of())).run();
+                    ToolIntentState.RUNNING, null, List.of(), null)).run();
             afterPrep1 = store.commit(new RunCommit.CommitToolIntentResult(
                     rk1, afterPrep1.revision(), h1.tipEntryId(), fence1, batch1, 0,
-                    ToolIntentState.OUTCOME_UNKNOWN, null, List.of())).run();
+                    ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null)).run();
             RunCheckpoint cp1u = new RunCheckpoint(
                     rk1, afterPrep1.revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h1.tipEntryId(),
                     null, batch1, snap1, TurnSnapshot.initial(0), RunAccounting.ZERO,
                     OutputProgress.none(), PendingQueues.empty());
             afterPrep1 = store.commit(new RunCommit.AdvancePhase(
                     rk1, afterPrep1.revision(), h1.tipEntryId(), fence1, ExecutionPhase.EXECUTE_TOOLS,
-                    RunState.OUTCOME_UNKNOWN, cp1u, List.of())).run();
+                    RunState.OUTCOME_UNKNOWN, cp1u, List.of(), List.of())).run();
             store.requestCancel(new CancelRequest(rk1, "op-cancel-1", "user", "stop now"));
             StoredRun cancelledUnknown = store.findRun(rk1).orElseThrow();
             assertEquals(RunState.OUTCOME_UNKNOWN, cancelledUnknown.state());
@@ -976,11 +1014,11 @@ class RuntimeLifecycleHardeningTest {
             ToolIntent ia = new ToolIntent(
                     rk2, batch2, 0, "tc-a", "pay-a", JsonObject.builder().build(),
                     "tfp-a", ReplayPolicy.NEVER, "ek-a", ToolIntentState.PREPARED,
-                    0, 0L, null, null, null, T0, ToolOrigin.local());
+                    0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             ToolIntent ib = new ToolIntent(
                     rk2, batch2, 1, "tc-b", "pay-b", JsonObject.builder().build(),
                     "tfp-b", ReplayPolicy.NEVER, "ek-b", ToolIntentState.PREPARED,
-                    0, 0L, null, null, null, T0, ToolOrigin.local());
+                    0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cp2b = new RunCheckpoint(
                     rk2, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h2.tipEntryId(), null, batch2, snap2,
                     TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
@@ -990,10 +1028,10 @@ class RuntimeLifecycleHardeningTest {
             for (int idx = 0; idx < 2; idx++) {
                 afterPrep2 = store.commit(new RunCommit.CommitToolIntentResult(
                         rk2, afterPrep2.revision(), h2.tipEntryId(), fence2, batch2, idx,
-                        ToolIntentState.RUNNING, null, List.of())).run();
+                        ToolIntentState.RUNNING, null, List.of(), null)).run();
                 afterPrep2 = store.commit(new RunCommit.CommitToolIntentResult(
                         rk2, afterPrep2.revision(), h2.tipEntryId(), fence2, batch2, idx,
-                        ToolIntentState.OUTCOME_UNKNOWN, null, List.of())).run();
+                        ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null)).run();
             }
             RunCheckpoint cp2u = new RunCheckpoint(
                     rk2, afterPrep2.revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h2.tipEntryId(),
@@ -1001,7 +1039,7 @@ class RuntimeLifecycleHardeningTest {
                     OutputProgress.none(), PendingQueues.empty());
             afterPrep2 = store.commit(new RunCommit.AdvancePhase(
                     rk2, afterPrep2.revision(), h2.tipEntryId(), fence2, ExecutionPhase.EXECUTE_TOOLS,
-                    RunState.OUTCOME_UNKNOWN, cp2u, List.of())).run();
+                    RunState.OUTCOME_UNKNOWN, cp2u, List.of(), List.of())).run();
 
             CommitResult first = session2.resolveUnknownOutcome(new OutcomeResolutionRequest(
                     rk2, batch2, 0, afterPrep2.revision(), OutcomeDisposition.TERMINATE_RUN,
@@ -1398,7 +1436,7 @@ class RuntimeLifecycleHardeningTest {
             ToolIntent intent = new ToolIntent(
                     rk, batchId, 0, "tc-u", "pay", JsonObject.builder().build(),
                     "tfp-u", ReplayPolicy.NEVER, "ek-u", ToolIntentState.PREPARED,
-                    0, 0L, null, null, null, T0, ToolOrigin.local());
+                    0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cpB = new RunCheckpoint(
                     rk, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h.tipEntryId(), null, batchId, snap,
                     TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
@@ -1407,17 +1445,17 @@ class RuntimeLifecycleHardeningTest {
                     List.of(intent), null, RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS, cpB, List.of())).run();
             afterPrep = store.commit(new RunCommit.CommitToolIntentResult(
                     rk, afterPrep.revision(), h.tipEntryId(), fence, batchId, 0,
-                    ToolIntentState.RUNNING, null, List.of())).run();
+                    ToolIntentState.RUNNING, null, List.of(), null)).run();
             afterPrep = store.commit(new RunCommit.CommitToolIntentResult(
                     rk, afterPrep.revision(), h.tipEntryId(), fence, batchId, 0,
-                    ToolIntentState.OUTCOME_UNKNOWN, null, List.of())).run();
+                    ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null)).run();
             RunCheckpoint cpU = new RunCheckpoint(
                     rk, afterPrep.revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h.tipEntryId(),
                     null, batchId, snap, TurnSnapshot.initial(0), RunAccounting.ZERO,
                     OutputProgress.none(), PendingQueues.empty());
             afterPrep = store.commit(new RunCommit.AdvancePhase(
                     rk, afterPrep.revision(), h.tipEntryId(), fence, ExecutionPhase.EXECUTE_TOOLS,
-                    RunState.OUTCOME_UNKNOWN, cpU, List.of())).run();
+                    RunState.OUTCOME_UNKNOWN, cpU, List.of(), List.of())).run();
 
             // Obtain a non-terminal handle through public findRun() while OUTCOME_UNKNOWN.
             AgentRun<?> observed = session.findRun(rk.runId()).orElseThrow();
@@ -2270,7 +2308,7 @@ class RuntimeLifecycleHardeningTest {
         ToolIntent prepared = new ToolIntent(
                 runKey, batchId, 0, "tc-charge", "charge_card",
                 JsonObject.builder().build(), fingerprint, ReplayPolicy.NEVER,
-                "ek-charge-1", ToolIntentState.PREPARED, 0, 0L, null, null, null, T0, ToolOrigin.local());
+                "ek-charge-1", ToolIntentState.PREPARED, 0, 0L, null, null, null, T0, ToolOrigin.local(), null);
         RunCheckpoint cp1 = new RunCheckpoint(
                 runKey, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, "e-asst", "e-asst", batchId, snapshot,
                 TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
@@ -2280,17 +2318,17 @@ class RuntimeLifecycleHardeningTest {
                 cp1, List.of()));
         CommitResult runCommit = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, prepCommit.run().revision(), "e-asst", fence,
-                batchId, 0, ToolIntentState.RUNNING, null, List.of()));
+                batchId, 0, ToolIntentState.RUNNING, null, List.of(), null));
         CommitResult unkIntentCommit = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, runCommit.run().revision(), "e-asst", fence,
-                batchId, 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                batchId, 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         RunCheckpoint cpUnk = new RunCheckpoint(
                 runKey, unkIntentCommit.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS,
                 0, "e-asst", "e-asst", batchId, snapshot,
                 TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
         CommitResult parked = store.commit(new RunCommit.AdvancePhase(
                 runKey, unkIntentCommit.run().revision(), "e-asst", fence,
-                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of()));
+                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of(), List.of()));
 
         try (AgentRuntime runtime = AgentRuntime.builder()
                 .model(model)
@@ -2580,7 +2618,7 @@ class RuntimeLifecycleHardeningTest {
                                         0, childHeader.tipEntryId(), null, null, child.profile(),
                                         TurnSnapshot.initial(0), RunAccounting.ZERO,
                                         OutputProgress.none(), PendingQueues.empty()),
-                                List.of())).run();
+                                List.of(), List.of())).run();
                         StoredRun completed = new StoredRun(
                                 child.key(), RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,
                                 running.revision() + 1L, null, finalEntry.id(), finalEntry.id(),
@@ -3289,7 +3327,7 @@ class RuntimeLifecycleHardeningTest {
     void p1gTypedChildResultRestorationFromDurableRecord() throws Exception {
         ModelRef model = ModelRef.mock("m-p1g");
         RunProfile profile = RunProfile.builder("parent-p1g", model)
-                .subRunPolicy(new SubRunPolicy(2, 2, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 2, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSessionKey = new SessionKey("t1", "u1", "s-p1g-parent");
@@ -3362,7 +3400,7 @@ class RuntimeLifecycleHardeningTest {
                                         0, childHeader.tipEntryId(), null, null, child.profile(),
                                         TurnSnapshot.initial(0), RunAccounting.ZERO,
                                         OutputProgress.none(), PendingQueues.empty()),
-                                List.of())).run();
+                                List.of(), List.of())).run();
                         JsonObject terminalJson = JsonObject.builder()
                                 .put("orderId", "ORD-42")
                                 .put("totalCents", 9900L)
@@ -3541,7 +3579,7 @@ class RuntimeLifecycleHardeningTest {
     void p1iForcedShutdownDuringAdmittedChildHandoff() throws Exception {
         ModelRef model = ModelRef.mock("m-p1i");
         RunProfile profile = RunProfile.builder("parent-p1i", model)
-                .subRunPolicy(new SubRunPolicy(2, 2, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 2, false, java.util.Set.of(), true))
                 .build();
         AtomicReference<Instant> nowRef = new AtomicReference<>(T0);
         Clock clock = mutableClock(nowRef);
@@ -4207,7 +4245,7 @@ class RuntimeLifecycleHardeningTest {
     void wave9P107ThrowingResolveTerminalRunAndExplicitChildContractRestoration() throws Exception {
         ModelRef model = ModelRef.mock("m-w9-p107");
         RunProfile profile = RunProfile.builder("p-w9-p107", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w9-p107");
@@ -4256,7 +4294,7 @@ class RuntimeLifecycleHardeningTest {
                                         null, null, child.profile(), TurnSnapshot.initial(0),
                                         RunAccounting.ZERO, OutputProgress.none(),
                                         PendingQueues.empty()),
-                                List.of())).run();
+                                List.of(), List.of())).run();
                         StoredRun completed = new StoredRun(
                                 child.key(), RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,
                                 running.revision() + 1L, null, null, null, running.profile(),
@@ -4431,7 +4469,7 @@ class RuntimeLifecycleHardeningTest {
     void wave9P108aParentCancelAfterAdmissionPersistsDurableRequestCancel() {
         ModelRef model = ModelRef.mock("m-w9-p108a");
         RunProfile profile = RunProfile.builder("p-w9-p108a", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore baseStore = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w9-p108a");
@@ -4523,7 +4561,7 @@ class RuntimeLifecycleHardeningTest {
     void wave9P108bDrainingHandoffAndDelegateSubtaskOutcomeUnknown() throws Exception {
         ModelRef model = ModelRef.mock("m-w9-p108b");
         RunProfile profile = RunProfile.builder("p-w9-p108b", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore baseStore = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w9-p108b");
@@ -4645,7 +4683,7 @@ class RuntimeLifecycleHardeningTest {
     void wave9P108cQueuedChildRequeueRacingCloseSettlesWithoutStranding() throws Exception {
         ModelRef model = ModelRef.mock("m-w9-p108c");
         RunProfile profile = RunProfile.builder("p-w9-p108c", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w9-p108c");
@@ -4802,7 +4840,7 @@ class RuntimeLifecycleHardeningTest {
             throws Exception {
         ModelRef model = ModelRef.mock("m-w10-p1w902");
         RunProfile profile = RunProfile.builder("p-w10-p1w902", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w10-p1w902");
@@ -4946,7 +4984,7 @@ class RuntimeLifecycleHardeningTest {
     void wave10P1W903AmbiguousChildAdmissionReconcilesOrSignalsOutcomeUnknown() throws Exception {
         ModelRef model = ModelRef.mock("m-w10-p1w903");
         RunProfile profile = RunProfile.builder("p-w10-p1w903", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore baseStore = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w10-p1w903");
@@ -5077,7 +5115,7 @@ class RuntimeLifecycleHardeningTest {
             throws Exception {
         ModelRef model = ModelRef.mock("m-w10-p1w904");
         RunProfile profile = RunProfile.builder("p-w10-p1w904", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w10-p1w904");
@@ -5343,7 +5381,7 @@ class RuntimeLifecycleHardeningTest {
             throws Exception {
         ModelRef model = ModelRef.mock("m-w11-p1w1002");
         RunProfile profile = RunProfile.builder("p-w11-p1w1002", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore baseStore = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w11-p1w1002");
@@ -5523,7 +5561,7 @@ class RuntimeLifecycleHardeningTest {
             throws Exception {
         ModelRef model = ModelRef.mock("m-w12-p1w1101");
         RunProfile profile = RunProfile.builder("p-w12-p1w1101", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w12-p1w1101");
@@ -5801,7 +5839,7 @@ class RuntimeLifecycleHardeningTest {
             throws Exception {
         ModelRef model = ModelRef.mock("m-w13-p1w1201");
         RunProfile profile = RunProfile.builder("p-w13-p1w1201", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, java.util.Set.of(), true))
                 .build();
         InMemoryAgentStore store = new InMemoryAgentStore(Clock.fixed(T0, ZoneOffset.UTC));
         SessionKey parentSk = new SessionKey("t1", "u1", "parent-w13-p1w1201");
@@ -6128,7 +6166,14 @@ class RuntimeLifecycleHardeningTest {
                         8,
                         QueueDrainMode.ONE_AT_A_TIME,
                         QueueDrainMode.ONE_AT_A_TIME,
-                        queuePolicy),
+                        queuePolicy,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(),
+                        2,
+                        null),
                 null,
                 OperationalMetrics.noop());
 
@@ -6186,23 +6231,29 @@ class RuntimeLifecycleHardeningTest {
                 "fp-queue-merge",
                 mergeFence,
                 List.of()));
+        store.enqueueCommand(new RunCommand(
+                "cmd-queue-merge-3",
+                mergeRunKey,
+                RunCommandKind.STEER,
+                "op-cmd-queue-merge-3",
+                UserMessage.text("three"),
+                "u1",
+                null,
+                T0,
+                null));
         AtomicReference<AgentResult<?>> mergeResult = new AtomicReference<>();
-        AtomicBoolean liveDrained = new AtomicBoolean();
         engine.advance(
                 new ExecutionSegment(
-                        queueTestHandle(
-                                mergeRunKey,
-                                mergeResult,
-                                () -> liveDrained.compareAndSet(false, true)
-                                        ? List.of(UserMessage.text("three"))
-                                        : List.of()),
+                        queueTestHandle(mergeRunKey, mergeResult, List::of),
                         mergeFence,
                         null,
                         null,
                         null));
         StoredRun finishedMerge = store.findRun(mergeRunKey).orElseThrow();
         assertEquals(RunState.COMPLETED, finishedMerge.state());
-        assertTrue(liveDrained.get(), "live steering should drain only after the checkpoint turn clears");
+        assertTrue(
+                store.pollPendingCommands(mergeRunKey, RunCommandKind.STEER, 10).isEmpty(),
+                "durable steering command should drain only after the checkpoint turn clears");
         assertNotNull(mergeResult.get());
         assertEquals(RunState.COMPLETED, mergeResult.get().state());
 

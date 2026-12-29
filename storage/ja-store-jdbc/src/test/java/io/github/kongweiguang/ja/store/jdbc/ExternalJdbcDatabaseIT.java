@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
+import io.github.kongweiguang.ja.agent.governance.MoneyAmount;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.execution.intent.OutcomeDisposition;
 import io.github.kongweiguang.ja.agent.execution.intent.OutcomeResolutionRequest;
@@ -27,6 +28,8 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.LeaseStatus;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.store.RunStateSummary;
+import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.session.SessionBusyException;
@@ -49,15 +52,21 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
+import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
+import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -65,6 +74,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -310,6 +320,7 @@ class ExternalJdbcDatabaseIT {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         cp,
+                        List.of(),
                         List.of())));
     }
 
@@ -326,7 +337,7 @@ class ExternalJdbcDatabaseIT {
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, started.session().tipEntryId(), null, null);
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, 0L, started.session().tipEntryId(), fence,
-                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpRunning, List.of()));
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpRunning, List.of(), List.of()));
         ToolIntent intent = JdbcV1TestFixtures.intent(
                 runKey, "b-unk", 0, "tc-unk", "refund_order", "exec-unk-1",
                 ToolIntentState.OUTCOME_UNKNOWN, 1, 1L, null, BASE_TIME);
@@ -360,6 +371,7 @@ class ExternalJdbcDatabaseIT {
                 ExecutionPhase.EXECUTE_TOOLS,
                 RunState.OUTCOME_UNKNOWN,
                 cp,
+                List.of(),
                 List.of()));
         assertNull(unknownState.run().fence());
 
@@ -370,7 +382,7 @@ class ExternalJdbcDatabaseIT {
                 runKey, "b-unk", 0, "tc-unk", "refund_order",
                 JsonObject.builder().put("orderId", "ord-0").build(),
                 "fp-refund_order", intent.replayPolicy(), "exec-unk-1",
-                ToolIntentState.SUCCEEDED, 1, 2L, confirmed, "operator", "reconciled", Instant.now());
+                ToolIntentState.SUCCEEDED, 1, 2L, confirmed, "operator", "reconciled", Instant.now(), ToolOrigin.local(), null);
         OutcomeResolutionRequest request = new OutcomeResolutionRequest(
                 runKey, "b-unk", 0, unknownState.run().revision(),
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "operator", "reconciled",
@@ -408,7 +420,7 @@ class ExternalJdbcDatabaseIT {
                     runKey, 1L, ExecutionPhase.CALL_MODEL, 0, started.session().tipEntryId(), null, null);
             CommitResult running = clocked.commit(new RunCommit.AdvancePhase(
                     runKey, 0L, started.session().tipEntryId(), fence,
-                    ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpRunning, List.of()));
+                    ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpRunning, List.of(), List.of()));
             SuspensionItem item = new SuspensionItem(
                     "item-" + suffix, 0, null,
                     new InputRequest("Prompt " + suffix, null, JsonObject.empty()),
@@ -455,7 +467,7 @@ class ExternalJdbcDatabaseIT {
         RunKey runKey = started.run().key();
         SessionEntry compaction = SessionEntry.compaction(
                 "e-comp", compactedKey.sessionId(), started.session().tipEntryId(), 2L,
-                new CompactionPayload("e-comp", "compacted summary", 40L, 10L), BASE_TIME);
+                new CompactionPayload("e-comp", "compacted summary", 40L, 10L, null), BASE_TIME);
         SessionEntry after = JdbcTestSupport.entry(compactedKey.sessionId(), "e-after", compaction.id(), 3L);
         RunCheckpoint cp = JdbcV1TestFixtures.checkpoint(
                 runKey, 1L, ExecutionPhase.FINALIZE_TURN, 0, after.id(), null, null);
@@ -497,7 +509,8 @@ class ExternalJdbcDatabaseIT {
                 cp,
                 List.of(
                         new JournalEventDraft("turn.started", started.session().tipEntryId(), JsonObject.empty()),
-                        new JournalEventDraft("model.called", started.session().tipEntryId(), JsonObject.empty()))));
+                        new JournalEventDraft("model.called", started.session().tipEntryId(), JsonObject.empty())),
+                List.of()));
         assertEquals(3L, committed.journalHighWatermark());
         assertEquals(3L, store.highWatermark(runKey));
         List<JournalEvent> tail = store.readAfter(runKey, 1L, 10);
@@ -514,6 +527,149 @@ class ExternalJdbcDatabaseIT {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         cp,
-                        List.of(new JournalEventDraft("assistant.token_delta", null, JsonObject.empty())))));
+                        List.of(new JournalEventDraft("assistant.token_delta", null, JsonObject.empty())),
+                        List.of())));
+    }
+
+    /** 9. Verifies SKIP LOCKED on ja_session and ja_run returns empty immediately while locked. */
+    @Test
+    void skipLockedClaimReturnsEmptyImmediatelyWhileSessionOrRunRowLocked() throws Exception {
+        Assumptions.assumeTrue(actualDialect.supportsSkipLocked(), "Requires SKIP LOCKED dialect");
+        SessionKey key = new SessionKey("t-skip", "u-skip", "s-skip");
+        Instant t0 = Instant.parse("2026-12-01T00:00:00Z");
+        JdbcAgentStore clocked = storeAt(t0);
+        clocked.create(key, "skip-locked", Map.of());
+        ExecutionFence expired = new ExecutionFence("dead-node", 1L, t0.minusSeconds(30));
+        CommitResult started = clocked.start(JdbcV1TestFixtures.startCommand(
+                key, 0L, null, "run-skip", "op-skip", "fp-skip", expired, t0));
+        RunKey runKey = started.run().key();
+
+        // Hold exclusive lock on ja_session row.
+        try (Connection locker = dataSource.getConnection()) {
+            locker.setAutoCommit(false);
+            try (PreparedStatement stmt = locker.prepareStatement(
+                    "SELECT session_id FROM ja_session "
+                            + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? FOR UPDATE")) {
+                stmt.setString(1, key.tenantId());
+                stmt.setString(2, key.userId());
+                stmt.setString(3, key.sessionId());
+                try (ResultSet rows = stmt.executeQuery()) {
+                    assertTrue(rows.next());
+                }
+            }
+            long startMs = System.nanoTime();
+            Optional<ExecutionFence> skipped = clocked.claim(
+                    runKey, "node-b", t0, t0.plusSeconds(60));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startMs);
+            assertTrue(skipped.isEmpty());
+            assertTrue(elapsedMs < 5_000L, "Expected fast SKIP LOCKED return, took " + elapsedMs + "ms");
+            locker.rollback();
+        }
+
+        // Hold exclusive lock on ja_run row only.
+        try (Connection locker = dataSource.getConnection()) {
+            locker.setAutoCommit(false);
+            try (PreparedStatement stmt = locker.prepareStatement(
+                    "SELECT run_id FROM ja_run "
+                            + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? FOR UPDATE")) {
+                stmt.setString(1, runKey.tenantId());
+                stmt.setString(2, runKey.userId());
+                stmt.setString(3, runKey.sessionId());
+                stmt.setString(4, runKey.runId());
+                try (ResultSet rows = stmt.executeQuery()) {
+                    assertTrue(rows.next());
+                }
+            }
+            long startMs = System.nanoTime();
+            Optional<ExecutionFence> skipped = clocked.claim(
+                    runKey, "node-b", t0, t0.plusSeconds(60));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startMs);
+            assertTrue(skipped.isEmpty());
+            assertTrue(elapsedMs < 5_000L, "Expected fast SKIP LOCKED return, took " + elapsedMs + "ms");
+            locker.rollback();
+        }
+
+        ExecutionFence claimed = clocked.claim(runKey, "node-b", t0, t0.plusSeconds(60))
+                .orElseThrow();
+        assertEquals(2L, claimed.generation());
+    }
+
+    /** 10. Verifies summarizeRunStates aggregates scalar estimated_cost columns across currencies. */
+    @Test
+    void summarizeRunStatesAggregatesScalarEstimatedCostsAcrossCurrencies() {
+        Instant t0 = Instant.parse("2026-12-01T00:00:00Z");
+        JdbcAgentStore clocked = storeAt(t0);
+        ExecutionFence fence = new ExecutionFence("worker", 1L, t0.plusSeconds(60));
+
+        insertRunWithCost(clocked, "s-cost-usd-1", "r-u1", RunState.RUNNING, fence, t0, "0.1250", "usd");
+        insertRunWithCost(clocked, "s-cost-usd-2", "r-u2", RunState.COMPLETED, fence, t0, "1.3750", "USD");
+        insertRunWithCost(clocked, "s-cost-cny-1", "r-c1", RunState.SUSPENDED, fence, t0, "12.50", " cny ");
+
+        RunStateSummary summary = clocked.summarizeRunStates();
+        assertEquals(1, summary.activeRuns());
+        assertEquals(1, summary.waitingRuns());
+        assertEquals(0, summary.unknownOutcomeRuns());
+        assertEquals(Set.of("CNY", "USD"), summary.estimatedCostByCurrency().keySet());
+        assertEquals(0, new BigDecimal("1.5000").compareTo(summary.estimatedCostByCurrency().get("USD")));
+        assertEquals(0, new BigDecimal("12.50").compareTo(summary.estimatedCostByCurrency().get("CNY")));
+        assertNull(summary.totalEstimatedCost());
+    }
+
+    private static void insertRunWithCost(
+            JdbcAgentStore store,
+            String sessionId,
+            String runId,
+            RunState state,
+            ExecutionFence fence,
+            Instant now,
+            String amount,
+            String currency) {
+        SessionKey sessionKey = new SessionKey("t-cost", "u-1", sessionId);
+        SessionSnapshot session = store.create(sessionKey, sessionId, Map.of());
+        RunKey runKey = new RunKey(sessionKey, runId);
+        SessionEntry init = JdbcTestSupport.entry(sessionKey.sessionId(), "e-" + runId, null, 1L);
+        RunAccounting accounting = new RunAccounting(
+                1,
+                0,
+                new Usage(10, 5, 0, 0, 0, 15),
+                Usage.ZERO,
+                false,
+                1,
+                Duration.ofMillis(10L),
+                new MoneyAmount(new BigDecimal(amount), currency));
+        StoredRun run = new StoredRun(
+                runKey,
+                state,
+                ExecutionPhase.PREPARE_TURN,
+                0L,
+                state.isTerminal() ? null : fence,
+                init.id(),
+                null,
+                JdbcV1TestFixtures.profile(sessionKey),
+                accounting,
+                null,
+                null,
+                null,
+                null,
+                0,
+                null,
+                null,
+                null,
+                now,
+                now,
+                state.isTerminal() ? now : null);
+        RunCheckpoint cp = JdbcV1TestFixtures.checkpoint(
+                runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, init.id(), null, null);
+        store.start(new StartRunCommand(
+                sessionKey,
+                session.version(),
+                session.tipEntryId(),
+                EntryBatch.single(init),
+                run,
+                cp,
+                "op-" + runId,
+                "fp-" + runId,
+                fence,
+                List.of()));
     }
 }

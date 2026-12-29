@@ -22,6 +22,7 @@ import io.github.kongweiguang.ja.agent.execution.internal.RunEngine;
 import io.github.kongweiguang.ja.agent.execution.internal.ToolBatchExecutor;
 import io.github.kongweiguang.ja.agent.execution.internal.ToolBatchPreflight;
 import io.github.kongweiguang.ja.agent.governance.CostEstimator;
+import io.github.kongweiguang.ja.agent.governance.CostPolicy;
 import io.github.kongweiguang.ja.agent.governance.LocalExecutionAdmission;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPolicy;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
@@ -64,6 +65,7 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
@@ -389,7 +391,7 @@ class RunEngineJsonBudgetRecoveryTest {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
         ModelRef model = ModelRef.mock("test-model");
         SessionKey sessionKey = new SessionKey("t", "u", "s-tool-budget");
-        RunBudget budget = new RunBudget(null, 1, null, null, null, null, null, null);
+        RunBudget budget = new RunBudget(null, 1, null, null, null, null, null, null, CostPolicy.TRACK_IF_AVAILABLE);
         RunProfileSnapshot snapshot = defaultSnapshot(model, sessionKey, budget);
 
         CommitResult started = seedRunWithToolCalls(
@@ -472,7 +474,7 @@ class RunEngineJsonBudgetRecoveryTest {
                 null,
                 null,
                 null,
-                now);
+                now, ToolOrigin.local(), null);
     }
 
     private static CommitResult seedRunWithToolCalls(
@@ -615,7 +617,7 @@ class RunEngineJsonBudgetRecoveryTest {
                 ExecutionPhase.EXECUTE_TOOLS,
                 RunState.RUNNING,
                 resumedCp,
-                List.of()));
+                List.of(), List.of()));
     }
 
     private static List<ToolResultMessage> findToolResultMessages(
@@ -672,7 +674,15 @@ class RunEngineJsonBudgetRecoveryTest {
                 Duration.ofMinutes(5L),
                 8,
                 QueueDrainMode.ONE_AT_A_TIME,
-                QueueDrainMode.ONE_AT_A_TIME));
+                QueueDrainMode.ONE_AT_A_TIME,
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(),
+                2,
+                null));
     }
 
     private static RunEngine.RunHandle minimalHandle(

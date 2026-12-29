@@ -54,8 +54,6 @@ public interface SuspensionStore {
      * unrelated sessions, ordered deterministically by
      * {@code (itemId, tenantId, userId, sessionId, runId, batchId)}.
      */
-    default List<DueSuspension> findOpenByKind(
-            SuspensionKind kind, int limit, DueSuspensionCursor after) {
-        return List.of();
-    }
+    List<DueSuspension> findOpenByKind(
+            SuspensionKind kind, int limit, DueSuspensionCursor after);
 }

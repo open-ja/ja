@@ -9,10 +9,12 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
@@ -53,12 +55,18 @@ final class SessionCommitTransitions {
         this.suspensions = suspensions;
     }
 
-    /** Advances the phase without allowing durable tool-call charges to decrease. */
+    /** Advances the phase without allowing durable tool-call charges to decrease, atomically consuming commands. */
     SessionState.CommitDelta applyAdvancePhase(
             StoredRun run, RunCommit.AdvancePhase c, long nextRevision, Instant now) {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.targetPhase());
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
+        // Mark consumed only after transition and checkpoint checks succeed so failed commits roll back cleanly.
+        List<String> consumedCommandIds = c.consumedCommandIds().isEmpty()
+                ? List.of()
+                : runs.markCommandsConsumedInternal(run.runId(), c.consumedCommandIds(), now).stream()
+                        .map(RunCommand::commandId)
+                        .toList();
         RunAccounting accounting = c.checkpoint().accounting()
                 .withToolCallsAtLeast(run.accounting().toolCalls());
         RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
@@ -84,7 +92,16 @@ final class SessionCommitTransitions {
         CommitResult result = new CommitResult(
                 tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
         return new SessionState.CommitDelta(
-                result, List.of(), List.of(), false, List.of(), List.of(), events, null, null);
+                result,
+                List.of(),
+                List.of(),
+                false,
+                List.of(),
+                List.of(),
+                events,
+                null,
+                null,
+                consumedCommandIds);
     }
 
     SessionState.CommitDelta applyCommitModelResponse(
@@ -131,7 +148,8 @@ final class SessionCommitTransitions {
                 List.of(),
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     SessionState.CommitDelta applyPrepareToolBatch(
@@ -209,7 +227,8 @@ final class SessionCommitTransitions {
                 updatedSuspensions,
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     /**
@@ -295,7 +314,8 @@ final class SessionCommitTransitions {
                 List.of(),
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     SessionState.CommitDelta applyCommitToolIntentResult(
@@ -366,7 +386,8 @@ final class SessionCommitTransitions {
                 List.of(),
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     /** Commits ordered tool results without allowing durable tool-call charges to decrease. */
@@ -479,7 +500,8 @@ final class SessionCommitTransitions {
                 updatedSuspensions,
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     /** Preserves existing durable tool-call charges while applying an operator resolution. */
@@ -573,7 +595,8 @@ final class SessionCommitTransitions {
                 cancelledSuspensions,
                 events,
                 resolution.operationKey(),
-                resolutionFingerprint);
+                resolutionFingerprint,
+                List.of());
     }
 
     SessionState.CommitDelta applyCommitCompaction(
@@ -614,7 +637,8 @@ final class SessionCommitTransitions {
                 List.of(),
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     /**
@@ -629,7 +653,11 @@ final class SessionCommitTransitions {
                 .withToolCallsAtLeast(run.accounting().toolCalls());
         RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
                 c.checkpoint(), nextRevision, accounting);
-        runs.markCommandsConsumedInternal(run.runId(), c.commandIds(), now);
+        List<String> consumedCommandIds = c.commandIds().isEmpty()
+                ? List.of()
+                : runs.markCommandsConsumedInternal(run.runId(), c.commandIds(), now).stream()
+                        .map(RunCommand::commandId)
+                        .toList();
         StoredRun updatedRun = SessionRunState.copyRun(
                 run,
                 RunState.PAUSED,
@@ -650,7 +678,16 @@ final class SessionCommitTransitions {
         CommitResult result = new CommitResult(
                 tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
         return new SessionState.CommitDelta(
-                result, List.of(), List.of(), false, List.of(), List.of(), events, null, null);
+                result,
+                List.of(),
+                List.of(),
+                false,
+                List.of(),
+                List.of(),
+                events,
+                null,
+                null,
+                consumedCommandIds);
     }
 
     /**
@@ -724,7 +761,8 @@ final class SessionCommitTransitions {
                 List.of(consumed, c.nextSuspension()),
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     /** Finishes a run while preserving tool calls charged by prior durable intent transitions. */
@@ -733,6 +771,11 @@ final class SessionCommitTransitions {
         StoredRun requested = c.terminalRun();
         if (!requested.state().isTerminal()) {
             throw JaException.invalidArgument("FinishRun requires a terminal target run state");
+        }
+        if (requested.state() == RunState.COMPLETED && runs.hasPendingSteerOrFollowUp(run.runId())) {
+            throw new SessionConflictException(
+                    tree.snapshot().sessionId(),
+                    RunTransitionRules.PENDING_COMMANDS_CONFLICT_PREFIX + run.runId());
         }
         run.state().transitionTo(requested.state());
         RunCheckpoint activeCheckpoint = runs.getCheckpoint(run.runId());
@@ -806,7 +849,8 @@ final class SessionCommitTransitions {
                 cancelledSuspensions,
                 events,
                 null,
-                null);
+                null,
+                List.of());
     }
 
     /** Replays one atomic {@code run-start} record from JSONL. */

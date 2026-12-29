@@ -25,6 +25,7 @@ import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.run.AgentRun;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.ProfileRunRequest;
+import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.run.RunRequest;
@@ -263,6 +264,16 @@ final class SessionRunStarter {
                 ensureNoOpenSuspension();
                 Instant now = session.deps.clock().instant();
                 SessionSnapshot snapshot = session.profileSupport.snapshot();
+                PendingQueues preRunQueues;
+                List<UserMessage> drainedSteering;
+                List<UserMessage> drainedFollowUp;
+                synchronized (state.stateLock) {
+                    session.commandCoordinator.transferDeferredCommandsLocked();
+                    drainedSteering = session.steeringQueue.drain(QueueDrainMode.ALL);
+                    drainedFollowUp = session.followUpQueue.drain(QueueDrainMode.ALL);
+                    preRunQueues = new PendingQueues(drainedSteering, drainedFollowUp);
+                }
+                boolean preRunRestored = preRunQueues.steering().isEmpty() && preRunQueues.followUp().isEmpty();
                 EntryBatch initialBatch = encodeMessages(
                         List.of(effectiveMessage),
                         snapshot.tipEntryId(),
@@ -308,7 +319,7 @@ final class SessionRunStarter {
                         TurnSnapshot.initial(0),
                         RunAccounting.ZERO,
                         outputProgress,
-                        PendingQueues.empty());
+                        preRunQueues);
                 List<JournalEventDraft> drafts = List.of(new JournalEventDraft(
                         "run.started",
                         firstEntryId,
@@ -327,14 +338,26 @@ final class SessionRunStarter {
                         fence,
                         drafts);
                 if (!session.deps.acceptsNewWork().getAsBoolean()) {
+                    restorePreRunQueuesIfNeeded(preRunRestored, drainedSteering, drainedFollowUp);
+                    preRunRestored = true;
                     throw JaException.executionRejected(
                             "Agent runtime is not accepting new runs (draining or closing)");
                 }
                 TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
-                CommitResult committed = session.deps.runDispatcher().startRunDurably(command);
+                CommitResult committed;
+                try {
+                    committed = session.deps.runDispatcher().startRunDurably(command);
+                } catch (RuntimeException startError) {
+                    restorePreRunQueuesIfNeeded(preRunRestored, drainedSteering, drainedFollowUp);
+                    preRunRestored = true;
+                    throw startError;
+                }
                 if (committed.idempotentReplay()) {
+                    restorePreRunQueuesIfNeeded(preRunRestored, drainedSteering, drainedFollowUp);
+                    preRunRestored = true;
                     return resolveReplayRun(committed.run(), output);
                 }
+                preRunRestored = true;
 
                 createdRun = state.createLiveRun(
                         committed.run().key(),
@@ -372,6 +395,35 @@ final class SessionRunStarter {
             }
         } finally {
             session.deps.endAdmission().run();
+        }
+    }
+
+    /**
+     * Re-enqueues drained pre-run commands back into local session queues when a run fails to
+     * start durably or replays an already-started run.
+     */
+    private void restorePreRunQueuesIfNeeded(
+            boolean alreadyRestored,
+            List<UserMessage> steering,
+            List<UserMessage> followUp) {
+        if (alreadyRestored) {
+            return;
+        }
+        synchronized (state.stateLock) {
+            for (UserMessage message : steering) {
+                try {
+                    session.steeringQueue.enqueue(message);
+                } catch (JaException ignored) {
+                    // Best-effort restore when queue bounds are saturated by concurrent callers.
+                }
+            }
+            for (UserMessage message : followUp) {
+                try {
+                    session.followUpQueue.enqueue(message);
+                } catch (JaException ignored) {
+                    // Best-effort restore when queue bounds are saturated by concurrent callers.
+                }
+            }
         }
     }
 

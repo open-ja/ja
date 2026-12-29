@@ -21,11 +21,14 @@ import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +52,7 @@ public final class RunRecoveryScanner implements AutoCloseable {
     private static final Duration DEFAULT_SCAN_INTERVAL = Duration.ofSeconds(30L);
     private static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(60L);
     private static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5L);
+    private static final long MAX_INITIAL_JITTER_MILLIS = 5_000L;
     private static final int DEFAULT_PAGE_SIZE = 128;
     private static final int MAX_DIAGNOSTIC_CHARS = 256;
 
@@ -87,191 +91,8 @@ public final class RunRecoveryScanner implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     /**
-     * Creates a scanner with default 30-second interval, 60-second lease, 128-row pages, and
-     * 5-second shutdown deadline.
-     */
-    public RunRecoveryScanner(
-            RunExecutionStore runExecutionStore,
-            SessionStore sessionStore,
-            SuspensionStore suspensionStore,
-            SuspensionService suspensionService,
-            RecoveryValidator recoveryValidator,
-            String ownerId,
-            Clock clock,
-            BiConsumer<RunKey, ExecutionFence> claimHandler) {
-        this(
-                runExecutionStore,
-                sessionStore,
-                suspensionStore,
-                suspensionService,
-                recoveryValidator,
-                ownerId,
-                DEFAULT_LEASE_DURATION,
-                DEFAULT_SCAN_INTERVAL,
-                DEFAULT_SHUTDOWN_TIMEOUT,
-                DEFAULT_PAGE_SIZE,
-                clock,
-                claimHandler,
-                null);
-    }
-
-    /** Creates a scanner with explicit interval, leasing, pagination, and rejection settings. */
-    public RunRecoveryScanner(
-            RunExecutionStore runExecutionStore,
-            SessionStore sessionStore,
-            SuspensionStore suspensionStore,
-            SuspensionService suspensionService,
-            RecoveryValidator recoveryValidator,
-            String ownerId,
-            Duration leaseDuration,
-            Duration scanInterval,
-            Duration shutdownTimeout,
-            int pageSize,
-            Clock clock,
-            BiConsumer<RunKey, ExecutionFence> claimHandler,
-            BiConsumer<RunKey, RecoveryValidationResult.Rejected> rejectionListener) {
-        this(
-                runExecutionStore,
-                sessionStore,
-                suspensionStore,
-                suspensionService,
-                recoveryValidator,
-                ownerId,
-                leaseDuration,
-                scanInterval,
-                shutdownTimeout,
-                pageSize,
-                clock,
-                null,
-                (runKey, fence, permit) -> Objects.requireNonNull(claimHandler, "claimHandler")
-                        .accept(runKey, fence),
-                rejectionListener);
-    }
-
-    /**
-     * Creates a scanner enforcing non-blocking admission before claiming leases so saturated nodes
-     * never waste ownership generations.
-     */
-    public RunRecoveryScanner(
-            RunExecutionStore runExecutionStore,
-            SessionStore sessionStore,
-            SuspensionStore suspensionStore,
-            SuspensionService suspensionService,
-            RecoveryValidator recoveryValidator,
-            String ownerId,
-            Duration leaseDuration,
-            Duration scanInterval,
-            Duration shutdownTimeout,
-            int pageSize,
-            Clock clock,
-            ExecutionAdmission executionAdmission,
-            ClaimedRunHandler claimHandler,
-            BiConsumer<RunKey, RecoveryValidationResult.Rejected> rejectionListener) {
-        this(
-                runExecutionStore,
-                sessionStore,
-                suspensionStore,
-                suspensionService,
-                recoveryValidator,
-                ownerId,
-                leaseDuration,
-                scanInterval,
-                shutdownTimeout,
-                pageSize,
-                clock,
-                executionAdmission,
-                claimHandler,
-                rejectionListener,
-                OperationalMetrics.noop());
-    }
-
-    /**
-     * Creates a scanner enforcing non-blocking admission before claiming leases and reporting live
-     * sweep outcomes and backlog counts through {@link OperationalMetrics}.
-     */
-    public RunRecoveryScanner(
-            RunExecutionStore runExecutionStore,
-            SessionStore sessionStore,
-            SuspensionStore suspensionStore,
-            SuspensionService suspensionService,
-            RecoveryValidator recoveryValidator,
-            String ownerId,
-            Duration leaseDuration,
-            Duration scanInterval,
-            Duration shutdownTimeout,
-            int pageSize,
-            Clock clock,
-            ExecutionAdmission executionAdmission,
-            ClaimedRunHandler claimHandler,
-            BiConsumer<RunKey, RecoveryValidationResult.Rejected> rejectionListener,
-            OperationalMetrics operationalMetrics) {
-        this(
-                runExecutionStore,
-                sessionStore,
-                suspensionStore,
-                suspensionService,
-                recoveryValidator,
-                ownerId,
-                leaseDuration,
-                scanInterval,
-                shutdownTimeout,
-                pageSize,
-                clock,
-                executionAdmission,
-                claimHandler,
-                rejectionListener,
-                operationalMetrics,
-                null,
-                null);
-    }
-
-    /**
-     * Creates a scanner with an optional admission barrier. The {@code beginAdmission} and
-     * {@code endAdmission} hooks coordinate scanner validation-to-claim work with
-     * {@code AgentRuntime.drain(...)}; null hooks default to no-ops.
-     */
-    public RunRecoveryScanner(
-            RunExecutionStore runExecutionStore,
-            SessionStore sessionStore,
-            SuspensionStore suspensionStore,
-            SuspensionService suspensionService,
-            RecoveryValidator recoveryValidator,
-            String ownerId,
-            Duration leaseDuration,
-            Duration scanInterval,
-            Duration shutdownTimeout,
-            int pageSize,
-            Clock clock,
-            ExecutionAdmission executionAdmission,
-            ClaimedRunHandler claimHandler,
-            BiConsumer<RunKey, RecoveryValidationResult.Rejected> rejectionListener,
-            OperationalMetrics operationalMetrics,
-            Runnable beginAdmission,
-            Runnable endAdmission) {
-        this(
-                runExecutionStore,
-                sessionStore,
-                suspensionStore,
-                suspensionService,
-                recoveryValidator,
-                ownerId,
-                leaseDuration,
-                scanInterval,
-                shutdownTimeout,
-                pageSize,
-                clock,
-                executionAdmission,
-                claimHandler,
-                rejectionListener,
-                operationalMetrics,
-                beginAdmission,
-                endAdmission,
-                null);
-    }
-
-    /**
-     * Creates a scanner with optional drain-admission hooks and an indexed {@code CHILD_WAIT}
-     * reconciliation callback executed on each sweep when {@code autoRecovery} is enabled.
+     * Creates a scanner with explicit interval, leasing, pagination, admission barrier,
+     * metrics, and optional indexed {@code CHILD_WAIT} reconciliation callback.
      */
     public RunRecoveryScanner(
             RunExecutionStore runExecutionStore,
@@ -332,15 +153,23 @@ public final class RunRecoveryScanner implements AutoCloseable {
         return lastBacklogCount.get();
     }
 
-    /** Starts periodic background scanning once; repeated or post-close calls are no-ops. */
+    /** Starts periodic background scanning once with bounded initial jitter to prevent thundering herds. */
     public void start() {
         if (closed.get() || paused.get() || !started.compareAndSet(false, true)) {
             return;
         }
         long periodMillis = Math.max(1L, scanInterval.toMillis());
+        long maxJitterMillis = Math.min(periodMillis, MAX_INITIAL_JITTER_MILLIS);
+        long jitterMillis = maxJitterMillis <= 1L
+                ? 0L
+                : ThreadLocalRandom.current().nextLong(maxJitterMillis);
+        // Keep periodMillis as the baseline delay so newly started scanners do not fire immediately.
+        long initialDelayMillis = periodMillis > Long.MAX_VALUE - jitterMillis
+                ? Long.MAX_VALUE
+                : periodMillis + jitterMillis;
         try {
             scheduler.scheduleWithFixedDelay(
-                    this::scanQuietly, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+                    this::scanQuietly, initialDelayMillis, periodMillis, TimeUnit.MILLISECONDS);
         } catch (RuntimeException error) {
             started.set(false);
             LOGGER.warn("Failed to start run recovery scanner: {}", safeMessage(error));
@@ -384,7 +213,15 @@ public final class RunRecoveryScanner implements AutoCloseable {
             if (page.isEmpty()) {
                 break;
             }
-            for (StoredRun run : page) {
+            // Capture the keyset cursor from the unshuffled ordered page before randomizing
+            // processing order so peer replicas spread claim attempts without skipping or looping.
+            RecoveryCursor nextCursor = RecoveryCursor.of(page.getLast());
+            List<StoredRun> shuffled = page;
+            if (page.size() > 1) {
+                shuffled = new ArrayList<>(page);
+                Collections.shuffle(shuffled, ThreadLocalRandom.current());
+            }
+            for (StoredRun run : shuffled) {
                 if (closed.get() || paused.get()) {
                     break;
                 }
@@ -398,7 +235,6 @@ public final class RunRecoveryScanner implements AutoCloseable {
                     skipped++;
                 }
             }
-            RecoveryCursor nextCursor = RecoveryCursor.of(page.getLast());
             if (nextCursor.equals(cursor) || page.size() < pageSize) {
                 break;
             }

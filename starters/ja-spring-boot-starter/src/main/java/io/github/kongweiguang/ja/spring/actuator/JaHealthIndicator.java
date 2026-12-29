@@ -97,8 +97,8 @@ public class JaHealthIndicator implements HealthIndicator {
                 ? Health.up()
                 : Health.outOfService();
         builder.withDetail("runtimeState", state.name())
-                .withDetail("activeRuns", runtime.executionAdmission().activeGlobalRuns())
-                .withDetail("activeTools", runtime.executionAdmission().activeGlobalTools())
+                .withDetail("activeRuns", runtime.executionAdmission().activeLocalRuns())
+                .withDetail("activeTools", runtime.executionAdmission().activeLocalTools())
                 .withDetail("storeType", storeType)
                 .withDetail("autoRecovery", autoRecovery);
 

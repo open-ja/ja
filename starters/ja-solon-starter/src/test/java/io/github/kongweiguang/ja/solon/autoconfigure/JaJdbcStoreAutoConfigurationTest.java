@@ -28,11 +28,12 @@ import org.noear.solon.core.Props;
  * @author kongweiguang
  */
 class JaJdbcStoreAutoConfigurationTest {
-    /** Fails fast when {@code store.type=jdbc} is requested without a {@link DataSource} bean. */
+    /** Fails fast when {@code ja.storage.mode=jdbc} is requested without a {@link DataSource} bean. */
     @Test
-    void failsFastWhenDataSourceMissing() {
+    void failsFastWhenDataSourceMissing(@TempDir Path tempDir) {
         Props props = new Props();
-        props.setProperty("ja.agent.store.type", "jdbc");
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.local.dir", tempDir.resolve("data").toString());
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);
@@ -51,8 +52,8 @@ class JaJdbcStoreAutoConfigurationTest {
     void installsSchemaCreatesJdbcStoreAndDefaultsAutoRecoveryTrue(@TempDir Path tempDir) {
         Path localDir = tempDir.resolve("data");
         Props props = new Props();
-        props.setProperty("ja.agent.store.type", "jdbc");
-        props.setProperty("ja.agent.store.auto-install-schema", "true");
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
         props.setProperty("ja.storage.local.dir", localDir.toString());
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
@@ -66,7 +67,6 @@ class JaJdbcStoreAutoConfigurationTest {
             assertThat(localDir.resolve("blobs")).isDirectory();
             JaProperties bound = ctx.getBean(JaProperties.class);
             assertThat(bound.getAutoRecovery()).isNull();
-            assertThat(bound.resolveAutoRecovery()).isTrue();
             assertThat(ctx.getBean(AgentRuntime.class).autoRecovery()).isTrue();
         } finally {
             ctx.stop();
@@ -78,8 +78,8 @@ class JaJdbcStoreAutoConfigurationTest {
     @Test
     void explicitAutoRecoveryFalseWinsOverJdbcDefault(@TempDir Path tempDir) {
         Props props = new Props();
-        props.setProperty("ja.agent.store.type", "jdbc");
-        props.setProperty("ja.agent.store.auto-install-schema", "true");
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
         props.setProperty("ja.agent.auto-recovery", "false");
         props.setProperty("ja.storage.local.dir", tempDir.resolve("data").toString());
         AppContext ctx = new AppContext(props);
@@ -95,12 +95,13 @@ class JaJdbcStoreAutoConfigurationTest {
         }
     }
 
-    /** Host-defined AgentStore bean wins even when {@code store.type=jdbc} without DataSource. */
+    /** Host-defined AgentStore bean wins even when {@code ja.storage.mode=jdbc} without DataSource. */
     @Test
-    void customAgentStoreWinsPrecedence() {
+    void customAgentStoreWinsPrecedence(@TempDir Path tempDir) {
         AgentStore custom = new InMemoryAgentStore();
         Props props = new Props();
-        props.setProperty("ja.agent.store.type", "jdbc");
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.local.dir", tempDir.resolve("data").toString());
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
         plugin.start(ctx);

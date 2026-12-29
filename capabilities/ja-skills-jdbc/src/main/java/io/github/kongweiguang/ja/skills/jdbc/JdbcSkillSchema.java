@@ -8,16 +8,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TimeZone;
 import javax.sql.DataSource;
 
 /**
@@ -85,7 +82,7 @@ public final class JdbcSkillSchema {
                     new ColumnSpec("body", ColumnKind.LONG_TEXT, 0, false, false),
                     new ColumnSpec(
                             "disable_model_invocation", ColumnKind.BOOLEAN_DEFAULT_FALSE, 0, false, false),
-                    new ColumnSpec("updated_at", ColumnKind.TIMESTAMP, 0, false, false)),
+                    new ColumnSpec("updated_at_ms", ColumnKind.BIGINT, 0, false, false)),
             List.of("tenant_id", "namespace", "name"),
             List.of("tenant_id", "namespace", "name"),
             "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin");
@@ -99,8 +96,6 @@ public final class JdbcSkillSchema {
                     + "LEFT JOIN INFORMATION_SCHEMA.COLLATIONS p "
                     + "ON p.COLLATION_NAME = c.COLLATION_NAME "
                     + "WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?";
-
-    private static final TimeZone UTC = TimeZone.getTimeZone(ZoneOffset.UTC);
 
     /** Utility class; not intended for instantiation. */
     private JdbcSkillSchema() {
@@ -618,11 +613,6 @@ public final class JdbcSkillSchema {
         return identifier == null ? "" : identifier.toLowerCase(Locale.ROOT);
     }
 
-    /** Returns a fresh UTC calendar per JDBC call to avoid shared mutable state and timezone drift. */
-    static Calendar utcCalendar() {
-        return Calendar.getInstance(UTC);
-    }
-
     /** Formats a safe SQL error summary without exposing connection strings or credentials. */
     static String safeSqlMessage(String action, SQLException error) {
         String sqlState = error.getSQLState();
@@ -656,8 +646,7 @@ public final class JdbcSkillSchema {
         INTEGER,
         BIGINT,
         LONG_TEXT,
-        BOOLEAN_DEFAULT_FALSE,
-        TIMESTAMP
+        BOOLEAN_DEFAULT_FALSE
     }
 
     /** Declarative column specification shared between DDL rendering and metadata verification. */
@@ -683,7 +672,6 @@ public final class JdbcSkillSchema {
                     builder.append("BOOLEAN NOT NULL DEFAULT FALSE");
                     return builder.toString();
                 }
-                case TIMESTAMP -> builder.append("TIMESTAMP");
                 default -> throw new IllegalStateException("Unexpected column kind: " + kind);
             }
             if (!nullable) {

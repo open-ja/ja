@@ -36,10 +36,10 @@ import org.junit.jupiter.api.Test;
  * P1-01 provider-boundary guard verification: all three provider request mappers must reject a
  * raw unsanitized {@link ToolCall#invalid} at the direct provider boundary. The sanitization of
  * historical invalid calls is the responsibility of {@code ContextProjection} in
- * {@code ja-agent-core}, verified end-to-end by {@code InvalidToolCallProjectionWireTest}.
+ * {@code ja-core}, verified end-to-end by {@code InvalidToolCallProjectionWireTest}.
  *
  * <p>JA-HOLISTIC-R3 #5: the misleading manual-sanitization simulation tests were removed from
- * {@code ja-ai} — {@code ja-ai} cannot depend on {@code ja-agent-core}, so any projection
+ * {@code ja-ai} — {@code ja-ai} cannot depend on {@code ja-core}, so any projection
  * simulation here would be fake. Zero simulated-projection tests exist.
  *
  * @author kongweiguang

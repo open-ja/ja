@@ -9,10 +9,9 @@ import java.util.Locale;
 /**
  * Supported relational dialects and their large-object column type choices.
  *
- * <p>H2 compatibility modes are still H2 databases: their product name is {@code H2} and their
- * dialect must therefore remain {@link #H2}, while PostgreSQL mode uses the SQL-standard binary
- * large object declaration because H2 intentionally rejects the {@code BLOB} spelling in that
- * mode.
+ * <p>Maps logical schema types onto portable physical declarations for H2, PostgreSQL, and
+ * MySQL/MariaDB. H2 compatibility modes keep the {@link #H2} dialect because their JDBC product
+ * name remains {@code H2}.
  *
  * @author kongweiguang
  */
@@ -52,7 +51,7 @@ public enum JdbcDialect {
                 "Unsupported JDBC database product: " + productName, null);
     }
 
-    /** Returns the unbounded JSON column type for this dialect. */
+    /** Returns the unbounded text/JSON column type for this dialect. */
     String largeJsonType() {
         return switch (this) {
             case H2 -> "CLOB";
@@ -73,6 +72,17 @@ public enum JdbcDialect {
     }
 
     /**
+     * Returns whether this dialect supports {@code SELECT ... FOR UPDATE SKIP LOCKED} so
+     * concurrent recovery workers skip already-claimed run rows instead of blocking on row locks.
+     *
+     * <p>PostgreSQL and MySQL 8+ implement portable {@code SKIP LOCKED}; H2 is excluded because
+     * lock-skipping behavior varies across H2 compatibility modes.
+     */
+    boolean supportsSkipLocked() {
+        return this == POSTGRESQL || this == MYSQL;
+    }
+
+    /**
      * Returns dialect-specific table options appended to generated DDL.
      *
      * <p>MySQL identity columns participate in primary keys, foreign keys, and operation-key lookups,
@@ -86,30 +96,5 @@ public enum JdbcDialect {
      */
     String tableOptions() {
         return this == MYSQL ? " DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin" : "";
-    }
-
-    /** Detects whether an H2 connection runs in PostgreSQL compatibility mode. */
-    static boolean h2PostgresMode(Connection connection) throws SQLException {
-        if (detect(connection) != H2) {
-            return false;
-        }
-        String url = connection.getMetaData().getURL();
-        if (url != null && url.toUpperCase(Locale.ROOT).contains("MODE=POSTGRESQL")) {
-            return true;
-        }
-        try (java.sql.Statement statement = connection.createStatement();
-                java.sql.ResultSet rows = statement.executeQuery(
-                        "SELECT SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS "
-                                + "WHERE SETTING_NAME = 'MODE'")) {
-            while (rows.next()) {
-                String mode = rows.getString(1);
-                if (mode != null && mode.toLowerCase(Locale.ROOT).contains("postgres")) {
-                    return true;
-                }
-            }
-        } catch (SQLException ignored) {
-            return false;
-        }
-        return false;
     }
 }

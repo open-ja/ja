@@ -15,7 +15,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -141,14 +140,14 @@ class ExternalJdbcSkillIT {
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
                         "INSERT INTO ja_skill (tenant_id, namespace, name, description, body, "
-                                + "disable_model_invocation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                                + "disable_model_invocation, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
             statement.setString(1, tenant);
             statement.setString(2, namespace);
             statement.setString(3, name);
             statement.setString(4, desc);
             statement.setString(5, body);
             statement.setBoolean(6, false);
-            statement.setTimestamp(7, Timestamp.from(Instant.now()), JdbcSkillSchema.utcCalendar());
+            statement.setLong(7, Instant.now().toEpochMilli());
             statement.executeUpdate();
         }
     }

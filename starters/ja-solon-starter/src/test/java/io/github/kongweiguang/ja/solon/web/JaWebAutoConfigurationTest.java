@@ -31,6 +31,7 @@ class JaWebAutoConfigurationTest {
     @Test
     void registersBridgeAndClosesOnStop() {
         Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
         props.setProperty("ja.agent.sse.heartbeat-interval", "9s");
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
@@ -62,7 +63,9 @@ class JaWebAutoConfigurationTest {
                 64,
                 777L);
         try (AgentSseBridge custom = new AgentSseBridge(customDelivery, Duration.ofSeconds(5L))) {
-            AppContext ctx = new AppContext(new Props());
+            Props props = new Props();
+            props.setProperty("ja.storage.mode", "ephemeral");
+            AppContext ctx = new AppContext(props);
             JaSolonPlugin plugin = new JaSolonPlugin();
             plugin.start(ctx);
             ctx.wrapAndPut(AgentSseBridge.class, custom);

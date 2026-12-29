@@ -63,32 +63,6 @@ public record RunBudget(
     }
 
     /**
-     * Backward-compatible constructor defaulting {@code costPolicy} to
-     * {@link CostPolicy#TRACK_IF_AVAILABLE}; {@link #effectiveCostPolicy()} still requires pricing
-     * whenever {@code maxCost} is configured.
-     */
-    public RunBudget(
-            Integer maxModelCalls,
-            Integer maxToolCalls,
-            Long maxInputTokens,
-            Long maxOutputTokens,
-            Long maxTotalTokens,
-            Duration maxActiveDuration,
-            Instant deadline,
-            MoneyAmount maxCost) {
-        this(
-                maxModelCalls,
-                maxToolCalls,
-                maxInputTokens,
-                maxOutputTokens,
-                maxTotalTokens,
-                maxActiveDuration,
-                deadline,
-                maxCost,
-                CostPolicy.TRACK_IF_AVAILABLE);
-    }
-
-    /**
      * Returns the effective pricing policy enforced at runtime.
      *
      * <p>Any configured {@link #maxCost()} cap automatically promotes the effective policy to

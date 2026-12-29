@@ -4,27 +4,46 @@ All notable changes to Ja are documented here. This project follows [Keep a Chan
 
 <!-- @author kongweiguang -->
 
-## [0.3.4] - 2026-12-24
+## [0.3.4] - 2026-12-29
 
-Closes the stdio MCP client lifecycle and decouples shared `AgentRuntime` infrastructure from dynamic, versioned `RunProfile` definitions with strict authorization ceilings.
+Reorganizes Ja into a 4-layer, 18-project (17 child module) Maven architecture with clean short coordinates, adds local/S3 storage, Kubernetes sandbox, and Redis cluster modules, completes built-in guardrails, tool-output offloading, `PAUSED`/`EXTERNAL_CALL`, and hardens distributed execution and persistence.
 
 ### Added
 
-- **Complete stdio MCP client & shared protocol layer (`ja-agent-mcp`)**: Added `StdioMcpClient` (`McpClient`, `McpResourceClient`, `McpPromptClient`) with OWNED/BORROWED transport constructors, `McpServerConfig.stdio(...)` generating safe percent-encoded opaque `stdio:<id>` URIs, `McpExtension.stdio(...)` (`ResourceOwnership.OWNED`), `McpClient.environmentFingerprint()`, `StdioMcpTransport.environmentFingerprint()` (deterministic length-prefixed SHA-256 over transport type, argv, normalized workdir, env keys + hashed values, and optional `environmentRevision`), shared composition helpers `McpProtocolOperations` / `McpExchange`, and generation-bound `StdioSession` with single-flight per-generation handshakes and restart tool-schema drift checks.
-- **Dynamic versioned `RunProfile` & strict ceilings (`ja-agent-core`)**: Added `RunProfileResolver` SPI, `InMemoryRunProfileRegistry` (atomic immutable snapshots, per-`(scope, profileId, version)` immutability, historical recovery retention, and tenant revocation tombstones), `ProfileCeiling` (AND-composed model policy, explicit tool/MCP scopes, budget, `maxTurns`, and approval constraints), three-state `AccessScope` (`ALL` / `NONE` / `ONLY`), declarative `ApprovalConstraints` with `ApprovalPolicy.tighten(ApprovalConstraints)`, pure-dynamic `AgentRuntime` mode (no static model/profile required when `profileResolver` is supplied), and scoped `AgentRuntime.validateProfile(SessionKey, String)` / `describeProfile(SessionKey, String)`.
+- **4-layer module architecture & new companion modules**:
+  - `storage/ja-store-local` (`io.github.kongweiguang.ja.store.local`): `LocalStorageBundle` unifying `JsonlAgentStore` (`sessions/`), `LocalFileAttachmentBlobStore` (`blobs/`), and `LocalFileToolOutputStore` (`tool-outputs/`) with single-hash 64-char SHA-256 partition directories (`LocalPathHasher`, Windows `MAX_PATH`-safe).
+  - `storage/ja-blob-s3` (`io.github.kongweiguang.ja.blob.s3`): S3-compatible `S3AttachmentBlobStore` (AWS SDK v2 `2.28.22` + `url-connection-client`) with `resolveStorageKey`, `deleteByPrefix`, SHA-256 integrity, and `maxObjectBytes` verification.
+  - `sandbox/ja-sandbox-k8s` (`io.github.kongweiguang.ja.sandbox.k8s`): Fabric8 `6.13.4` `KubernetesSandboxProvider` and `KubernetesSandboxBackend` for isolated Pod sandboxes without `docker.sock` exposure.
+  - `capabilities/ja-redis` (`io.github.kongweiguang.ja.redis`): Optional Jedis `5.2.0` cluster module providing `RedisOptions`, `RedisLiveEventChannel` (`JedisPubSubBridge` with `disconnect()`, `onUnsubscribe` reconciliation, and PING watchdog), and `RedisExecutionAdmission` (Redis server `TIME` Lua + `EVALSHA` distributed semaphore with O(1) `activeLocalRuns()` / `activeLocalTools()`).
+- **Durable active-run control commands, `PAUSED` & `EXTERNAL_CALL` (`ja-core`, `ja-store-jdbc`, `ja-testkit`)**:
+  - Added `ja_run_command` table and `RunCommand` / `RunCommandKind` (`STEER`, `FOLLOW_UP`, `PAUSE`, `RESUME`) / `RunCommandAck`, `RunState.PAUSED`, `SuspensionKind.EXTERNAL_CALL` (`ToolExecutionTarget.EXTERNAL`), and `AgentSession.pause(...)` / `resume(...)`.
+  - Pre-run queues drain into `initialCheckpoint.queues()` at start; `enqueueCommand` rejects invalid `STEER`/`FOLLOW_UP` transactionally with zero orphan rows; `AdvancePhase` consumes command IDs atomically; `FinishRun(COMPLETED)` guards against newly arrived pending `STEER`/`FOLLOW_UP`.
+  - Added `RunCommandStoreContract` and `ExternalSuspensionStoreContract` in `ja-testkit`.
+- **Built-in guardrails & stateless tool-output offloading (`ja-core`, starters)**:
+  - Added `InputGuardrail` / `OutputGuardrail` with `PromptInjectionGuardrail`, `PiiRedactionGuardrail`, and `ContentLengthGuardrail` (`ja.agent.guardrail.*`).
+  - Added `OffloadingToolOutputProjector`, `ReadToolOutputTool`, and 100% stateless `BlobToolOutputStore` backed by `AttachmentBlobStore.resolveStorageKey` and `deleteByPrefix` (`ja.agent.tool-output.offload.*`).
+- **Complete stdio MCP client & dynamic versioned `RunProfile` (`ja-mcp`, `ja-core`)**:
+  - Added `StdioMcpClient`, `McpServerConfig.stdio(...)`, `McpExtension.stdio(...)`, `McpProtocolOperations` / `McpExchange`, `environmentFingerprint()`, generation-bound `StdioSession` handshakes, and restart tool-schema drift checks.
+  - Added `RunProfileResolver`, `InMemoryRunProfileRegistry`, `ProfileCeiling`, three-state fail-closed `AccessScope` (`ALL` / `NONE` / `ONLY`), and `ApprovalConstraints`.
+- **Unified starter properties & Redis auto-configuration (`ja-spring-boot-starter`, `ja-solon-starter`)**:
+  - Added unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`, `local.dir`, `jdbc.auto-install-schema`), `ja.agent.redis.*` (fails fast when `enabled=true` and `ja-redis` is absent), `ja.agent.guardrail.*`, `ja.agent.tool-output.offload.*`, and `ja.agent.blob.s3.*` mirrored 1:1 across Spring Boot (22 `Ja*Properties` classes) and Solon (`JaSolonPlugin`).
 
 ### Changed
 
-- Extended `RunProfile`, `RunProfileSnapshot`, `RunFingerprints`, and `StoreRecordCodec` (zero JDBC DDL changes; backward-compatible v2/v3 JSON decoding and fingerprint matching) with `version`, `toolScope`, `mcpServerScope`, `contextPolicy`, `approvalConstraints`, `maxTurns`, and `fingerprintVersion`.
-- `RecoveryValidator` now independently validates pinned historical profile definitions and active authorization/ceilings (failing closed when revoked or deleted) and returns non-terminal `PROFILE_RESOLVER_UNAVAILABLE` on transient retryable resolver failures.
-- `DefaultSubRunExecutor` resolves child profiles through `RunProfileResolver` with `SessionKey`, preserves real profile versions, and inherits/tightens parent `AccessScope`, `ApprovalConstraints`, `ContextPolicy`, `maxTurns`, `RunBudget`, and `ProfileCeiling`.
-- `StreamableHttpMcpClient`, `McpEndpointPolicy`, and HTTP-default `McpExtension` constructors now fail fast with clear `INVALID_ARGUMENT` diagnostics when given opaque `stdio:` URIs.
+- **Clean-slate short coordinates & orthogonal root packages**: Renamed modules from `ja-agent-*` to `ja-core`, `ja-store-local`, `ja-store-jdbc`, `ja-blob-s3`, `ja-sandbox-core`, `ja-sandbox-docker`, `ja-sandbox-k8s`, `ja-skills`, `ja-skills-jdbc`, `ja-mcp`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, and `ja-testkit` with exclusive root packages (`io.github.kongweiguang.ja.*`) and zero split-packages.
+- **Clean-slate 12-table zero-BLOB JDBC schema (`ja-store-jdbc`)**: `ja_attachment` stores `storage_key VARCHAR(512) NOT NULL` only (zero DB BLOBs); `ja_run` uses scalar `estimated_cost_currency` / `estimated_cost_amount` + `idx_ja_run_cost`; `FOR UPDATE SKIP LOCKED` enabled on both `ja_session` and `ja_run` for PostgreSQL and MySQL; removed legacy `first_entry_id` migrations.
+- **JDBC skills schema (`ja-skills-jdbc`)**: Added `updated_at_ms BIGINT NOT NULL` to `ja_skill`.
+- **Removed legacy configuration & APIs**: Removed `ja.agent.store.*`, `OBSOLETE_ROUTING_PROPERTIES`, `AccessScope.fromLegacyAllowlist`, and synchronous startup session scans (`reconcileOpenChildWaits()` on boot).
+- **Distributed sandbox hardening (`ja-sandbox-core`)**: Added `ManagedSandboxProvider.Builder.destroyOnClose(boolean)` and atomic `SandboxStateStore.putIfAbsent(...)` / `deleteIfMatches(...)`.
+- **Release CI (`publish.yml`)**: Added **Redis 7** `ExternalRedisIT` gate (`>= 1`, `skipped == 0`) and updated Maven Central signature verification to **66** signed artifacts (`66` `.jar`/`.pom` + `66` `.asc` = `132` files).
 
 ### Fixed
 
-- Unified JSON-RPC envelope validation and canonical ID matching across HTTP and stdio MCP transports via `McpResponseDecoder.decodeEnvelope(...)` (preventing padded ids like `"01"` from colliding with `1`), mapping pre-execution protocol rejections (`-32700`, `-32600`, `-32601`, `-32602`) to `definitiveRejection = true` and server/internal/unknown codes (`-32603`, `-32000..-32099`) to `OUTCOME_UNKNOWN`.
-- Eliminated the generation-swap race in `StdioMcpTransport` by restricting subprocess spawning exclusively to `acquireSession()`, isolating single-flight handshake cancellation from peer waiters, keeping pagination pinned to one generation, verifying tool schema digests before post-restart `tools/call`, and dispatching `tools/list_changed` notifications asynchronously off the stdout reader thread.
-- Eliminated empty-set allowlist privilege escalation via three-state `AccessScope`, removed silent `resolveProfileOrDefault` recovery fallbacks in `AgentSession`, enforced the runtime `ApprovalArgumentProjector` redaction floor in `ToolBatchPreflight` (guardrail `AskApproval` supplies only reason), propagated per-run `effectiveApprovalPolicy` / `effectiveContextPolicy` / `effectiveMaxTurns` across `RequestPlanner`, `RunEngine` (including budget reservation), `ToolBatchPreflight`, `ToolBatchExecutor`, and durable abort, and decoupled caller-request fingerprints so `operationKey` retries survive profile hot-updates.
+- **Distributed recovery & lease heartbeat scaling (`ja-core`)**: `RunRecoveryScanner` adds startup jitter, unshuffled cursor pagination with per-page shuffle, and `SKIP LOCKED` claim safety. `SegmentLease` shares a timer scheduler dispatching virtual-thread renewals with a single-flight guard.
+- **Abstract O(1) local admission counts (`ja-core`, `ja-redis`)**: Made `ExecutionAdmission.activeLocalRuns()` and `activeLocalTools()` abstract so `drain()` and health checks never block on remote brokers.
+- **MCP JSON-RPC envelope & stdio generation safety (`ja-mcp`)**: Unified validation via `McpResponseDecoder.decodeEnvelope(...)`, eliminated subprocess generation-swap races, and dispatched `tools/list_changed` off the stdout reader thread.
+- **Fail-closed authorization & sub-run event relay (`ja-core`)**: Normalized empty `AccessScope.only(Set.of())` to `NONE`, routed relayed sub-run events through `observeRun`, and enforced runtime `ApprovalArgumentProjector` redaction floors.
+- **Cross-node `ja_run_command` consistency (`ja-core`, `ja-store-jdbc`, `ja-store-local`)**: Prevented orphan command rows on invalid state, guarded `FinishRun(COMPLETED)` against racing `STEER`/`FOLLOW_UP`, and kept `BlobToolOutputStore` 100% stateless.
 
 ## [0.3.3] - 2026-12-24
 

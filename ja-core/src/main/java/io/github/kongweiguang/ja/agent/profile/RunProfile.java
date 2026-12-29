@@ -267,7 +267,9 @@ public record RunProfile(
         private String systemPrompt = "";
         private final List<PromptSection> promptSections = new ArrayList<>();
         private final Set<String> allowedTools = new LinkedHashSet<>();
+        private boolean allowedToolsSet;
         private final Set<String> mcpServerIds = new LinkedHashSet<>();
+        private boolean mcpServerIdsSet;
         private RunBudget defaultBudget = RunBudget.unlimited();
         private ToolExecutionPolicy toolExecutionPolicy = ToolExecutionPolicy.defaults();
         private LoopGuardPolicy loopGuardPolicy = LoopGuardPolicy.defaults();
@@ -348,20 +350,26 @@ public record RunProfile(
         }
 
         /**
-         * Replaces the legacy allowed tool set; without an explicit scope, empty means all.
+         * Replaces the allowed tool set using fail-closed {@link AccessScope#only(Set)} semantics:
+         * an explicit empty (or null) set denies all tools rather than allowing all.
          * If an explicit scope was set first, contradictory non-empty values fail at build time.
          */
         public Builder allowedTools(Set<String> allowedTools) {
             this.allowedTools.clear();
+            this.allowedToolsSet = true;
             if (allowedTools != null) {
                 this.allowedTools.addAll(allowedTools);
             }
             return this;
         }
 
-        /** Replaces the legacy MCP server id set; without an explicit scope, empty means all. */
+        /**
+         * Replaces the allowed MCP server id set using fail-closed {@link AccessScope#only(Set)}
+         * semantics: an explicit empty (or null) set denies all servers rather than allowing all.
+         */
         public Builder mcpServerIds(Set<String> mcpServerIds) {
             this.mcpServerIds.clear();
+            this.mcpServerIdsSet = true;
             if (mcpServerIds != null) {
                 this.mcpServerIds.addAll(mcpServerIds);
             }
@@ -372,6 +380,7 @@ public record RunProfile(
         public Builder toolScope(AccessScope toolScope) {
             this.toolScope = Objects.requireNonNull(toolScope, "toolScope");
             this.allowedTools.clear();
+            this.allowedToolsSet = false;
             return this;
         }
 
@@ -379,6 +388,7 @@ public record RunProfile(
         public Builder mcpServerScope(AccessScope mcpServerScope) {
             this.mcpServerScope = Objects.requireNonNull(mcpServerScope, "mcpServerScope");
             this.mcpServerIds.clear();
+            this.mcpServerIdsSet = false;
             return this;
         }
 
@@ -456,9 +466,9 @@ public record RunProfile(
             Set<String> toolAllowlist = copyNonBlankSet(allowedTools, "allowedTools");
             Set<String> mcpAllowlist = copyNonBlankSet(mcpServerIds, "mcpServerIds");
             AccessScope effectiveToolScope = resolveScope(
-                    toolScope, toolAllowlist, "allowedTools", "toolScope");
+                    toolScope, toolAllowlist, allowedToolsSet, "allowedTools", "toolScope");
             AccessScope effectiveMcpScope = resolveScope(
-                    mcpServerScope, mcpAllowlist, "mcpServerIds", "mcpServerScope");
+                    mcpServerScope, mcpAllowlist, mcpServerIdsSet, "mcpServerIds", "mcpServerScope");
             return new RunProfile(
                     id,
                     displayName,
@@ -484,13 +494,18 @@ public record RunProfile(
                     maxTurns);
         }
 
+        /**
+         * Resolves the effective scope, failing closed to {@link AccessScope#none()} whenever an
+         * allowlist setter was explicitly invoked with an empty set.
+         */
         private static AccessScope resolveScope(
                 AccessScope explicitScope,
                 Set<String> allowlist,
+                boolean allowlistSet,
                 String allowlistName,
                 String scopeName) {
             if (explicitScope == null) {
-                return AccessScope.fromLegacyAllowlist(allowlist);
+                return allowlistSet ? AccessScope.only(allowlist) : AccessScope.all();
             }
             Set<String> projected = projectScope(explicitScope);
             if (!allowlist.isEmpty() && !allowlist.equals(projected)) {

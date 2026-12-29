@@ -231,6 +231,18 @@ public final class LocalExecutionAdmission implements ExecutionAdmission {
         return Math.max(0, policy.maxGlobalConcurrentTools() - globalTools.availablePermits());
     }
 
+    /** Returns the node-local count of active run permits (identical to global on a single node). */
+    @Override
+    public int activeLocalRuns() {
+        return activeGlobalRuns();
+    }
+
+    /** Returns the node-local count of active tool permits (identical to global on a single node). */
+    @Override
+    public int activeLocalTools() {
+        return activeGlobalTools();
+    }
+
     /** Returns the count of tenant semaphore entries currently retained by waiting or active runs. */
     @Override
     public int activeTenantSlots() {

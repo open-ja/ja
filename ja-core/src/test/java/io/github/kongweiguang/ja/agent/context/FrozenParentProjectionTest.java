@@ -85,7 +85,7 @@ class FrozenParentProjectionTest {
                 "s",
                 "e2",
                 3,
-                new CompactionPayload("e2", "frozen summary", 300, 80),
+                new CompactionPayload("e2", "frozen summary", 300, 80, null),
                 NOW.plusSeconds(3));
         AssistantMessage delegate = assistant(
                 "calling delegate",
@@ -157,7 +157,7 @@ class FrozenParentProjectionTest {
                 "s",
                 "e2",
                 3,
-                new CompactionPayload("e2", "summary", 100, 50),
+                new CompactionPayload("e2", "summary", 100, 50, null),
                 NOW.plusSeconds(3));
         AssistantMessage delegate = assistant(
                 "delegating",

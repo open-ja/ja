@@ -11,6 +11,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -140,29 +141,32 @@ class JdbcAgentSchemaV1Test {
         assertTrue(lengths.containsKey("ja_run_command.PK"));
         assertTrue(lengths.containsKey("ja_run_command.uk_ja_run_command_opkey"));
         assertTrue(lengths.containsKey("ja_run_command.idx_ja_run_command_pending"));
+        assertTrue(lengths.containsKey("ja_run.idx_ja_run_cost"));
     }
 
-    /** Dialect DDL maps large JSON, required storage_key, and MySQL NO PAD binary collation accurately. */
+    /** Dialect DDL maps large text/JSON, scalar cost columns, required storage_key, and MySQL NO PAD collation accurately. */
     @Test
     void dialectDdlUsesPortableLargeTypesAndMysqlNoPadCollation() {
         String pgSession = JdbcAgentSchema.createTableSql(
-                JdbcDialect.POSTGRESQL, false, JdbcAgentSchema.SESSION_TABLE);
+                JdbcDialect.POSTGRESQL, JdbcAgentSchema.SESSION_TABLE);
         String pgAttachment = JdbcAgentSchema.createTableSql(
-                JdbcDialect.POSTGRESQL, false, JdbcAgentSchema.ATTACHMENT_TABLE);
+                JdbcDialect.POSTGRESQL, JdbcAgentSchema.ATTACHMENT_TABLE);
         String pgRun = JdbcAgentSchema.createTableSql(
-                JdbcDialect.POSTGRESQL, false, JdbcAgentSchema.RUN_TABLE);
+                JdbcDialect.POSTGRESQL, JdbcAgentSchema.RUN_TABLE);
         assertTrue(pgSession.contains("metadata_json TEXT NOT NULL"));
         assertFalse(pgAttachment.contains("content_data"));
         assertTrue(pgAttachment.contains("storage_key VARCHAR(512) NOT NULL"));
+        assertTrue(pgRun.contains("estimated_cost_currency VARCHAR(16)"));
+        assertTrue(pgRun.contains("estimated_cost_amount DECIMAL(32, 12)"));
         assertTrue(pgRun.contains("terminal_result_json TEXT"));
         assertTrue(pgRun.contains("error_message TEXT"));
 
         String mysqlSession = JdbcAgentSchema.createTableSql(
-                JdbcDialect.MYSQL, false, JdbcAgentSchema.SESSION_TABLE);
+                JdbcDialect.MYSQL, JdbcAgentSchema.SESSION_TABLE);
         String mysqlAttachment = JdbcAgentSchema.createTableSql(
-                JdbcDialect.MYSQL, false, JdbcAgentSchema.ATTACHMENT_TABLE);
+                JdbcDialect.MYSQL, JdbcAgentSchema.ATTACHMENT_TABLE);
         String mysqlEvent = JdbcAgentSchema.createTableSql(
-                JdbcDialect.MYSQL, false, JdbcAgentSchema.RUN_EVENT_TABLE);
+                JdbcDialect.MYSQL, JdbcAgentSchema.RUN_EVENT_TABLE);
         assertTrue(mysqlSession.contains("metadata_json LONGTEXT NOT NULL"));
         assertFalse(mysqlAttachment.contains("content_data"));
         assertTrue(mysqlAttachment.contains("storage_key VARCHAR(512) NOT NULL"));
@@ -170,17 +174,13 @@ class JdbcAgentSchemaV1Test {
         assertTrue(mysqlSession.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
         assertFalse(mysqlSession.contains("COLLATE=utf8mb4_bin"));
 
-        String h2Default = JdbcAgentSchema.createTableSql(
-                JdbcDialect.H2, false, JdbcAgentSchema.ATTACHMENT_TABLE);
-        String h2Pg = JdbcAgentSchema.createTableSql(
-                JdbcDialect.H2, true, JdbcAgentSchema.ATTACHMENT_TABLE);
-        assertFalse(h2Default.contains("content_data"));
-        assertTrue(h2Default.contains("storage_key VARCHAR(512) NOT NULL"));
-        assertFalse(h2Pg.contains("content_data"));
-        assertTrue(h2Pg.contains("storage_key VARCHAR(512) NOT NULL"));
+        String h2Attachment = JdbcAgentSchema.createTableSql(
+                JdbcDialect.H2, JdbcAgentSchema.ATTACHMENT_TABLE);
+        assertFalse(h2Attachment.contains("content_data"));
+        assertTrue(h2Attachment.contains("storage_key VARCHAR(512) NOT NULL"));
     }
 
-    /** Legacy 0.3.x schemas are strictly rejected by both install and verify. */
+    /** Incompatible 0.3.x ja_session schemas are rejected by structural verification without legacy table lists. */
     @ParameterizedTest
     @ValueSource(strings = {"", ";MODE=PostgreSQL"})
     void installAndVerifyRejectLegacyZeroThreeSchema(String mode) throws SQLException {
@@ -213,11 +213,11 @@ class JdbcAgentSchemaV1Test {
 
         SessionStorageException installError = assertThrows(
                 SessionStorageException.class, () -> JdbcAgentSchema.install(dataSource));
-        assertTrue(installError.getMessage().contains("ja_session_entry"));
+        assertTrue(installError.getMessage().contains("session_id"));
 
         SessionStorageException verifyError = assertThrows(
                 SessionStorageException.class, () -> JdbcAgentSchema.verify(dataSource));
-        assertTrue(verifyError.getMessage().contains("ja_session_entry"));
+        assertTrue(verifyError.getMessage().toLowerCase(Locale.ROOT).contains("ja_schema_version"));
     }
 
     /** A mismatched ja_session column layout without leftover tables is still rejected. */

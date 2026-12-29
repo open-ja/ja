@@ -16,7 +16,6 @@ import static io.github.kongweiguang.ja.solon.properties.PropsBindingSupport.rea
 import static io.github.kongweiguang.ja.solon.properties.PropsBindingSupport.readRaw;
 import static io.github.kongweiguang.ja.solon.properties.PropsBindingSupport.readSet;
 import static io.github.kongweiguang.ja.solon.properties.PropsBindingSupport.readString;
-import static io.github.kongweiguang.ja.solon.properties.PropsBindingSupport.rejectObsoleteRoutingProperties;
 
 import io.github.kongweiguang.ja.agent.governance.CostPolicy;
 import io.github.kongweiguang.ja.agent.governance.guardrail.PromptInjectionGuardrail;
@@ -45,7 +44,6 @@ final class JaPropertiesBinder {
         if (jaProps == null || jaProps.isEmpty()) {
             return properties;
         }
-        rejectObsoleteRoutingProperties(jaProps, "");
         properties.setEnabled(readBoolean(jaProps, properties.isEnabled(), "enabled"));
         properties.setSystemPrompt(readString(jaProps, properties.getSystemPrompt(),
                 "systemPrompt", "system-prompt"));
@@ -71,7 +69,6 @@ final class JaPropertiesBinder {
                 properties.getFollowUpMode(), "followUpMode", "follow-up-mode"));
 
         bindModel(jaProps.getProp("model"), properties.getModel());
-        bindStore(jaProps.getProp("store"), properties.getStore());
         bindCompaction(jaProps.getProp("compaction"), properties.getCompaction());
         bindBudget(jaProps.getProp("budget"), properties.getBudget());
         bindToolExecution(jaProps.getProp("tool-execution"), properties.getToolExecution());
@@ -94,6 +91,7 @@ final class JaPropertiesBinder {
         bindToolOutput(jaProps.getProp("tool-output"), properties.getToolOutput());
         bindToolOutput(jaProps.getProp("toolOutput"), properties.getToolOutput());
         bindBlob(jaProps.getProp("blob"), properties.getBlob());
+        bindRedis(jaProps.getProp("redis"), properties.getRedis());
         return properties;
     }
 
@@ -123,17 +121,6 @@ final class JaPropertiesBinder {
                 "maxTokens", "max-tokens"));
         target.setTtftTimeout(readDuration(props, target.getTtftTimeout(),
                 "ttftTimeout", "ttft-timeout"));
-    }
-
-    /** Binds {@code ja.agent.store.*} settings. */
-    private static void bindStore(Props props, JaProperties.StoreProperties target) {
-        if (props == null || props.isEmpty()) {
-            return;
-        }
-        target.setType(readEnum(props, JaProperties.StoreType.class, target.getType(), "type"));
-        target.setDirectory(readString(props, target.getDirectory(), "directory"));
-        target.setAutoInstallSchema(readBoolean(props, target.isAutoInstallSchema(),
-                "autoInstallSchema", "auto-install-schema"));
     }
 
     /** Binds {@code ja.agent.compaction.*} settings. */
@@ -523,5 +510,38 @@ final class JaPropertiesBinder {
                 "requestTimeout", "request-timeout"));
         target.setMaxObjectBytes(readLong(props, target.getMaxObjectBytes(),
                 "maxObjectBytes", "max-object-bytes"));
+    }
+
+    /** Binds {@code ja.agent.redis.*} settings without logging or exposing credentials. */
+    private static void bindRedis(Props props, JaRedisProperties target) {
+        if (props == null || props.isEmpty()) {
+            return;
+        }
+        target.setEnabled(readBoolean(props, target.isEnabled(), "enabled"));
+        String uri = readRaw(props, "uri");
+        if (uri != null && !uri.isBlank()) {
+            target.setUri(uri.trim());
+        }
+        target.setHost(readString(props, target.getHost(), "host"));
+        target.setPort(readInt(props, target.getPort(), "port"));
+        String password = readRaw(props, "password");
+        if (password != null) {
+            target.setPassword(password);
+        }
+        target.setDatabase(readInt(props, target.getDatabase(), "database"));
+        target.setSsl(readBoolean(props, target.isSsl(), "ssl"));
+        target.setKeyPrefix(readString(props, target.getKeyPrefix(), "keyPrefix", "key-prefix"));
+        target.setConnectTimeout(readDuration(props, target.getConnectTimeout(),
+                "connectTimeout", "connect-timeout"));
+        target.setSocketTimeout(readDuration(props, target.getSocketTimeout(),
+                "socketTimeout", "socket-timeout"));
+        target.setPermitTtl(readDuration(props, target.getPermitTtl(),
+                "permitTtl", "permit-ttl"));
+        target.setMaxTotalConnections(readInt(props, target.getMaxTotalConnections(),
+                "maxTotalConnections", "max-total-connections"));
+        target.setLiveEventsEnabled(readBoolean(props, target.isLiveEventsEnabled(),
+                "liveEventsEnabled", "live-events-enabled"));
+        target.setAdmissionEnabled(readBoolean(props, target.isAdmissionEnabled(),
+                "admissionEnabled", "admission-enabled"));
     }
 }

@@ -102,6 +102,24 @@ class InMemoryAttachmentBlobStoreTest {
             String overlong = "k".repeat(513);
             assertThrows(IllegalArgumentException.class, () -> store.get(SESSION_A, overlong));
             assertThrows(IllegalArgumentException.class, () -> store.delete(SESSION_A, overlong));
+            assertThrows(NullPointerException.class, () -> store.resolveStorageKey(null, "att-ok"));
+            assertThrows(NullPointerException.class, () -> store.resolveStorageKey(SESSION_A, null));
+        }
+    }
+
+    @Test
+    void resolveStorageKeyMatchesPutAndRejectsBlankOrOverlongKeys() {
+        byte[] payload = "deterministic".getBytes(StandardCharsets.UTF_8);
+        AttachmentRef ref = refFor("att-det", payload);
+        try (InMemoryAttachmentBlobStore store = new InMemoryAttachmentBlobStore()) {
+            String putKey = store.put(SESSION_A, ref, payload);
+            assertEquals(Optional.of(putKey), store.resolveStorageKey(SESSION_A, "att-det"));
+            assertEquals(Optional.empty(), store.resolveStorageKey(SESSION_A, ""));
+            assertEquals(Optional.empty(), store.resolveStorageKey(SESSION_A, "   "));
+            assertEquals(Optional.empty(), store.resolveStorageKey(SESSION_A, "k".repeat(509)));
+            assertEquals(
+                    Optional.of("mem/" + "k".repeat(508)),
+                    store.resolveStorageKey(SESSION_A, "k".repeat(508)));
         }
     }
 

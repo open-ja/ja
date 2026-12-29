@@ -156,7 +156,6 @@ final class RunSegmentContext {
         StoredRun storedRun = deps.runExecutionStore().findRun(runKey)
                 .orElseThrow(() -> JaException.internalError(
                         "Stored run not found for key: " + runKey.runId(), null));
-        handle.reconcilePendingCommandAck(storedRun.revision(), storedRun.state().isTerminal());
         if (storedRun.state().isTerminal()) {
             return null;
         }
@@ -266,7 +265,7 @@ final class RunSegmentContext {
                     checkpoint.phase(),
                     RunState.RUNNING,
                     updated,
-                    transitionEvents));
+                    transitionEvents, List.of()));
         }
         if (executionSegment != null) {
             executionSegment.markInitializationCompleted();

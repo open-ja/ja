@@ -37,7 +37,6 @@ import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
-import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -187,18 +186,15 @@ class JaAutoConfigurationTest {
         });
     }
 
-    /** Selects the real JSONL store through relaxed Boot property binding. */
+    /** Fails fast when {@code ja.storage.mode=local} is requested without local store auto-configuration. */
     @Test
-    void jsonlStoreIsCreatedAtConfiguredDirectory(@TempDir Path tempDir) {
+    void localStorageModeFailsFastWhenLocalModuleNotConfigured() {
         contextRunner
-                .withPropertyValues(
-                        "ja.agent.store.type=jsonl",
-                        "ja.agent.store.directory=" + tempDir.resolve("sessions"))
+                .withPropertyValues("ja.storage.mode=local")
                 .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertThat(context).hasSingleBean(AgentStore.class);
-                    assertThat(context.getBean(AgentStore.class)).isInstanceOf(JsonlAgentStore.class);
-                    assertThat(tempDir.resolve("sessions")).exists();
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasStackTraceContaining("ja-store-local");
                 });
     }
 

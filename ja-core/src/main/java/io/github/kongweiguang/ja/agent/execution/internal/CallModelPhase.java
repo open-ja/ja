@@ -398,7 +398,7 @@ final class CallModelPhase {
                 ExecutionPhase.PREPARE_TURN,
                 segment.run.state(),
                 backToPrepare,
-                List.of()));
+                List.of(), List.of()));
         segment.currentPlannedRequest = null;
         return true;
     }

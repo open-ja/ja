@@ -18,7 +18,10 @@ import io.github.kongweiguang.ja.sandbox.SandboxPolicy;
 import io.github.kongweiguang.ja.sandbox.command.CommandExecutor;
 import io.github.kongweiguang.ja.sandbox.file.FileContent;
 import io.github.kongweiguang.ja.sandbox.file.FileInfo;
+import io.github.kongweiguang.ja.ai.error.JaErrorCode;
+import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -232,6 +235,546 @@ class ManagedSandboxProviderTest {
         }
     }
 
+    @Test
+    void inMemorySandboxStateStorePutIfAbsentIsAtomic() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        SessionKey key = new SessionKey("t1", "u1", "s1");
+        SandboxState first = new SandboxState("fake", "sb-1", null, Instant.now(), "fp", Map.of());
+        SandboxState second = new SandboxState("fake", "sb-2", null, Instant.now(), "fp", Map.of());
+
+        assertTrue(store.putIfAbsent(key, first).isEmpty());
+        assertEquals(first, store.putIfAbsent(key, second).orElseThrow());
+        assertEquals("sb-1", store.find(key).orElseThrow().sandboxId());
+    }
+
+    @Test
+    void destroyOnCloseFalseStopsIdleHandleWithoutDestroyingOrDeletingBinding() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s1");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .destroyOnClose(false)
+                .closeBackendOnClose(false)
+                .build();
+
+        ManagedSandboxProvider nodeA = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults(), options);
+        try (Sandbox ws = nodeA.acquire(ctx, CancellationToken.none())) {
+            assertEquals("sb-1", ((ManagedSandbox) ws).state().sandboxId());
+        }
+        assertEquals(List.of("sb-1"), backend.stoppedIds);
+        assertTrue(backend.destroyedIds.isEmpty());
+
+        nodeA.close();
+        assertTrue(backend.destroyedIds.isEmpty());
+        assertFalse(backend.closed.get());
+        assertEquals("sb-1", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+        assertEquals(2, backend.stoppedIds.size());
+
+        try (ManagedSandboxProvider nodeB = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults(), options)) {
+            try (Sandbox ws = nodeB.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) ws).state().sandboxId());
+            }
+            assertEquals(1, backend.createdIds.size());
+            assertEquals(1, backend.resumedIds.size());
+        }
+        assertTrue(backend.destroyedIds.isEmpty());
+        assertEquals("sb-1", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+    }
+
+    @Test
+    void destroyOnCloseFalseStopsInFlightHandleReleasedAfterCloseWithoutDestroying() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s1");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .destroyOnClose(false)
+                .closeBackendOnClose(false)
+                .build();
+
+        ManagedSandboxProvider nodeA = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults(), options);
+        Sandbox inFlight = nodeA.acquire(ctx, CancellationToken.none());
+        assertEquals("sb-1", ((ManagedSandbox) inFlight).state().sandboxId());
+
+        nodeA.close();
+        assertTrue(backend.stoppedIds.isEmpty());
+        assertTrue(backend.destroyedIds.isEmpty());
+        assertEquals("sb-1", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+
+        inFlight.close();
+        assertEquals(List.of("sb-1"), backend.stoppedIds);
+        assertTrue(backend.destroyedIds.isEmpty());
+        assertEquals("sb-1", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+
+        try (ManagedSandboxProvider nodeB = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults(), options)) {
+            try (Sandbox resumed = nodeB.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) resumed).state().sandboxId());
+            }
+            assertEquals(1, backend.createdIds.size());
+            assertEquals(1, backend.resumedIds.size());
+        }
+    }
+
+    @Test
+    void destroyOnCloseFalseIdleEvictionStopsLocallyAndPreservesBindingForReplicaResume() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        ToolCallContext ctx = context("t1", "u1", "s-idle");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .idleTtl(Duration.ofSeconds(10L))
+                .destroyOnClose(false)
+                .closeBackendOnClose(false)
+                .build();
+
+        try (ManagedSandboxProvider nodeA = new ManagedSandboxProvider(
+                        backend, store, SandboxPolicy.defaults(), options, clock::get);
+                ManagedSandboxProvider nodeB = new ManagedSandboxProvider(
+                        backend, store, SandboxPolicy.defaults(), options, clock::get)) {
+            try (Sandbox ws = nodeA.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) ws).state().sandboxId());
+            }
+            assertEquals(List.of("sb-1"), backend.stoppedIds);
+
+            clock.addAndGet(Duration.ofSeconds(15L).toNanos());
+            nodeA.evictIdle();
+            assertEquals(0, nodeA.activeSandboxCount());
+            assertEquals(List.of("sb-1", "sb-1"), backend.stoppedIds);
+            assertTrue(backend.destroyedIds.isEmpty());
+            assertEquals("sb-1", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+
+            try (Sandbox resumed = nodeB.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) resumed).state().sandboxId());
+            }
+            assertEquals(1, backend.createdIds.size());
+            assertEquals(List.of("sb-1"), backend.resumedIds);
+            assertTrue(backend.destroyedIds.isEmpty());
+        }
+    }
+
+    @Test
+    void destroyOnCloseFalseLruEvictionStopsLocallyAndPreservesBindingForReplicaResume() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        ToolCallContext ctxA = context("t1", "u1", "s-lru-a");
+        ToolCallContext ctxB = context("t1", "u1", "s-lru-b");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .maxActiveSandboxes(1)
+                .idleTtl(Duration.ofMinutes(30L))
+                .destroyOnClose(false)
+                .closeBackendOnClose(false)
+                .build();
+
+        try (ManagedSandboxProvider nodeA = new ManagedSandboxProvider(
+                        backend, store, SandboxPolicy.defaults(), options, clock::get);
+                ManagedSandboxProvider nodeB = new ManagedSandboxProvider(
+                        backend, store, SandboxPolicy.defaults(), options, clock::get)) {
+            try (Sandbox wsA = nodeA.acquire(ctxA, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) wsA).state().sandboxId());
+            }
+            clock.addAndGet(Duration.ofSeconds(1L).toNanos());
+
+            try (Sandbox wsB = nodeA.acquire(ctxB, CancellationToken.none())) {
+                assertEquals("sb-2", ((ManagedSandbox) wsB).state().sandboxId());
+            }
+            assertTrue(backend.destroyedIds.isEmpty());
+            assertEquals(List.of("sb-1", "sb-1", "sb-2"), backend.stoppedIds);
+            assertEquals("sb-1", store.find(ctxA.sessionKey()).orElseThrow().sandboxId());
+            assertEquals("sb-2", store.find(ctxB.sessionKey()).orElseThrow().sandboxId());
+
+            try (Sandbox resumedA = nodeB.acquire(ctxA, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) resumedA).state().sandboxId());
+            }
+            assertEquals(List.of("sb-1", "sb-2"), backend.createdIds);
+            assertEquals(List.of("sb-1"), backend.resumedIds);
+            assertTrue(backend.destroyedIds.isEmpty());
+        }
+    }
+
+    @Test
+    void destroyOnCloseFalseExpiredHealthyReleaseStopsWithoutDestroying() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        ToolCallContext ctx = context("t1", "u1", "s-expired-release");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .idleTtl(Duration.ofSeconds(10L))
+                .destroyOnClose(false)
+                .closeBackendOnClose(false)
+                .build();
+
+        try (ManagedSandboxProvider nodeA = new ManagedSandboxProvider(
+                        backend, store, SandboxPolicy.defaults(), options, clock::get);
+                ManagedSandboxProvider nodeB = new ManagedSandboxProvider(
+                        backend, store, SandboxPolicy.defaults(), options, clock::get)) {
+            Sandbox ws = nodeA.acquire(ctx, CancellationToken.none());
+            assertEquals("sb-1", ((ManagedSandbox) ws).state().sandboxId());
+
+            clock.addAndGet(Duration.ofSeconds(15L).toNanos());
+            ws.close();
+
+            assertEquals(0, nodeA.activeSandboxCount());
+            assertEquals(List.of("sb-1"), backend.stoppedIds);
+            assertTrue(backend.destroyedIds.isEmpty());
+            assertEquals("sb-1", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+
+            try (Sandbox resumed = nodeB.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) resumed).state().sandboxId());
+            }
+            assertEquals(1, backend.createdIds.size());
+            assertEquals(List.of("sb-1"), backend.resumedIds);
+            assertTrue(backend.destroyedIds.isEmpty());
+        }
+    }
+
+    @Test
+    void concurrentAcquireAcrossReplicasConvergesToWinnerAndDestroysOrphan() throws Exception {
+        InMemorySandboxStateStore backing = new InMemorySandboxStateStore();
+        CountDownLatch bothMissedFind = new CountDownLatch(2);
+        CountDownLatch bothAtClaim = new CountDownLatch(2);
+        SandboxStateStore barrierStore = new SandboxStateStore() {
+            @Override
+            public void save(SessionKey sessionKey, SandboxState state) {
+                backing.save(sessionKey, state);
+            }
+
+            @Override
+            public Optional<SandboxState> putIfAbsent(SessionKey sessionKey, SandboxState state) {
+                bothAtClaim.countDown();
+                try {
+                    assertTrue(bothAtClaim.await(5L, TimeUnit.SECONDS));
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("Interrupted waiting for concurrent claim", error);
+                }
+                return backing.putIfAbsent(sessionKey, state);
+            }
+
+            @Override
+            public Optional<SandboxState> find(SessionKey sessionKey) {
+                Optional<SandboxState> found = backing.find(sessionKey);
+                if (found.isEmpty()) {
+                    bothMissedFind.countDown();
+                    try {
+                        assertTrue(bothMissedFind.await(5L, TimeUnit.SECONDS));
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError("Interrupted waiting for concurrent miss", error);
+                    }
+                }
+                return found;
+            }
+
+            @Override
+            public void delete(SessionKey sessionKey) {
+                backing.delete(sessionKey);
+            }
+
+            @Override
+            public boolean deleteIfMatches(SessionKey sessionKey, String expectedSandboxId) {
+                return backing.deleteIfMatches(sessionKey, expectedSandboxId);
+            }
+        };
+
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s-race");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .destroyOnClose(false)
+                .closeBackendOnClose(false)
+                .build();
+
+        try (ManagedSandboxProvider nodeA = new ManagedSandboxProvider(
+                        backend, barrierStore, SandboxPolicy.defaults(), options);
+                ManagedSandboxProvider nodeB = new ManagedSandboxProvider(
+                        backend, barrierStore, SandboxPolicy.defaults(), options)) {
+            CompletableFuture<String> futureA = CompletableFuture.supplyAsync(() -> {
+                try (Sandbox ws = nodeA.acquire(ctx, CancellationToken.none())) {
+                    return ((ManagedSandbox) ws).state().sandboxId();
+                }
+            });
+            CompletableFuture<String> futureB = CompletableFuture.supplyAsync(() -> {
+                try (Sandbox ws = nodeB.acquire(ctx, CancellationToken.none())) {
+                    return ((ManagedSandbox) ws).state().sandboxId();
+                }
+            });
+
+            String idA = futureA.get(5L, TimeUnit.SECONDS);
+            String idB = futureB.get(5L, TimeUnit.SECONDS);
+            assertEquals(idA, idB);
+
+            String winnerId = idA;
+            String expectedLoser = "sb-1".equals(winnerId) ? "sb-2" : "sb-1";
+            assertEquals(2, backend.createdIds.size());
+            assertEquals(List.of(expectedLoser), backend.destroyedIds);
+            assertEquals(List.of(winnerId), backend.resumedIds);
+            assertEquals(winnerId, backing.find(ctx.sessionKey()).orElseThrow().sandboxId());
+        }
+    }
+
+    @Test
+    void concurrentAcquireWithStaleWinnerDestroysStaleAndRetriesOnce() {
+        InMemorySandboxStateStore backing = new InMemorySandboxStateStore();
+        AtomicInteger claimAttempts = new AtomicInteger();
+        SandboxState staleWinner = new SandboxState(
+                "fake", "stale-sb", null, Instant.now(), "drifted-fp", Map.of());
+        SandboxStateStore store = new SandboxStateStore() {
+            @Override
+            public void save(SessionKey sessionKey, SandboxState state) {
+                backing.save(sessionKey, state);
+            }
+
+            @Override
+            public Optional<SandboxState> putIfAbsent(SessionKey sessionKey, SandboxState state) {
+                if (claimAttempts.incrementAndGet() == 1) {
+                    backing.save(sessionKey, staleWinner);
+                    return Optional.of(staleWinner);
+                }
+                return backing.putIfAbsent(sessionKey, state);
+            }
+
+            @Override
+            public Optional<SandboxState> find(SessionKey sessionKey) {
+                return backing.find(sessionKey);
+            }
+
+            @Override
+            public void delete(SessionKey sessionKey) {
+                backing.delete(sessionKey);
+            }
+
+            @Override
+            public boolean deleteIfMatches(SessionKey sessionKey, String expectedSandboxId) {
+                return backing.deleteIfMatches(sessionKey, expectedSandboxId);
+            }
+        };
+
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s-stale");
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults())) {
+            try (Sandbox ws = provider.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-2", ((ManagedSandbox) ws).state().sandboxId());
+            }
+            assertEquals(2, claimAttempts.get());
+            assertEquals(2, backend.createdIds.size());
+            assertEquals(List.of("sb-1", "stale-sb"), backend.destroyedIds);
+            assertEquals("sb-2", backing.find(ctx.sessionKey()).orElseThrow().sandboxId());
+        }
+    }
+
+    @Test
+    void unusableActiveSandboxDetachesAndClearsStaleBindingBeforeSingleReplacementCreate() {
+        InMemorySandboxStateStore stateStore = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s-active-stale");
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, stateStore, SandboxPolicy.defaults())) {
+            Sandbox first = provider.acquire(ctx, CancellationToken.none());
+            assertEquals("sb-1", ((ManagedSandbox) first).state().sandboxId());
+
+            backend.failResume.set(true);
+            Sandbox second = provider.acquire(ctx, CancellationToken.none());
+            assertEquals("sb-2", ((ManagedSandbox) second).state().sandboxId());
+            assertEquals(2, backend.createdIds.size());
+            assertEquals("sb-2", stateStore.find(ctx.sessionKey()).orElseThrow().sandboxId());
+            assertFalse(backend.destroyedIds.contains("sb-1"));
+
+            first.close();
+            assertTrue(backend.destroyedIds.contains("sb-1"));
+            second.close();
+        }
+    }
+
+    @Test
+    void cancellationDuringResumeDoesNotLeakActiveHandlesOrQuota() throws Exception {
+        FakeBackend backend = new FakeBackend();
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .maxActiveSandboxes(1)
+                .build();
+        ToolCallContext ctxA = context("t1", "u1", "s-cancel-a");
+        ToolCallContext ctxB = context("t1", "u1", "s-cancel-b");
+
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, new InMemorySandboxStateStore(), SandboxPolicy.defaults(), options)) {
+            try (Sandbox first = provider.acquire(ctxA, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) first).state().sandboxId());
+            }
+
+            backend.onResume = ignored -> {
+                throw JaException.cancelled("cancelled during resume");
+            };
+            JaException thrown = assertThrows(
+                    JaException.class,
+                    () -> provider.acquire(ctxA, CancellationToken.none()));
+            assertEquals(JaErrorCode.CANCELLED, thrown.errorCode());
+            backend.onResume = ignored -> {
+                // no-op
+            };
+
+            assertEquals(0, activeHandlesOf(provider, ctxA.sessionKey()));
+            assertEquals(0, openSessionsSizeOf(provider, ctxA.sessionKey()));
+
+            // Quota slot must remain evictable because activeHandles did not leak.
+            try (Sandbox second = provider.acquire(ctxB, CancellationToken.none())) {
+                assertEquals("sb-2", ((ManagedSandbox) second).state().sandboxId());
+            }
+            assertTrue(backend.destroyedIds.contains("sb-1"));
+        }
+    }
+
+    @Test
+    void fullCacheCrossNodeAdoptionWithDestroyOnCloseTrueEvictsIdleAndAdoptsResumed() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctxA = context("t1", "u1", "s-adopt-a");
+        ToolCallContext ctxB = context("t1", "u1", "s-adopt-b");
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .maxActiveSandboxes(1)
+                .destroyOnClose(true)
+                .closeBackendOnClose(false)
+                .build();
+
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults(), options)) {
+            try (Sandbox first = provider.acquire(ctxA, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) first).state().sandboxId());
+            }
+
+            SandboxState remoteState = new SandboxState(
+                    "fake", "remote-sb-2", null, Instant.now(), provider.policyFingerprint(), Map.of());
+            store.save(ctxB.sessionKey(), remoteState);
+
+            try (Sandbox adopted = provider.acquire(ctxB, CancellationToken.none())) {
+                assertEquals("remote-sb-2", ((ManagedSandbox) adopted).state().sandboxId());
+                assertEquals(1, provider.activeSandboxCount());
+                assertEquals(List.of("sb-1"), backend.destroyedIds);
+                assertFalse(backend.destroyedIds.contains("remote-sb-2"));
+                assertEquals("remote-sb-2", store.find(ctxB.sessionKey()).orElseThrow().sandboxId());
+            }
+        }
+    }
+
+    @Test
+    void repeatedResumesReturningNewSessionsDoNotGrowOpenSessions() throws Exception {
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s-open-sessions");
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, new InMemorySandboxStateStore(), SandboxPolicy.defaults())) {
+            for (int i = 0; i < 10; i++) {
+                try (Sandbox handle = provider.acquire(ctx, CancellationToken.none())) {
+                    assertEquals("sb-1", ((ManagedSandbox) handle).state().sandboxId());
+                    assertEquals(1, activeHandlesOf(provider, ctx.sessionKey()));
+                    assertEquals(1, openSessionsSizeOf(provider, ctx.sessionKey()));
+                }
+                assertEquals(0, activeHandlesOf(provider, ctx.sessionKey()));
+                assertEquals(0, openSessionsSizeOf(provider, ctx.sessionKey()));
+            }
+            assertEquals(9, backend.resumedIds.size());
+        }
+    }
+
+    @Test
+    void deleteIfMatchesPreservesNewerCompetingBinding() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        SessionKey key = new SessionKey("t1", "u1", "s-cas-delete");
+        SandboxState first = new SandboxState("fake", "sb-1", null, Instant.now(), "fp", Map.of());
+        SandboxState second = new SandboxState("fake", "sb-2", null, Instant.now(), "fp", Map.of());
+
+        assertFalse(store.deleteIfMatches(key, "sb-1"));
+        store.save(key, first);
+        assertFalse(store.deleteIfMatches(key, "other"));
+        assertEquals("sb-1", store.find(key).orElseThrow().sandboxId());
+
+        store.save(key, second);
+        assertFalse(store.deleteIfMatches(key, "sb-1"));
+        assertEquals("sb-2", store.find(key).orElseThrow().sandboxId());
+
+        assertTrue(store.deleteIfMatches(key, "sb-2"));
+        assertTrue(store.find(key).isEmpty());
+        assertFalse(store.deleteIfMatches(key, "sb-2"));
+    }
+
+    @Test
+    void evictingOldSandboxDoesNotDeleteCompetingReplicaNewerBinding() {
+        InMemorySandboxStateStore store = new InMemorySandboxStateStore();
+        FakeBackend backend = new FakeBackend();
+        ToolCallContext ctx = context("t1", "u1", "s-stale-evict");
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, store, SandboxPolicy.defaults())) {
+            try (Sandbox ws = provider.acquire(ctx, CancellationToken.none())) {
+                assertEquals("sb-1", ((ManagedSandbox) ws).state().sandboxId());
+            }
+            SandboxState newer = new SandboxState(
+                    "fake", "sb-newer", null, Instant.now(), provider.policyFingerprint(), Map.of());
+            store.save(ctx.sessionKey(), newer);
+
+            provider.forgetDestroyed(List.of("sb-1"));
+            assertEquals("sb-newer", store.find(ctx.sessionKey()).orElseThrow().sandboxId());
+        }
+    }
+
+    @Test
+    void nonReusableSandboxRespectsMaxActiveSandboxesAndTracksPendingDestroy() {
+        FakeBackend backend = new FakeBackend();
+        ManagedSandboxProvider.Options options = ManagedSandboxProvider.Options.builder()
+                .reuseSandbox(false)
+                .maxActiveSandboxes(1)
+                .build();
+        ToolCallContext ctxA = context("t1", "u1", "s-noreuse-a");
+        ToolCallContext ctxB = context("t1", "u1", "s-noreuse-b");
+
+        try (ManagedSandboxProvider provider = new ManagedSandboxProvider(
+                backend, new InMemorySandboxStateStore(), SandboxPolicy.defaults(), options)) {
+            Sandbox first = provider.acquire(ctxA, CancellationToken.none());
+            assertEquals(1, provider.activeSandboxCount());
+            assertThrows(
+                    SandboxException.class,
+                    () -> provider.acquire(ctxB, CancellationToken.none()));
+
+            backend.failDestroy.set(true);
+            first.close();
+            assertEquals(1, provider.activeSandboxCount());
+            assertThrows(
+                    SandboxException.class,
+                    () -> provider.acquire(ctxB, CancellationToken.none()));
+
+            backend.failDestroy.set(false);
+            try (Sandbox second = provider.acquire(ctxB, CancellationToken.none())) {
+                assertEquals("sb-2", ((ManagedSandbox) second).state().sandboxId());
+                assertEquals(1, provider.activeSandboxCount());
+            }
+            assertEquals(0, provider.activeSandboxCount());
+            assertEquals(List.of("sb-1", "sb-2"), backend.destroyedIds);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object entryFor(ManagedSandboxProvider provider, SessionKey key) throws Exception {
+        Field mapField = ManagedSandboxProvider.class.getDeclaredField("reusableEntries");
+        mapField.setAccessible(true);
+        Map<String, Object> entries = (Map<String, Object>) mapField.get(provider);
+        return entries.get(SandboxSessionIdentity.sessionHash(key));
+    }
+
+    private static int activeHandlesOf(ManagedSandboxProvider provider, SessionKey key) throws Exception {
+        Object entry = entryFor(provider, key);
+        Field field = entry.getClass().getDeclaredField("activeHandles");
+        field.setAccessible(true);
+        return field.getInt(entry);
+    }
+
+    private static int openSessionsSizeOf(ManagedSandboxProvider provider, SessionKey key) throws Exception {
+        Object entry = entryFor(provider, key);
+        Field field = entry.getClass().getDeclaredField("openSessions");
+        field.setAccessible(true);
+        Map<?, ?> openSessions = (Map<?, ?>) field.get(entry);
+        return openSessions.size();
+    }
+
     private static ToolCallContext context(String tenant, String user, String session) {
         SessionKey key = new SessionKey(tenant, user, session);
         return new ToolCallContext(
@@ -251,8 +794,12 @@ class ManagedSandboxProviderTest {
         private final List<String> stoppedIds = new CopyOnWriteArrayList<>();
         private final List<String> destroyedIds = new CopyOnWriteArrayList<>();
         private final AtomicBoolean failDestroy = new AtomicBoolean();
+        private final AtomicBoolean failResume = new AtomicBoolean();
         private final AtomicBoolean closed = new AtomicBoolean();
         private volatile java.util.function.Consumer<SandboxCreateRequest> onCreate = ignored -> {
+            // no-op
+        };
+        private volatile java.util.function.Consumer<SandboxState> onResume = ignored -> {
             // no-op
         };
         private volatile FakeSession lastSession;
@@ -276,6 +823,10 @@ class ManagedSandboxProviderTest {
 
         @Override
         public SandboxSession resume(SandboxState state) {
+            onResume.accept(state);
+            if (failResume.get()) {
+                throw SandboxException.notFound("stopped externally");
+            }
             resumedIds.add(state.sandboxId());
             return new FakeSession(state, this);
         }

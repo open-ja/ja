@@ -23,6 +23,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
+import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ReadToolOutputTool;
@@ -119,7 +120,7 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 .withUserConfiguration(H2DataSourceConfiguration.class)
                 .withPropertyValues(
                         "ja.storage.local.dir=" + localDir,
-                        "ja.agent.store.auto-install-schema=true")
+                        "ja.storage.jdbc.auto-install-schema=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
@@ -357,6 +358,25 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 });
     }
 
+    /** Prefers stateless BlobToolOutputStore when a persistent AttachmentBlobStore is available. */
+    @Test
+    void toolOutputOffloadPrefersBlobToolOutputStoreWithPersistentBlobStore(@TempDir Path tempDir) {
+        contextRunner
+                .withUserConfiguration(H2DataSourceConfiguration.class)
+                .withPropertyValues(
+                        "ja.storage.mode=jdbc",
+                        "ja.storage.jdbc.auto-install-schema=true",
+                        "ja.storage.local.dir=" + tempDir.resolve("jdbc-blob-data"),
+                        "ja.agent.tool-output.offload.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore()).isInstanceOf(BlobToolOutputStore.class);
+                    assertThat(runtime.toolOutputProjector())
+                            .isInstanceOf(OffloadingToolOutputProjector.class);
+                });
+    }
+
     /** Wires S3AttachmentBlobStore with an injected S3Client and passes it to JdbcAgentStore. */
     @Test
     void s3BlobStoreEnabledReusesInjectedClientAndIntegratesWithJdbcStore() {
@@ -369,8 +389,8 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                         "ja.agent.blob.s3.region=ap-southeast-1",
                         "ja.agent.blob.s3.endpoint-override=https://minio.example.invalid:9000",
                         "ja.agent.blob.s3.force-path-style=true",
-                        "ja.agent.store.type=jdbc",
-                        "ja.agent.store.auto-install-schema=true")
+                        "ja.storage.mode=jdbc",
+                        "ja.storage.jdbc.auto-install-schema=true")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(AttachmentBlobStore.class))

@@ -194,7 +194,7 @@ class InvalidToolCallReplayProjectionTest {
                 "e3",
                 4,
                 new io.github.kongweiguang.ja.agent.context.CompactionPayload(
-                        "e2", "summary", 100, 50),
+                        "e2", "summary", 100, 50, null),
                 NOW.plusSeconds(4));
         SessionEntry nextUser = messageEntry("e5", "e4", 5, UserMessage.text("next question"));
         SessionTree tree = tree(userEntry, assistantEntry, errorEntry, compaction, nextUser);

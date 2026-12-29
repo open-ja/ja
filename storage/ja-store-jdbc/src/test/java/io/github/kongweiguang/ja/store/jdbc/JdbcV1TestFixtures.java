@@ -30,6 +30,7 @@ import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
@@ -145,7 +146,7 @@ final class JdbcV1TestFixtures {
                 assistantEntryId,
                 batchId,
                 profile(runKey.sessionKey()),
-                new TurnSnapshot(turnIndex, "att-" + turnIndex, null, null, false, 0),
+                new TurnSnapshot(turnIndex, "att-" + turnIndex, null, null, false, 0, null, false),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
                 PendingQueues.empty());
@@ -216,7 +217,7 @@ final class JdbcV1TestFixtures {
                 result,
                 null,
                 null,
-                updatedAt);
+                updatedAt, ToolOrigin.local(), null);
     }
 
     /** Builds a {@link ToolResult} carrying a single text block. */

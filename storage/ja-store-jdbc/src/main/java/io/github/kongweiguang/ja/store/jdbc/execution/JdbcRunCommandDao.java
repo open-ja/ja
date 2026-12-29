@@ -67,6 +67,11 @@ public final class JdbcRunCommandDao {
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
                     + "AND command_kind = 'RESUME' AND consumed_at_ms IS NULL LIMIT 1";
 
+    private static final String EXISTS_PENDING_STEER_OR_FOLLOW_UP =
+            "SELECT 1 FROM ja_run_command "
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
+                    + "AND consumed_at_ms IS NULL AND command_kind IN ('STEER', 'FOLLOW_UP') LIMIT 1";
+
     private final JdbcCodec codec;
 
     /** Creates a command DAO backed by the shared JSON codec adapter. */
@@ -185,6 +190,22 @@ public final class JdbcRunCommandDao {
     static boolean hasPendingResume(Connection connection, RunKey runKey) throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
         try (PreparedStatement statement = connection.prepareStatement(EXISTS_PENDING_RESUME)) {
+            JdbcValues.bindRunKey(statement, 1, runKey);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    /**
+     * Returns {@code true} when {@code runKey} has any unconsumed {@code STEER} or
+     * {@code FOLLOW_UP} command so {@code FinishRun(COMPLETED)} cannot strand accepted input.
+     */
+    static boolean hasPendingSteerOrFollowUp(Connection connection, RunKey runKey)
+            throws SQLException {
+        Objects.requireNonNull(runKey, "runKey");
+        try (PreparedStatement statement = connection.prepareStatement(
+                EXISTS_PENDING_STEER_OR_FOLLOW_UP)) {
             JdbcValues.bindRunKey(statement, 1, runKey);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next();

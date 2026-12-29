@@ -155,8 +155,8 @@ final class RuntimeLifecycleManager {
         long startNanos = System.nanoTime();
         RuntimeState current = runtimeState.get();
         if (current == RuntimeState.CLOSING || current == RuntimeState.CLOSED) {
-            int activeRuns = executionAdmission.activeGlobalRuns();
-            int remainingTools = executionAdmission.activeGlobalTools();
+            int activeRuns = executionAdmission.activeLocalRuns();
+            int remainingTools = executionAdmission.activeLocalTools();
             return new DrainResult(
                     activeRuns == 0 && remainingTools == 0,
                     activeRuns,
@@ -171,8 +171,8 @@ final class RuntimeLifecycleManager {
             // so a concurrent transition between stages cannot produce a false drained=true snapshot.
             int admissions = inFlightAdmissions.get();
             int pendingChildren = pendingChildCount.getAsInt();
-            int activeRuns = executionAdmission.activeGlobalRuns();
-            int remainingTools = executionAdmission.activeGlobalTools();
+            int activeRuns = executionAdmission.activeLocalRuns();
+            int remainingTools = executionAdmission.activeLocalTools();
             if (admissions == 0 && pendingChildren == 0 && activeRuns == 0 && remainingTools == 0) {
                 return new DrainResult(
                         true,
@@ -200,8 +200,8 @@ final class RuntimeLifecycleManager {
                 Thread.currentThread().interrupt();
                 return new DrainResult(
                         false,
-                        executionAdmission.activeGlobalRuns(),
-                        executionAdmission.activeGlobalTools(),
+                        executionAdmission.activeLocalRuns(),
+                        executionAdmission.activeLocalTools(),
                         Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos)));
             }
         }
@@ -253,12 +253,15 @@ final class RuntimeLifecycleManager {
             hooks.deadlineScheduler().shutdownNow();
             hooks.reconcileScheduler().shutdownNow();
             hooks.compactionDeadlineScheduler().shutdownNow();
+            hooks.leaseScheduler().shutdownNow();
             hooks.runExecutor().shutdownNow();
             hooks.toolExecutor().shutdownNow();
             awaitExecutorTermination("ja-deadline", hooks.deadlineScheduler(), hooks, startNanos, budgetNanos);
             awaitExecutorTermination("ja-reconcile", hooks.reconcileScheduler(), hooks, startNanos, budgetNanos);
             awaitExecutorTermination(
                     "ja-compaction-deadline", hooks.compactionDeadlineScheduler(), hooks, startNanos, budgetNanos);
+            awaitExecutorTermination(
+                    "ja-lease-shared", hooks.leaseScheduler(), hooks, startNanos, budgetNanos);
             awaitExecutorTermination("ja-run", hooks.runExecutor(), hooks, startNanos, budgetNanos);
             awaitExecutorTermination("ja-tool-invoke", hooks.toolExecutor(), hooks, startNanos, budgetNanos);
             if (hooks.ownsEventDelivery()) {
@@ -309,13 +312,13 @@ final class RuntimeLifecycleManager {
         }
     }
 
-    /** Reports active global runs or tools from {@link ExecutionAdmission} for diagnostics. */
+    /** Reports active node-local runs or tools from {@link ExecutionAdmission} for diagnostics. */
     private int activeExecutorThreads(ExecutorService service, ShutdownHooks hooks) {
         if (service == hooks.runExecutor()) {
-            return executionAdmission.activeGlobalRuns();
+            return executionAdmission.activeLocalRuns();
         }
         if (service == hooks.toolExecutor()) {
-            return executionAdmission.activeGlobalTools();
+            return executionAdmission.activeLocalTools();
         }
         return -1;
     }
@@ -376,6 +379,7 @@ final class RuntimeLifecycleManager {
             ExecutorService deadlineScheduler,
             ExecutorService reconcileScheduler,
             ExecutorService compactionDeadlineScheduler,
+            ExecutorService leaseScheduler,
             ExecutorService runExecutor,
             ExecutorService toolExecutor,
             boolean ownsEventDelivery,

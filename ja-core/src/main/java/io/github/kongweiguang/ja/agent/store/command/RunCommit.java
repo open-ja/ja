@@ -57,7 +57,10 @@ public sealed interface RunCommit permits
     /** Returns milestone journal event drafts appended atomically with this commit. */
     List<JournalEventDraft> events();
 
-    /** Advances run state, phase, and checkpoint without appending conversation entries. */
+    /**
+     * Advances run state, phase, and checkpoint without appending conversation entries, optionally
+     * marking {@code consumedCommandIds} consumed inside the same durable transaction.
+     */
     record AdvancePhase(
             RunKey runKey,
             long expectedRevision,
@@ -66,8 +69,9 @@ public sealed interface RunCommit permits
             ExecutionPhase targetPhase,
             RunState targetState,
             RunCheckpoint checkpoint,
-            List<JournalEventDraft> events) implements RunCommit {
-        /** Validates common commit preconditions and target transition fields. */
+            List<JournalEventDraft> events,
+            List<String> consumedCommandIds) implements RunCommit {
+        /** Validates common commit preconditions, target transition fields, and consumed IDs. */
         public AdvancePhase {
             runKey = requireKey(runKey);
             requireRevision(expectedRevision);
@@ -77,6 +81,7 @@ public sealed interface RunCommit permits
             targetState = Objects.requireNonNull(targetState, "targetState");
             checkpoint = Objects.requireNonNull(checkpoint, "checkpoint");
             events = List.copyOf(Objects.requireNonNull(events, "events"));
+            consumedCommandIds = consumedCommandIds == null ? List.of() : List.copyOf(consumedCommandIds);
         }
     }
 
@@ -158,28 +163,6 @@ public sealed interface RunCommit permits
             int attempt,
             List<JournalEventDraft> events,
             boolean chargeToolBudget) implements RunCommit {
-        /** Backward-compatible constructor charging the tool budget by default. */
-        public RecordToolIntentRunning(
-                RunKey runKey,
-                long expectedRevision,
-                String expectedTipEntryId,
-                ExecutionFence fence,
-                String batchId,
-                int callIndex,
-                int attempt,
-                List<JournalEventDraft> events) {
-            this(
-                    runKey,
-                    expectedRevision,
-                    expectedTipEntryId,
-                    fence,
-                    batchId,
-                    callIndex,
-                    attempt,
-                    events,
-                    true);
-        }
-
         /** Validates common commit preconditions and tool intent coordinates. */
         public RecordToolIntentRunning {
             runKey = requireKey(runKey);
@@ -213,30 +196,6 @@ public sealed interface RunCommit permits
             ToolResult result,
             List<JournalEventDraft> events,
             ToolResult projectedResult) implements RunCommit {
-        /** Backward-compatible constructor omitting a separate projected result. */
-        public CommitToolIntentResult(
-                RunKey runKey,
-                long expectedRevision,
-                String expectedTipEntryId,
-                ExecutionFence fence,
-                String batchId,
-                int callIndex,
-                ToolIntentState state,
-                ToolResult result,
-                List<JournalEventDraft> events) {
-            this(
-                    runKey,
-                    expectedRevision,
-                    expectedTipEntryId,
-                    fence,
-                    batchId,
-                    callIndex,
-                    state,
-                    result,
-                    events,
-                    null);
-        }
-
         /** Validates common commit preconditions and target intent state. */
         public CommitToolIntentResult {
             runKey = requireKey(runKey);
@@ -276,36 +235,6 @@ public sealed interface RunCommit permits
             RunState targetState,
             String errorCode,
             String errorMessage) implements RunCommit {
-        /** Creates a batch commit preserving the run's current state and error metadata. */
-        public CommitToolBatch(
-                RunKey runKey,
-                long expectedRevision,
-                String expectedTipEntryId,
-                ExecutionFence fence,
-                EntryBatch toolResultsBatch,
-                List<ToolIntent> intents,
-                String consumedSuspensionBatchId,
-                ExecutionPhase nextPhase,
-                RunCheckpoint checkpoint,
-                RunAccounting accounting,
-                List<JournalEventDraft> events) {
-            this(
-                    runKey,
-                    expectedRevision,
-                    expectedTipEntryId,
-                    fence,
-                    toolResultsBatch,
-                    intents,
-                    consumedSuspensionBatchId,
-                    nextPhase,
-                    checkpoint,
-                    accounting,
-                    events,
-                    null,
-                    null,
-                    null);
-        }
-
         /** Validates common commit preconditions, batch entries, intents, and checkpoint. */
         public CommitToolBatch {
             runKey = requireKey(runKey);

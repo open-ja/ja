@@ -35,7 +35,6 @@ public class JaProperties {
     private int maxCachedSessions = AgentRuntime.DEFAULT_MAX_CACHED_SESSIONS;
     private QueueDrainMode steeringMode = QueueDrainMode.ONE_AT_A_TIME;
     private QueueDrainMode followUpMode = QueueDrainMode.ONE_AT_A_TIME;
-    private final StoreProperties store = new StoreProperties();
     private final CompactionProperties compaction = new CompactionProperties();
     private final BudgetProperties budget = new BudgetProperties();
     private final ToolExecutionProperties toolExecution = new ToolExecutionProperties();
@@ -53,6 +52,7 @@ public class JaProperties {
     private final JaGuardrailProperties guardrail = new JaGuardrailProperties();
     private final JaToolOutputProperties toolOutput = new JaToolOutputProperties();
     private final JaBlobProperties blob = new JaBlobProperties();
+    private final JaRedisProperties redis = new JaRedisProperties();
 
     /**
      * Binds {@code ja.agent.*} keys from the root Solon {@link Props} container.
@@ -64,7 +64,6 @@ public class JaProperties {
         if (rootProps == null) {
             return new JaProperties();
         }
-        PropsBindingSupport.rejectObsoleteRoutingProperties(rootProps, "ja.agent.");
         return bindPrefix(rootProps.getProp("ja.agent"));
     }
 
@@ -191,7 +190,8 @@ public class JaProperties {
 
     /**
      * Returns the explicit auto-recovery setting, or {@code null} when resolved automatically from
-     * the effective store.
+     * the effective {@code AgentStore} implementation ({@code true} for JDBC, {@code false}
+     * otherwise).
      */
     public Boolean getAutoRecovery() {
         return autoRecovery;
@@ -199,19 +199,10 @@ public class JaProperties {
 
     /**
      * Sets whether automatic background recovery scanning starts on build ({@code null} defaults to
-     * {@code true} for {@link StoreType#JDBC} and {@code false} otherwise).
+     * {@code true} for JDBC stores and {@code false} otherwise).
      */
     public void setAutoRecovery(Boolean autoRecovery) {
         this.autoRecovery = autoRecovery;
-    }
-
-    /**
-     * Resolves the effective auto-recovery flag using store-aware defaults when unspecified:
-     * durable {@link StoreType#JDBC} defaults to {@code true}, while local stores default to
-     * {@code false}.
-     */
-    public boolean resolveAutoRecovery() {
-        return autoRecovery != null ? autoRecovery : store.getType() == StoreType.JDBC;
     }
 
     /** Returns the sweep interval for automatic recovery scanning. */
@@ -262,11 +253,6 @@ public class JaProperties {
     /** Sets the outer-loop follow-up queue policy. */
     public void setFollowUpMode(QueueDrainMode followUpMode) {
         this.followUpMode = followUpMode;
-    }
-
-    /** Returns session storage settings. */
-    public StoreProperties getStore() {
-        return store;
     }
 
     /** Returns compaction settings. */
@@ -354,24 +340,13 @@ public class JaProperties {
         return blob;
     }
 
-    /** Supported built-in session store types (legacy {@code ja.agent.store.type}). */
-    public enum StoreType {
-        /** Keep sessions in process memory. */
-        MEMORY,
-        /** Persist one JSONL file per session. */
-        JSONL,
-        /** Persist via {@code ja-store-local} ({@code LocalStorageBundle}). */
-        LOCAL,
-        /** Persist sessions, runs, checkpoints, and journals via optional {@code ja-store-jdbc}. */
-        JDBC
+    /** Returns optional Redis cluster extension settings under {@code ja.agent.redis.*}. */
+    public JaRedisProperties getRedis() {
+        return redis;
     }
 
     /** Compatibility subtype preserving {@code JaProperties.ModelProperties}. */
     public static class ModelProperties extends JaModelProperties {
-    }
-
-    /** Compatibility subtype preserving {@code JaProperties.StoreProperties}. */
-    public static class StoreProperties extends JaStoreProperties {
     }
 
     /** Compatibility subtype preserving {@code JaProperties.BudgetProperties}. */

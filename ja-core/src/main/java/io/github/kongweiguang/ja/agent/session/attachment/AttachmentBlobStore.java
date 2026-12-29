@@ -35,6 +35,21 @@ public interface AttachmentBlobStore extends AutoCloseable {
     Optional<byte[]> get(SessionKey sessionKey, String storageKey);
 
     /**
+     * Computes the deterministic storage key that {@link #put} assigns for
+     * {@code (sessionKey, objectId)}, enabling stateless cross-node lookup without a shared
+     * in-memory index.
+     *
+     * <p>Implementations must return {@link Optional#empty()} when {@code objectId} is invalid for
+     * the backend's key layout (such as blank, overlong, or containing traversal segments) rather
+     * than throwing.
+     *
+     * @param sessionKey owning tenant, user, and session identity
+     * @param objectId logical object identifier (such as {@link AttachmentRef#attachmentId()})
+     * @return deterministic storage key, or {@link Optional#empty()} when invalid
+     */
+    Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId);
+
+    /**
      * Deletes one attachment object owned by {@code sessionKey}.
      *
      * <p>Implementations must treat missing objects as an idempotent success.
@@ -43,6 +58,18 @@ public interface AttachmentBlobStore extends AutoCloseable {
      * @param storageKey opaque storage key previously returned by {@link #put}
      */
     void delete(SessionKey sessionKey, String storageKey);
+
+    /**
+     * Deletes every object owned by {@code sessionKey} whose logical object identifier starts with
+     * {@code objectIdPrefix}, leaving sibling objects, sessions, users, and tenants untouched.
+     *
+     * <p>Enables stateless prefix cleanup (for example {@code "out-"} tool outputs) when sharing
+     * one blob store with session media attachments.
+     *
+     * @param sessionKey owning tenant, user, and session identity
+     * @param objectIdPrefix non-blank prefix matching logical object identifiers to remove
+     */
+    void deleteByPrefix(SessionKey sessionKey, String objectIdPrefix);
 
     /**
      * Deletes every attachment object belonging to {@code sessionKey}.

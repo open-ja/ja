@@ -306,7 +306,7 @@ final class FinalizeRunPhase {
                                 segment.checkpoint.phase(),
                                 segment.run.state(),
                                 accountingCheckpoint,
-                                List.of()));
+                                List.of(), List.of()));
                     } catch (RuntimeException accountingError) {
                         LOGGER.warn(
                                 "Failed to persist consumed toolCalls accounting for run {} before "

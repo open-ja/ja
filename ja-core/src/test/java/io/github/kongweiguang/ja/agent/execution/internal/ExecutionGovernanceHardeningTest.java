@@ -66,8 +66,12 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
+import io.github.kongweiguang.ja.agent.store.StoredOperation;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -401,7 +405,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
 
         ToolBatchExecutor.IntentLifecycleListener cancellingListener =
                 new ToolBatchExecutor.IntentLifecycleListener() {
@@ -928,6 +932,27 @@ class ExecutionGovernanceHardeningTest {
             public Optional<CommitResult> admitChildRun(ChildRunAdmission admission) {
                 return store.admitChildRun(admission);
             }
+
+            @Override
+            public Optional<StoredOperation> findOperation(SessionKey key, String op) {
+                return store.findOperation(key, op);
+            }
+
+            @Override
+            public RunCommandAck enqueueCommand(RunCommand command) {
+                return store.enqueueCommand(command);
+            }
+
+            @Override
+            public List<RunCommand> pollPendingCommands(RunKey key, RunCommandKind kind, int limit) {
+                return store.pollPendingCommands(key, kind, limit);
+            }
+
+            @Override
+            public void markCommandsConsumed(
+                    RunKey key, ExecutionFence current, List<String> commandIds, Instant now) {
+                store.markCommandsConsumed(key, current, commandIds, now);
+            }
         };
         try (SegmentLease lease = new SegmentLease(
                 failingRenewStore,
@@ -938,7 +963,8 @@ class ExecutionGovernanceHardeningTest {
                 FIXED_CLOCK,
                 () -> {},
                 null,
-                metrics)) {
+                metrics,
+                null)) {
             assertFalse(lease.renewNow());
         }
         assertEquals(1, leaseFailures.get());
@@ -1058,7 +1084,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
         ToolIntent intentB = new ToolIntent(
                 runKey,
                 batchId,
@@ -1076,7 +1102,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
 
         ToolExecutionPolicy sequential = new ToolExecutionPolicy(
                 Duration.ofSeconds(30L), ToolExecutionMode.SEQUENTIAL, 1, 1);
@@ -1239,7 +1265,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
         ToolIntent persistenceIntent = new ToolIntent(
                 runKey,
                 batchId,
@@ -1258,7 +1284,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
         ToolBatchExecutor.IntentLifecycleListener listener =
                 new ToolBatchExecutor.IntentLifecycleListener() {
             @Override
@@ -1385,7 +1411,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
         ToolIntent intentB = new ToolIntent(
                 runKey,
                 batchId,
@@ -1403,7 +1429,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
 
         RunBudget budget = cancelPath
                 ? RunBudget.unlimited()
@@ -2071,7 +2097,7 @@ class ExecutionGovernanceHardeningTest {
                     step,
                     RunState.RUNNING,
                     stepCheckpoint,
-                    List.of())).run();
+                    List.of(), List.of())).run();
         }
         RunCheckpoint prepareCheckpoint = new RunCheckpoint(
                 runKey,
@@ -2117,7 +2143,7 @@ class ExecutionGovernanceHardeningTest {
                                 runningIntent.batchId(),
                                 runningIntent.callIndex(),
                                 attempt,
-                                List.of()));
+                                List.of(), true));
                     }
 
                     @Override
@@ -2250,7 +2276,7 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null,
                 BASE_TIME,
-                ToolOrigin.local());
+                ToolOrigin.local(), null);
     }
 
     private static ToolBatchExecutor.IntentLifecycleListener recordingOutcomeListener(
@@ -2361,7 +2387,7 @@ class ExecutionGovernanceHardeningTest {
                     step,
                     RunState.RUNNING,
                     stepCheckpoint,
-                    List.of())).run();
+                    List.of(), List.of())).run();
         }
         RunCheckpoint prepareCheckpoint = new RunCheckpoint(
                 runKey,
@@ -2621,7 +2647,7 @@ class ExecutionGovernanceHardeningTest {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 callModelCp,
-                List.of())).run();
+                List.of(), List.of())).run();
         SessionEntry assistantEntry = SessionEntry.message(
                 "asst-" + runKey.runId(),
                 sessionKey.sessionId(),
@@ -2801,7 +2827,15 @@ class ExecutionGovernanceHardeningTest {
                         Duration.ofMinutes(5L),
                         8,
                         QueueDrainMode.ONE_AT_A_TIME,
-                        QueueDrainMode.ONE_AT_A_TIME),
+                        QueueDrainMode.ONE_AT_A_TIME,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(),
+                        2,
+                        null),
                 null,
                 OperationalMetrics.noop());
     }
@@ -2851,7 +2885,15 @@ class ExecutionGovernanceHardeningTest {
                         Duration.ofMinutes(5L),
                         8,
                         QueueDrainMode.ONE_AT_A_TIME,
-                        QueueDrainMode.ONE_AT_A_TIME),
+                        QueueDrainMode.ONE_AT_A_TIME,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        List.of(),
+                        2,
+                        null),
                 null,
                 metrics);
     }

@@ -57,15 +57,15 @@ class SubRunPolicyTest {
     /** Verifies constructor bounds reject negative limits and zero concurrency for enabled depth. */
     @Test
     void constructorRejectsInvalidBounds() {
-        assertInvalidArgument(() -> new SubRunPolicy(-1, 1, false, Set.of()));
-        assertInvalidArgument(() -> new SubRunPolicy(1, -1, false, Set.of()));
-        assertInvalidArgument(() -> new SubRunPolicy(1, 0, false, Set.of()));
-        assertInvalidArgument(() -> new SubRunPolicy(2, 0, true, Set.of()));
-        assertThrows(NullPointerException.class, () -> new SubRunPolicy(1, 1, false, null));
+        assertInvalidArgument(() -> new SubRunPolicy(-1, 1, false, Set.of(), true));
+        assertInvalidArgument(() -> new SubRunPolicy(1, -1, false, Set.of(), true));
+        assertInvalidArgument(() -> new SubRunPolicy(1, 0, false, Set.of(), true));
+        assertInvalidArgument(() -> new SubRunPolicy(2, 0, true, Set.of(), true));
+        assertThrows(NullPointerException.class, () -> new SubRunPolicy(1, 1, false, null, true));
 
-        assertDoesNotThrow(() -> new SubRunPolicy(0, 0, false, Set.of()));
-        assertDoesNotThrow(() -> new SubRunPolicy(0, 3, true, Set.of("read")));
-        assertDoesNotThrow(() -> new SubRunPolicy(1, 1, true, Set.of("read")));
+        assertDoesNotThrow(() -> new SubRunPolicy(0, 0, false, Set.of(), true));
+        assertDoesNotThrow(() -> new SubRunPolicy(0, 3, true, Set.of("read"), true));
+        assertDoesNotThrow(() -> new SubRunPolicy(1, 1, true, Set.of("read"), true));
     }
 
     /** Verifies explicit allowlists filter tools and defensive copying prevents caller mutation. */
@@ -74,7 +74,7 @@ class SubRunPolicyTest {
         Set<String> mutable = new HashSet<>();
         mutable.add("read");
         mutable.add("search");
-        SubRunPolicy policy = new SubRunPolicy(2, 4, false, mutable);
+        SubRunPolicy policy = new SubRunPolicy(2, 4, false, mutable, true);
 
         mutable.add("write");
         mutable.remove("read");
@@ -90,13 +90,13 @@ class SubRunPolicyTest {
                 () -> policy.allowedTools().add("write"));
         assertThrows(
                 NullPointerException.class,
-                () -> new SubRunPolicy(2, 4, false, Set.of("read", null)));
+                () -> new SubRunPolicy(2, 4, false, Set.of("read", null), true));
     }
 
     /** Verifies custom depth and concurrency limits are enforced independently. */
     @Test
     void customPolicyEnforcesBothLimits() {
-        SubRunPolicy policy = new SubRunPolicy(1, 2, true, Set.of("read"));
+        SubRunPolicy policy = new SubRunPolicy(1, 2, true, Set.of("read"), true);
 
         assertTrue(policy.inheritAttachments());
         assertDoesNotThrow(() -> policy.validateSpawn(1, 0));

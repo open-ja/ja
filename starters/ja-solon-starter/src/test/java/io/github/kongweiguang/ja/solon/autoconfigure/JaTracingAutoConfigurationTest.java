@@ -24,6 +24,7 @@ class JaTracingAutoConfigurationTest {
     @Test
     void registersOtelBridgeWhenTracingEnabled() {
         Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
         props.setProperty("ja.agent.observability.tracing-enabled", "true");
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
@@ -42,7 +43,9 @@ class JaTracingAutoConfigurationTest {
     /** Backs off when tracing is disabled or observability is disabled. */
     @Test
     void backsOffWhenTracingOrObservabilityDisabled() {
-        AppContext defaultCtx = new AppContext(new Props());
+        Props defaultProps = new Props();
+        defaultProps.setProperty("ja.storage.mode", "ephemeral");
+        AppContext defaultCtx = new AppContext(defaultProps);
         JaSolonPlugin defaultPlugin = new JaSolonPlugin();
         defaultPlugin.start(defaultCtx);
         defaultCtx.start();
@@ -54,6 +57,7 @@ class JaTracingAutoConfigurationTest {
         }
 
         Props disabledProps = new Props();
+        disabledProps.setProperty("ja.storage.mode", "ephemeral");
         disabledProps.setProperty("ja.agent.observability.enabled", "false");
         disabledProps.setProperty("ja.agent.observability.tracing-enabled", "true");
         AppContext disabledCtx = new AppContext(disabledProps);
@@ -93,6 +97,7 @@ class JaTracingAutoConfigurationTest {
             }
         };
         Props props = new Props();
+        props.setProperty("ja.storage.mode", "ephemeral");
         props.setProperty("ja.agent.observability.tracing-enabled", "true");
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();

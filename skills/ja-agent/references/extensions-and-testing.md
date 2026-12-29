@@ -1,124 +1,41 @@
 <!-- @author kongweiguang -->
 
-# Ja 0.3.4 Extensions, `SKILL.md` Authoring & Testing
+# Ja 0.3.4 Storage, Sandboxes, Capabilities & Testing
 
-## 1. `SKILL.md` Authoring Spec (Lazy Loading)
+## 1. Storage Modules (`storage/`)
 
-Ja injects only `<available_skills>` (`name` + `description`, capped at **`16,384` chars**). Models call read-only `read_skill(name)` (`prunable = false`) on demand.
+- **`ja-store-local`** (`io.github.kongweiguang.ja.store.local`):
+  - `LocalStorageBundle.open(Path dataDir)` wires `sessions/` (`JsonlAgentStore`), `blobs/` (`LocalFileAttachmentBlobStore`), and `tool-outputs/` (`LocalFileToolOutputStore`).
+  - `LocalPathHasher` uses single length-prefixed 64-char SHA-256 directories (`{sha256(len:tenant|len:user|len:session)}/`) to stay safe under Windows `MAX_PATH`.
+- **`ja-store-jdbc`** (`io.github.kongweiguang.ja.store.jdbc`):
+  - Clean-slate **12-table** schema (`ja_schema_version` + 11 store tables: `ja_session`, `ja_entry`, `ja_attachment`, `ja_operation`, `ja_run`, `ja_checkpoint`, `ja_tool_intent`, `ja_suspension`, `ja_suspension_item`, `ja_run_event`, `ja_run_command`).
+  - Zero DB BLOB columns (`ja_attachment.storage_key VARCHAR(512) NOT NULL` only).
+  - Scalar `estimated_cost_currency` / `estimated_cost_amount` + `idx_ja_run_cost` on `ja_run`.
+  - `FOR UPDATE SKIP LOCKED` on both `ja_session` and `ja_run` for PostgreSQL and MySQL.
+  - Zero legacy `first_entry_id` migrations.
+- **`ja-blob-s3`** (`io.github.kongweiguang.ja.blob.s3`):
+  - `S3AttachmentBlobStore` (AWS SDK v2 `2.28.22` + `url-connection-client`) implementing `resolveStorageKey`, `deleteByPrefix`, SHA-256 integrity, and `maxObjectBytes` verification.
 
-```text
-skills/
-├── refund-sop/
-│   ├── SKILL.md       # Skill boundary (sibling files are not scanned as separate skills)
-│   └── examples.md
-└── quick-guide.md     # Root-level *.md files also supported
-```
+## 2. Sandbox Modules (`sandbox/`)
 
-```markdown
----
-name: refund-sop
-description: Standard operating procedure and risk rules for order refunds.
-tags:
-  - order
-  - refund
-disable-model-invocation: false
----
+- **`ja-sandbox-core`** (`io.github.kongweiguang.ja.sandbox`): `SandboxProvider`, `SandboxExtension(provider)`, `LocalSandboxProvider.sandboxed(...)` / `.rooted(...)`, `ManagedSandboxProvider` (`destroyOnClose(boolean)`), and atomic `SandboxStateStore.putIfAbsent(...)` / `deleteIfMatches(...)`.
+- **`ja-sandbox-docker`** (`io.github.kongweiguang.ja.sandbox.docker`): `DockerSandboxProvider`, `DockerSandboxBackend`, `DockerSecurityPolicy` (`--cap-drop=ALL`, `no-new-privileges`, `--pids-limit=256`, `network=none` default).
+- **`ja-sandbox-k8s`** (`io.github.kongweiguang.ja.sandbox.k8s`): Fabric8 `6.13.4` `KubernetesSandboxProvider.create(...)` and `KubernetesSandboxBackend` (no `docker.sock` exposure).
 
-# Order Refund SOP
+## 3. Capability Modules (`capabilities/`)
 
-1. Always call `query_order` first to verify order status.
-2. Refunds above 500 require human approval.
-```
+- **`ja-skills`** (`io.github.kongweiguang.ja.skills`): Lazy `SKILL.md` catalog (`<= 16,384` chars injected), `read_skill` tool (`prunable = false`), `SkillScope`, `SkillsExtension.scoped(...)`, strict YAML frontmatter (`name`, `description`, optional `tags`, kebab-case `disable-model-invocation`).
+- **`ja-skills-jdbc`** (`io.github.kongweiguang.ja.skills.jdbc`): Single-table `ja_skill` (`updated_at_ms BIGINT NOT NULL`), `JdbcSkillSchema.install(ds)` / `ddlScript(Dialect)`, `JdbcSkillSource`, separate `JdbcSkillWriter`.
+- **`ja-mcp`** (`io.github.kongweiguang.ja.mcp`): Streamable HTTP & stdio `McpExtension`, `StdioMcpClient`, `StreamableHttpMcpClient`, `McpEndpointPolicy`, `DispatchState` / `OUTCOME_UNKNOWN`, `onSnapshotChanged`.
+- **`ja-observability`** (`io.github.kongweiguang.ja.observability`): `JaObservability.create(meterRegistry, observationRegistry, options)` (**37** low-cardinality Micrometer metrics + **7** `Observation` spans + optional `OtelExecutionTraceBridge`). Wire **both** `.middleware(obs)` and `.operationalMetrics(obs.metrics())`.
+- **`ja-redis`** (`io.github.kongweiguang.ja.redis`): Jedis `5.2.0` cluster module:
+  - `RedisOptions`: URI or host/port/TLS/password/prefix/pool/permitTTL config with redacted `toString()`.
+  - `RedisLiveEventChannel`: Pub/Sub fan-out with `JedisPubSubBridge` (`disconnect()` + `onUnsubscribe` reconciliation + PING watchdog).
+  - `RedisExecutionAdmission`: Redis server `TIME` Lua + `EVALSHA` distributed semaphore with O(1) `activeLocalRuns()` / `activeLocalTools()`.
 
-Exact constraints (`SkillDescriptor` / `SkillMarkdownParser` / `SkillDocument`):
-- Must open and close with standalone `---` lines.
-- `name` (required): ASCII lowercase kebab-case `[a-z0-9]+(?:-[a-z0-9]+)*`, max **64** chars.
-- `description` (required): non-blank string, max **1,024** chars.
-- `tags` (optional): array of non-blank strings.
-- `disable-model-invocation` (optional): strict boolean (**kebab-case, NOT camelCase**), default `false`.
-- Limits: max **1 MiB** UTF-8 file (body max `1,000,000` chars), strict UTF-8, **no YAML aliases**, max depth `20`, `2,048` tokens, `128` object fields, `256` array elements, `16 KiB` scalar.
+## 4. Deterministic Testing (`ja-testkit`)
 
-## 2. Companion Modules
-
-```java
-// JDBC AgentStore (ja_schema_version + 10 tables; PG16 / MySQL 8.4 utf8mb4_0900_bin / H2)
-// Pre-1.0 ja_run.first_entry_id migration:
-//   PG/H2: ALTER TABLE ja_run ALTER COLUMN first_entry_id DROP NOT NULL
-//   MySQL: ALTER TABLE ja_run MODIFY COLUMN first_entry_id VARCHAR(128) NULL
-// AgentRuntime calls reconcileOpenChildWaits() on startup even when autoRecovery=false.
-JdbcAgentSchema.install(dataSource);
-String agentDdl = JdbcAgentSchema.ddlScript(JdbcDialect.POSTGRESQL);
-JdbcAgentStore store = new JdbcAgentStore(dataSource);
-
-// MCP (Streamable HTTP / stdio; redirects disabled by default; optional McpEndpointPolicy SSRF guard;
-//      requiresApproval=true by default; DispatchState/OUTCOME_UNKNOWN; tool origin is ToolOrigin.Mcp)
-McpExtension mcp = new McpExtension(new McpServerConfig("docs", URI.create("https://mcp.example.com/mcp")));
-mcp.onSnapshotChanged(() -> log.info("MCP refreshed"));
-
-// Single-tenant Skills (sourceId required; higher priority wins on name collision)
-SkillsExtension skills = new SkillsExtension(new SkillCatalog(
-        new FileSystemSkillSource("fs", Path.of("skills"), 100),
-        new ClasspathSkillSource("cp", "skills", 0, "refund-sop")));
-skills.onSnapshotChanged(() -> log.info("Skills refreshed"));
-
-// Multi-tenant JDBC Skills (ja_schema_version + ja_skill; note JdbcSkillSchema.Dialect vs JdbcDialect!)
-// SkillScope segments reject leading/trailing whitespace and NUL chars.
-JdbcSkillSchema.install(dataSource);
-String skillDdl = JdbcSkillSchema.ddlScript(JdbcSkillSchema.Dialect.POSTGRESQL);
-SkillScope scope = SkillScope.forTenant("tenant-acme");
-JdbcSkillWriter skillWriter = new JdbcSkillWriter(dataSource, scope);
-SkillDescriptor desc = new SkillDescriptor(
-        "refund-sop", "Acme refund SOP", "admin-portal",
-        List.of("order", "refund"), false, "jdbc://tenant-acme/refund-sop");
-skillWriter.save(new SkillDocument(desc, "# Acme Refund SOP\n\nRequire manager approval above 200."));
-
-var builtin = new ClasspathSkillSource("builtin", "skills", 0, "refund-sop");
-var cache = new ConcurrentHashMap<String, SkillCatalog>();
-SkillsExtension scopedSkills = SkillsExtension.scoped(sessionKey ->
-        cache.computeIfAbsent(sessionKey.tenantId(), tenantId ->
-                new SkillCatalog(new JdbcSkillSource(dataSource, SkillScope.forTenant(tenantId), 100), builtin)));
-
-// Pure-JDK Local Workspace (SANDBOXED/ROOTED; maxScannedEntries=10_000; commands off by default;
-//   tools: list_files, read_file, write_file, delete_file, optional execute_command)
-var workspace = LocalWorkspaceProvider.sandboxed(Path.of(".ja-workspaces"), WorkspacePolicy.defaults());
-WorkspaceExtension workspaceExt = new WorkspaceExtension(workspace);
-
-// Docker Sandbox (DockerSecurityPolicy: --cap-drop=ALL, no-new-privileges, --pids-limit=256, network=none)
-var docker = new DockerWorkspaceProvider(DockerSandboxOptions.builder("alpine:3.20").build());
-WorkspaceExtension dockerExt = new WorkspaceExtension(docker);
-
-// Micrometer Observability (37 metrics: wire BOTH middleware and operationalMetrics)
-ObservabilityMiddleware observability = JaObservability.create(
-        meterRegistry, ObservationRegistry.NOOP, JaObservabilityOptions.defaults());
-// On AgentRuntime.Builder:
-//   .middleware(observability)
-//   .operationalMetrics(observability.metrics())
-//   .traceBridge(JaObservability.otelTraceBridge())
-```
-
-## 3. Deterministic Testing (`ScriptedModelScenario`, `MockModelProvider` & `ja-agent-testkit`)
-
-`MockModelProvider` drains all queued steps in a **single** `stream(...)` call, so use `ScriptedModelScenario` (`ja-agent-testkit`, `<scope>test</scope>`) for multi-turn tool-call loops:
-
-```java
-ScriptedModelScenario scenario = new ScriptedModelScenario()
-        .respondToolCall("c1", "query_order", JsonObject.builder().put("orderId", "ORD-1024").build())
-        .respondText("Order ORD-1024 is paid.");
-
-try (OkHttpTransport transport = new OkHttpTransport();
-     AgentRuntime runtime = Ja.agent()
-             .model(ModelRef.mock("test-model"))
-             .providerRegistry(ProviderRegistry.createDefault(
-                     transport, new JacksonJsonCodec(), Credentials.fromEnvironment(), RetryPolicy.none())
-                     .register(scenario))
-             .toolsFromObject(new OrderTools())
-             .build()) {
-    var result = runtime.openSession().prompt("Check ORD-1024").result().toCompletableFuture().join();
-    scenario.assertRequestCount(2);
-    assertThat(result.state()).isEqualTo(RunState.COMPLETED);
-    assertThat(result.finalMessage()).isNotNull();
-    assertThat(result.finalMessage().text()).isEqualTo("Order ORD-1024 is paid.");
-}
-```
-
-Use `ja-agent-testkit` (`<scope>test</scope>`) for `ScriptedModelScenario`, `RecordingTool`, `ApprovalScenario` (`awaitSuspended`, `approveAll`, `denyAll`, `submitInput`), `ManualClock`, `FaultInjectingStore`, `AgentEventAssertions`, and `StoreContract`.
+`io.github.kongweiguang:ja-testkit:0.3.4` (`<scope>test</scope>`, package `io.github.kongweiguang.ja.testkit`) provides:
+- `ScriptedModelScenario` (multi-turn tool-call scripts)
+- `RecordingTool`, `ApprovalScenario`, `ManualClock`, `FaultInjectingStore`, `AgentEventAssertions`
+- `StoreContract`, `RunCommandStoreContract`, `ExternalSuspensionStoreContract`

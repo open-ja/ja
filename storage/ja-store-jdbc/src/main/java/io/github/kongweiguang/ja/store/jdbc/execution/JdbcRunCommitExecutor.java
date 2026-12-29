@@ -207,6 +207,10 @@ public final class JdbcRunCommitExecutor {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.targetPhase());
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
+        // Stamp consumed durable commands inside the same transaction as the turn/phase advancement.
+        if (!c.consumedCommandIds().isEmpty()) {
+            JdbcRunCommandDao.markConsumedByIds(connection, run.key(), c.consumedCommandIds(), now);
+        }
         RunAccounting accounting = c.checkpoint().accounting()
                 .withToolCallsAtLeast(run.accounting().toolCalls());
         RunCheckpoint checkpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
@@ -869,6 +873,12 @@ public final class JdbcRunCommitExecutor {
             throw JaException.invalidArgument("FinishRun requires a terminal target run state");
         }
         run.state().transitionTo(requested.state());
+        if (requested.state() == RunState.COMPLETED
+                && JdbcRunCommandDao.hasPendingSteerOrFollowUp(connection, run.key())) {
+            throw new SessionConflictException(
+                    session.sessionId(),
+                    RunTransitionRules.PENDING_COMMANDS_CONFLICT_PREFIX + run.runId());
+        }
         RunCheckpoint activeCheckpoint = checkpointDao.find(connection, run.key()).orElse(null);
         if (activeCheckpoint != null && activeCheckpoint.batchId() != null) {
             RunTransitionRules.verifyNoUnresolvedInFlightIntents(

@@ -77,30 +77,41 @@ public final class LocalPathHasher {
     }
 
     /**
-     * Builds the relative slash-separated session partition prefix
-     * {@code {sha256(tenant)}/{sha256(user)}/{sha256(session)}/}.
+     * Computes the single length-prefixed SHA-256 digest identifying a session partition without
+     * nesting three 64-character hash directories (which risks Windows {@code MAX_PATH} exhaustion).
+     */
+    private static String sessionHash(SessionKey sessionKey) {
+        String tenantId = sessionKey.tenantId();
+        String userId = sessionKey.userId();
+        String sessionId = sessionKey.sessionId();
+        return sha256Hex(
+                tenantId.length()
+                        + ":"
+                        + tenantId
+                        + "|"
+                        + userId.length()
+                        + ":"
+                        + userId
+                        + "|"
+                        + sessionId.length()
+                        + ":"
+                        + sessionId);
+    }
+
+    /**
+     * Builds the relative slash-separated single-hash session partition prefix
+     * {@code {sha256(len:tenant|len:user|len:session)}/}.
      */
     public static String sessionRelativePrefix(SessionKey sessionKey) {
         Objects.requireNonNull(sessionKey, "sessionKey");
-        return sha256Hex(sessionKey.tenantId())
-                + '/'
-                + sha256Hex(sessionKey.userId())
-                + '/'
-                + sha256Hex(sessionKey.sessionId())
-                + '/';
+        return sessionHash(sessionKey) + '/';
     }
 
-    /** Resolves the session directory strictly inside {@code root}. */
+    /** Resolves the single-hash session directory strictly inside {@code root}. */
     public static Path sessionDirectory(Path root, SessionKey sessionKey) {
         Objects.requireNonNull(root, "root");
         Objects.requireNonNull(sessionKey, "sessionKey");
-        return resolveInside(
-                root,
-                sha256Hex(sessionKey.tenantId())
-                        + '/'
-                        + sha256Hex(sessionKey.userId())
-                        + '/'
-                        + sha256Hex(sessionKey.sessionId()));
+        return resolveInside(root, sessionHash(sessionKey));
     }
 
     /**

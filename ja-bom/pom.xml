@@ -12,7 +12,7 @@
 
     <name>Ja BOM</name>
     <description>Bill of Materials managing aligned versions of Ja library artifacts only.</description>
-    <url>https://github.com/kongweiguang/Ja</url>
+    <url>https://github.com/open-ja/ja</url>
     <inceptionYear>2026</inceptionYear>
 
     <licenses>
@@ -35,9 +35,9 @@
     </developers>
 
     <scm>
-        <connection>scm:git:https://github.com/kongweiguang/Ja.git</connection>
-        <developerConnection>scm:git:ssh://git@github.com/kongweiguang/Ja.git</developerConnection>
-        <url>https://github.com/kongweiguang/Ja</url>
+        <connection>scm:git:https://github.com/open-ja/ja.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/open-ja/ja.git</developerConnection>
+        <url>https://github.com/open-ja/ja</url>
         <tag>v0.3.4</tag>
     </scm>
 
@@ -106,6 +106,11 @@
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
                 <artifactId>ja-observability</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.kongweiguang</groupId>
+                <artifactId>ja-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

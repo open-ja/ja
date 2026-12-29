@@ -21,8 +21,7 @@ import org.noear.solon.core.AppContext;
 import org.noear.solon.core.Props;
 
 /**
- * Verifies the Solon {@link ModelRouteResolver} adapter delegates to core routing and rejects
- * obsolete endpoint properties during property binding.
+ * Verifies the Solon {@link ModelRouteResolver} adapter delegates to core routing.
  *
  * @author kongweiguang
  */
@@ -138,6 +137,7 @@ class ModelRouteResolverTest {
 
         AppContext ctx = new AppContext();
         ctx.cfg().putAll(props);
+        ctx.cfg().setProperty("ja.storage.mode", "ephemeral");
         Deque<AutoCloseable> owned = new ArrayDeque<>();
         try {
             JaAutoConfiguration.initialize(ctx, owned);
@@ -214,53 +214,6 @@ class ModelRouteResolverTest {
         assertThatThrownBy(() -> ModelRouteResolver.resolveSummary(changedGemini, geminiOpaque))
                 .isInstanceOf(io.github.kongweiguang.ja.ai.error.JaException.class)
                 .hasMessageContaining("opaque Gemini endpoint");
-    }
-
-    /** Fails fast during {@link JaProperties#bindPrefix(Props)} for removed keys, even when blank. */
-    @Test
-    void rejectsObsoleteRoutingPropertiesViaBindPrefix() {
-        List<String> relativeKeys = List.of(
-                "model.endpoint",
-                "compaction.summary.model-endpoint",
-                "compaction.summary.modelEndpoint");
-        List<String> values = List.of("https://api.deepseek.com/v1", "", "   ");
-        for (String relativeKey : relativeKeys) {
-            String fullKey = "ja.agent." + relativeKey;
-            String replacement = relativeKey.startsWith("compaction.summary.")
-                    ? "ja.agent.compaction.summary.model-base-url"
-                    : "ja.agent.model.base-url";
-            for (String value : values) {
-                Props scoped = new Props();
-                scoped.setProperty(relativeKey, value);
-                assertThatThrownBy(() -> JaProperties.bindPrefix(scoped))
-                        .isInstanceOf(IllegalArgumentException.class)
-                        .hasMessage("Property '" + fullKey + "' was removed in Ja 1.0; use '"
-                                + replacement + "' instead");
-            }
-        }
-    }
-
-    /** Fails fast during {@link JaProperties#bind(Props)} for removed keys, even when blank. */
-    @Test
-    void rejectsObsoleteRoutingPropertiesAtStartup() {
-        List<String> obsolete = List.of(
-                "ja.agent.model.endpoint",
-                "ja.agent.compaction.summary.model-endpoint",
-                "ja.agent.compaction.summary.modelEndpoint");
-        List<String> values = List.of("https://api.deepseek.com/v1", "", "   ");
-        for (String key : obsolete) {
-            String replacement = key.startsWith("ja.agent.compaction.summary.")
-                    ? "ja.agent.compaction.summary.model-base-url"
-                    : "ja.agent.model.base-url";
-            for (String value : values) {
-                Props props = new Props();
-                props.setProperty(key, value);
-                assertThatThrownBy(() -> JaProperties.bind(props))
-                        .isInstanceOf(IllegalArgumentException.class)
-                        .hasMessage("Property '" + key + "' was removed in Ja 1.0; use '"
-                                + replacement + "' instead");
-            }
-        }
     }
 
     private static JaProperties.ModelProperties geminiOpaqueProps() {

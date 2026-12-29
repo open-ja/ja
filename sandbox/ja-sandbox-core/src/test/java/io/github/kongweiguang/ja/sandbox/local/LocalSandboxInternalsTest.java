@@ -257,9 +257,6 @@ class LocalSandboxInternalsTest {
         assertThrows(IllegalArgumentException.class, () -> SandboxPolicy.builder().maxScannedEntries(0).build());
         assertTrue(!SandboxPolicy.defaults().fingerprint()
                 .equals(SandboxPolicy.defaults().toBuilder().maxScannedEntries(50).build().fingerprint()));
-        SandboxPolicy legacy = new SandboxPolicy(
-                1024L, 1024L, 10, false, java.time.Duration.ofSeconds(5L), 4096);
-        assertEquals(SandboxPolicy.DEFAULT_MAX_SCANNED_ENTRIES, legacy.maxScannedEntries());
     }
 
     private static ToolCallContext context(SessionKey sessionKey) {

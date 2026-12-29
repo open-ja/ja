@@ -32,17 +32,6 @@ import java.util.Objects;
  * @author kongweiguang
  */
 final class JdbcSchemaCatalog {
-    /**
-     * Removed {@code 0.3.x} table names that must never coexist with the clean-slate 1.0 schema.
-     */
-    static final List<String> LEGACY_TABLES = List.of(
-            "ja_session_entry",
-            "ja_session_operation",
-            "ja_session_run",
-            "ja_approval_batch",
-            "ja_approval_request",
-            "ja_session_attachment");
-
     private static final int COMPONENT_WIDTH = 64;
     private static final int TENANT_ID_WIDTH = 128;
     private static final int USER_ID_WIDTH = 128;
@@ -63,6 +52,7 @@ final class JdbcSchemaCatalog {
     private static final int KIND_WIDTH = 64;
     private static final int CODE_WIDTH = 64;
     private static final int ACTOR_WIDTH = 128;
+    private static final int CURRENCY_WIDTH = 16;
     private static final int TITLE_WIDTH = 255;
     private static final int MIME_WIDTH = 128;
     private static final int FILE_NAME_WIDTH = 255;
@@ -143,9 +133,11 @@ final class JdbcSchemaCatalog {
             varchar("output_contract_fingerprint", FINGERPRINT_WIDTH, true),
             largeJson("profile_json", false),
             largeJson("accounting_json", false),
+            varchar("estimated_cost_currency", CURRENCY_WIDTH, true),
+            decimal("estimated_cost_amount", true),
             largeJson("terminal_result_json", true),
             varchar("error_code", CODE_WIDTH, true),
-            largeJson("error_message", true),
+            largeText("error_message", true),
             largeJson("cancellation_json", true),
             bigint("created_at_ms", false),
             bigint("updated_at_ms", false),
@@ -182,7 +174,7 @@ final class JdbcSchemaCatalog {
             varchar("replay_policy", STATE_WIDTH, false),
             largeJson("result_json", true),
             varchar("resolution_actor", ACTOR_WIDTH, true),
-            largeJson("resolution_reason", true),
+            largeText("resolution_reason", true),
             largeJson("tool_origin_json", true),
             bigint("created_at_ms", false),
             bigint("updated_at_ms", false));
@@ -240,7 +232,7 @@ final class JdbcSchemaCatalog {
             varchar("operation_key", OPERATION_KEY_WIDTH, false),
             largeJson("payload_json", true),
             varchar("actor", ACTOR_WIDTH, true),
-            largeJson("reason", true),
+            largeText("reason", true),
             bigint("created_at_ms", false),
             bigint("consumed_at_ms", true));
 
@@ -319,7 +311,10 @@ final class JdbcSchemaCatalog {
                                             "parent_session_id", "parent_run_id")),
                             new IndexSpec(
                                     "idx_ja_run_session_state",
-                                    List.of("tenant_id", "user_id", "session_id", "run_state")))),
+                                    List.of("tenant_id", "user_id", "session_id", "run_state")),
+                            new IndexSpec(
+                                    "idx_ja_run_cost",
+                                    List.of("estimated_cost_currency", "estimated_cost_amount")))),
             new TableSpec(
                     CHECKPOINT_TABLE,
                     CHECKPOINT_COLUMNS,
@@ -424,7 +419,7 @@ final class JdbcSchemaCatalog {
         script.append("-- Component: ").append(COMPONENT)
                 .append(", schema_version: ").append(CURRENT_SCHEMA_VERSION).append("\n\n");
         for (TableSpec table : TABLES) {
-            String createSql = createTableSql(dialect, false, table.name());
+            String createSql = createTableSql(dialect, table.name());
             script.append(stripTrailingNewline(createSql)).append(";\n\n");
         }
         for (TableSpec table : TABLES) {
@@ -451,7 +446,7 @@ final class JdbcSchemaCatalog {
     /**
      * Builds one {@code CREATE TABLE IF NOT EXISTS} DDL statement for the selected dialect.
      */
-    static String createTableSql(JdbcDialect dialect, boolean h2PostgresMode, String table) {
+    static String createTableSql(JdbcDialect dialect, String table) {
         Objects.requireNonNull(dialect, "dialect");
         TableSpec spec = TABLES_BY_NAME.get(table);
         if (spec == null) {
@@ -491,7 +486,8 @@ final class JdbcSchemaCatalog {
      *
      * <p>Each {@code VARCHAR(N)} counts {@code 4 * N + 2} bytes (4 bytes per {@code utf8mb4}
      * code point plus the 2-byte length prefix), {@code BIGINT} counts 8 bytes, {@code INT} counts
-     * 4 bytes, and every nullable column adds 1 null-indicator byte.
+     * 4 bytes, {@code DECIMAL(32, 12)} counts 15 bytes, and every nullable column adds 1
+     * null-indicator byte.
      */
     static Map<String, Integer> mysqlIndexKeyByteLengths() {
         Map<String, Integer> lengths = new LinkedHashMap<>();
@@ -527,7 +523,8 @@ final class JdbcSchemaCatalog {
                 case VARCHAR -> column.width() * JdbcDialect.MYSQL_UTF8MB4_BYTES_PER_CHAR + 2;
                 case BIGINT -> 8;
                 case INT -> 4;
-                case LARGE_JSON -> throw new IllegalStateException(
+                case DECIMAL -> 15;
+                case LARGE_TEXT -> throw new IllegalStateException(
                         "Unbounded column cannot be indexed without prefix: "
                                 + table.name() + "." + name);
                 default -> throw new IllegalStateException(
@@ -597,8 +594,16 @@ final class JdbcSchemaCatalog {
         return new ColumnSpec(name, ColumnKind.INT, 0, nullable, false, null);
     }
 
+    private static ColumnSpec decimal(String name, boolean nullable) {
+        return new ColumnSpec(name, ColumnKind.DECIMAL, 0, nullable, false, null);
+    }
+
+    private static ColumnSpec largeText(String name, boolean nullable) {
+        return new ColumnSpec(name, ColumnKind.LARGE_TEXT, 0, nullable, false, null);
+    }
+
     private static ColumnSpec largeJson(String name, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.LARGE_JSON, 0, nullable, false, null);
+        return largeText(name, nullable);
     }
 
     private static ForeignKeySpec sameNameFk(
@@ -614,7 +619,8 @@ final class JdbcSchemaCatalog {
         VARCHAR,
         BIGINT,
         INT,
-        LARGE_JSON
+        DECIMAL,
+        LARGE_TEXT
     }
 
     /** Declarative column specification shared by DDL generation, verification, and key sizing. */
@@ -638,7 +644,8 @@ final class JdbcSchemaCatalog {
                 case VARCHAR -> "VARCHAR(" + width + ")";
                 case BIGINT -> "BIGINT";
                 case INT -> "INT";
-                case LARGE_JSON -> dialect.largeJsonType();
+                case DECIMAL -> "DECIMAL(32, 12)";
+                case LARGE_TEXT -> dialect.largeJsonType();
                 default -> throw new IllegalStateException("Unexpected column kind: " + kind);
             };
         }

@@ -23,7 +23,7 @@ class ProcessDockerCliRunnerTest {
     @Test
     void dockerCliResultSupportsSixArgConstructorAndTracksStdinError() {
         DockerCliRunner.DockerCliResult clean = new DockerCliRunner.DockerCliResult(
-                0, new byte[0], new byte[0], false, false, Duration.ofMillis(5L));
+                0, new byte[0], new byte[0], false, false, Duration.ofMillis(5L), null);
         assertNull(clean.stdinError());
         assertFalse(clean.hasStdinError());
 

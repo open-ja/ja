@@ -937,7 +937,7 @@ public final class ToolBatchPreflight {
                 null,
                 null,
                 now,
-                origin);
+                origin, null);
     }
 
     /** Creates one already-closed preflight {@link ToolIntent} carrying its safe error result. */
@@ -972,7 +972,7 @@ public final class ToolBatchPreflight {
                 PREFLIGHT_ACTOR,
                 message,
                 now,
-                origin);
+                origin, null);
         return new PreparedCall(intent, null);
     }
 

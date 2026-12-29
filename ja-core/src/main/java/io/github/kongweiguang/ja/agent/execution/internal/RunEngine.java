@@ -55,6 +55,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -146,95 +147,8 @@ public final class RunEngine {
             Supplier<ToolCatalog> toolCatalogSupplier,
             ToolOutputProjector outputProjector,
             List<OutputGuardrail> outputGuardrails,
-            int maxOutputGuardRetries) {
-        /** Backward-compatible constructor defaulting queue bounds to {@link PendingQueuePolicy#defaults()}. */
-        public Dependencies(
-                SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
-                ProviderRegistry providerRegistry, ModelRouter modelRouter, RequestPlanner requestPlanner,
-                ContextManager contextManager, CompactionStrategy compactionStrategy, ContextPolicy contextPolicy,
-                ToolBatchPreflight toolBatchPreflight, ToolBatchExecutor toolBatchExecutor,
-                StructuredOutputCoordinator structuredOutputCoordinator, List<AgentMiddleware> middlewares,
-                ApprovalPolicy approvalPolicy, CostEstimator costEstimator,
-                ExecutionAdmission executionAdmission, ExecutionTraceBridge traceBridge,
-                Clock clock, Duration leaseDuration, int maxTurns,
-                QueueDrainMode steeringMode, QueueDrainMode followUpMode) {
-            this(sessionStore, runExecutionStore, suspensionStore, providerRegistry, modelRouter,
-                    requestPlanner, contextManager, compactionStrategy, contextPolicy, toolBatchPreflight,
-                    toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
-                    costEstimator, executionAdmission, traceBridge, clock, leaseDuration, maxTurns,
-                    steeringMode, followUpMode, PendingQueuePolicy.defaults());
-        }
-
-        /** Retains the original dependency signature with no live profile resolver. */
-        public Dependencies(
-                SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
-                ProviderRegistry providerRegistry, ModelRouter modelRouter, RequestPlanner requestPlanner,
-                ContextManager contextManager, CompactionStrategy compactionStrategy, ContextPolicy contextPolicy,
-                ToolBatchPreflight toolBatchPreflight, ToolBatchExecutor toolBatchExecutor,
-                StructuredOutputCoordinator structuredOutputCoordinator, List<AgentMiddleware> middlewares,
-                ApprovalPolicy approvalPolicy, CostEstimator costEstimator,
-                ExecutionAdmission executionAdmission, ExecutionTraceBridge traceBridge,
-                Clock clock, Duration leaseDuration, int maxTurns,
-                QueueDrainMode steeringMode, QueueDrainMode followUpMode,
-                PendingQueuePolicy pendingQueuePolicy) {
-            this(sessionStore, runExecutionStore, suspensionStore, providerRegistry, modelRouter,
-                    requestPlanner, contextManager, compactionStrategy, contextPolicy, toolBatchPreflight,
-                    toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
-                    costEstimator, executionAdmission, traceBridge, clock, leaseDuration, maxTurns,
-                    steeringMode, followUpMode, pendingQueuePolicy,
-                    null, ProfileCeiling.unrestricted(), null, new DefaultToolOutputProjector(),
-                    List.of(), 2);
-        }
-
-        /** Backward-compatible constructor defaulting {@code outputProjector} to {@link DefaultToolOutputProjector}. */
-        public Dependencies(
-                SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
-                ProviderRegistry providerRegistry, ModelRouter modelRouter, RequestPlanner requestPlanner,
-                ContextManager contextManager, CompactionStrategy compactionStrategy, ContextPolicy contextPolicy,
-                ToolBatchPreflight toolBatchPreflight, ToolBatchExecutor toolBatchExecutor,
-                StructuredOutputCoordinator structuredOutputCoordinator, List<AgentMiddleware> middlewares,
-                ApprovalPolicy approvalPolicy, CostEstimator costEstimator,
-                ExecutionAdmission executionAdmission, ExecutionTraceBridge traceBridge,
-                Clock clock, Duration leaseDuration, int maxTurns,
-                QueueDrainMode steeringMode, QueueDrainMode followUpMode,
-                PendingQueuePolicy pendingQueuePolicy,
-                RunProfileResolver profileResolver,
-                ProfileCeiling profileCeiling,
-                Supplier<ToolCatalog> toolCatalogSupplier) {
-            this(sessionStore, runExecutionStore, suspensionStore, providerRegistry, modelRouter,
-                    requestPlanner, contextManager, compactionStrategy, contextPolicy, toolBatchPreflight,
-                    toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
-                    costEstimator, executionAdmission, traceBridge, clock, leaseDuration, maxTurns,
-                    steeringMode, followUpMode, pendingQueuePolicy,
-                    profileResolver, profileCeiling, toolCatalogSupplier, new DefaultToolOutputProjector(),
-                    List.of(), 2);
-        }
-
-        /** Backward-compatible constructor defaulting output guardrails to empty and retries to 2. */
-        public Dependencies(
-                SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
-                ProviderRegistry providerRegistry, ModelRouter modelRouter, RequestPlanner requestPlanner,
-                ContextManager contextManager, CompactionStrategy compactionStrategy, ContextPolicy contextPolicy,
-                ToolBatchPreflight toolBatchPreflight, ToolBatchExecutor toolBatchExecutor,
-                StructuredOutputCoordinator structuredOutputCoordinator, List<AgentMiddleware> middlewares,
-                ApprovalPolicy approvalPolicy, CostEstimator costEstimator,
-                ExecutionAdmission executionAdmission, ExecutionTraceBridge traceBridge,
-                Clock clock, Duration leaseDuration, int maxTurns,
-                QueueDrainMode steeringMode, QueueDrainMode followUpMode,
-                PendingQueuePolicy pendingQueuePolicy,
-                RunProfileResolver profileResolver,
-                ProfileCeiling profileCeiling,
-                Supplier<ToolCatalog> toolCatalogSupplier,
-                ToolOutputProjector outputProjector) {
-            this(sessionStore, runExecutionStore, suspensionStore, providerRegistry, modelRouter,
-                    requestPlanner, contextManager, compactionStrategy, contextPolicy, toolBatchPreflight,
-                    toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
-                    costEstimator, executionAdmission, traceBridge, clock, leaseDuration, maxTurns,
-                    steeringMode, followUpMode, pendingQueuePolicy,
-                    profileResolver, profileCeiling, toolCatalogSupplier, outputProjector,
-                    List.of(), 2);
-        }
-
+            int maxOutputGuardRetries,
+            ScheduledExecutorService leaseScheduler) {
         /** Validates required collaborators, fills safe defaults, and freezes middleware order. */
         public Dependencies {
             Objects.requireNonNull(sessionStore, "sessionStore");
@@ -364,31 +278,6 @@ public final class RunEngine {
             }
             return new PendingQueues(List.of(), drainFollowUp(followUpMode));
         }
-
-        /** Peeks pending live commands without removing them from bounded session queues. */
-        default PendingQueues peekPendingCommands(
-                QueueDrainMode steeringMode,
-                QueueDrainMode followUpMode,
-                boolean allowFollowUp,
-                boolean closeBoundaryIfEmpty) {
-            return drainPendingCommands(steeringMode, followUpMode, allowFollowUp, closeBoundaryIfEmpty);
-        }
-
-        /** Consumes previously peeked head messages after durable turn persistence succeeds. */
-        default void confirmPendingCommandsConsumed(int steeringCount, int followUpCount) {}
-
-        /** Reopens a closed acceptance boundary when finalization fails without committing. */
-        default void reopenPendingCommandBoundary() {}
-
-        /** Records an unresolved ambiguous turn commit for revision-based reconciliation on next load. */
-        default void deferPendingCommandAck(
-                long preCommitRevision,
-                int steeringCount,
-                int followUpCount,
-                boolean closedBoundary) {}
-
-        /** Reconciles any deferred ambiguous command acknowledgement against durable run revision. */
-        default void reconcilePendingCommandAck(long durableRevision, boolean terminal) {}
 
         /** Returns the active structured-output contract, or {@code null} when unconstrained. */
         OutputContract<?> outputContract();
@@ -522,7 +411,8 @@ public final class RunEngine {
                         () -> segmentCancel.cancel("Execution fence lost"),
                         intent -> segmentCancel.cancel(RunSupport.defaultReason(
                                 intent == null ? null : intent.reason(), "Cancellation requested")),
-                        operationalMetrics)) {
+                        operationalMetrics,
+                        deps.leaseScheduler())) {
             if (!lease.startEnsuringFreshLease()) {
                 if (RunSupport.isRecoverableAfterLeaseActivationFailure(deps, runKey, initialFence)) {
                     throw new SessionStorageException(

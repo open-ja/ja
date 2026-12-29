@@ -33,11 +33,11 @@ class JaJdbcStoreAutoConfigurationTest {
                     JaJdbcStoreAutoConfiguration.class,
                     JaAutoConfiguration.class));
 
-    /** Fails fast when {@code store.type=jdbc} is requested without a {@link DataSource} bean. */
+    /** Fails fast when {@code ja.storage.mode=jdbc} is requested without a {@link DataSource} bean. */
     @Test
     void failsFastWhenDataSourceMissing() {
         contextRunner
-                .withPropertyValues("ja.agent.store.type=jdbc")
+                .withPropertyValues("ja.storage.mode=jdbc")
                 .run(context -> {
                     assertThat(context).hasFailed();
                     assertThat(context.getStartupFailure())
@@ -51,8 +51,8 @@ class JaJdbcStoreAutoConfigurationTest {
         contextRunner
                 .withUserConfiguration(H2DataSourceConfiguration.class)
                 .withPropertyValues(
-                        "ja.agent.store.type=jdbc",
-                        "ja.agent.store.auto-install-schema=true",
+                        "ja.storage.mode=jdbc",
+                        "ja.storage.jdbc.auto-install-schema=true",
                         "ja.storage.local.dir=" + tempDir.resolve("data"))
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -63,7 +63,6 @@ class JaJdbcStoreAutoConfigurationTest {
                     assertThat(tempDir.resolve("data").resolve("blobs")).isDirectory();
                     JaProperties props = context.getBean(JaProperties.class);
                     assertThat(props.getAutoRecovery()).isNull();
-                    assertThat(props.resolveAutoRecovery()).isTrue();
                     assertThat(context.getBean(AgentRuntime.class).autoRecovery()).isTrue();
                 });
     }
@@ -74,8 +73,8 @@ class JaJdbcStoreAutoConfigurationTest {
         contextRunner
                 .withUserConfiguration(H2DataSourceConfiguration.class)
                 .withPropertyValues(
-                        "ja.agent.store.type=jdbc",
-                        "ja.agent.store.auto-install-schema=true",
+                        "ja.storage.mode=jdbc",
+                        "ja.storage.jdbc.auto-install-schema=true",
                         "ja.agent.auto-recovery=false",
                         "ja.storage.local.dir=" + tempDir.resolve("data"))
                 .run(context -> {
@@ -90,17 +89,17 @@ class JaJdbcStoreAutoConfigurationTest {
         contextRunner
                 .withUserConfiguration(H2DataSourceConfiguration.class)
                 .withPropertyValues(
-                        "ja.agent.store.type=jdbc",
+                        "ja.storage.mode=jdbc",
                         "ja.storage.local.dir=" + tempDir.resolve("data"))
                 .run(context -> assertThat(context).hasFailed());
     }
 
-    /** Host-defined AgentStore bean wins even when {@code store.type=jdbc} without DataSource. */
+    /** Host-defined AgentStore bean wins even when {@code ja.storage.mode=jdbc} without DataSource. */
     @Test
     void customAgentStoreWinsPrecedence() {
         contextRunner
                 .withUserConfiguration(CustomAgentStoreConfiguration.class)
-                .withPropertyValues("ja.agent.store.type=jdbc")
+                .withPropertyValues("ja.storage.mode=jdbc")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(AgentStore.class);

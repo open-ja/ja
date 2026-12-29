@@ -63,7 +63,7 @@ jobs:
       - name: Run PostgreSQL integration tests
         run: >-
           ./mvnw --batch-mode --no-transfer-progress
-          -pl extensions/ja-agent-store-jdbc,extensions/ja-agent-skills-jdbc -am verify
+          -pl storage/ja-store-jdbc,capabilities/ja-skills-jdbc -am verify
           -DskipUTs=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true
           -DfailIfNoTests=false -Dfailsafe.failIfNoSpecifiedTests=false
           '-Dit.test=ExternalJdbcDatabaseIT,ExternalJdbcSkillIT'
@@ -84,19 +84,19 @@ jobs:
           dialect = os.environ["JA_IT_DIALECT"]
           checks = [
               (
-                  Path("extensions/ja-agent-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.agent.store.jdbc.ExternalJdbcDatabaseIT.xml"),
-                  "io.github.kongweiguang.ja.agent.store.jdbc.ExternalJdbcDatabaseIT",
+                  Path("storage/ja-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT.xml"),
+                  "io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT",
                   8,
               ),
               (
-                  Path("extensions/ja-agent-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.agent.skills.jdbc.ExternalJdbcSkillIT.xml"),
-                  "io.github.kongweiguang.ja.agent.skills.jdbc.ExternalJdbcSkillIT",
+                  Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
+                  "io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT",
                   3,
               ),
           ]
           mysql_only = (
-              Path("extensions/ja-agent-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.agent.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
-              "io.github.kongweiguang.ja.agent.skills.jdbc.ExternalMysqlSkillCollationIT",
+              Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
+              "io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT",
               1,
           )
           if dialect == "MYSQL":
@@ -123,7 +123,59 @@ jobs:
               print(f"[{dialect}] {expected_name} {actual}")
           PY
 
-  mysql-it:
+  redis-it:
+    name: Redis 7 integration tests
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Make Maven Wrapper executable
+        run: chmod +x ./mvnw
+      - name: Run Redis integration tests
+        run: >-
+          ./mvnw --batch-mode --no-transfer-progress
+          -pl capabilities/ja-redis -am verify
+          -DskipUTs=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true
+          -DfailIfNoTests=false -Dfailsafe.failIfNoSpecifiedTests=false
+          -Dit.test=ExternalRedisIT
+          -Dja.redis.it.uri=redis://127.0.0.1:6379
+      - name: Assert Failsafe report
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path("capabilities/ja-redis/target/failsafe-reports/TEST-io.github.kongweiguang.ja.redis.ExternalRedisIT.xml")
+          expected_name = "io.github.kongweiguang.ja.redis.ExternalRedisIT"
+          assert report.is_file(), f"Failsafe report not found: {report}"
+          root = ET.parse(report).getroot()
+          assert root.attrib.get("name") == expected_name, root.attrib
+          actual = {
+              key: int(root.attrib.get(key, "0"))
+              for key in ("tests", "skipped", "failures", "errors")
+          }
+          assert (
+              actual["tests"] >= 1
+              and actual["skipped"] == 0
+              and actual["failures"] == 0
+              and actual["errors"] == 0
+          ), f"{expected_name}: expected >=1 tests with 0 skipped/failures/errors, got {actual}"
+          print(f"[REDIS] {expected_name} {actual}")
+          PY
     name: DB04 - MySQL 8.4 integration tests
     runs-on: ubuntu-latest
     services:
@@ -153,7 +205,7 @@ jobs:
       - name: Run MySQL integration tests
         run: >-
           ./mvnw --batch-mode --no-transfer-progress
-          -pl extensions/ja-agent-store-jdbc,extensions/ja-agent-skills-jdbc -am verify
+          -pl storage/ja-store-jdbc,capabilities/ja-skills-jdbc -am verify
           -DskipUTs=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true
           -DfailIfNoTests=false -Dfailsafe.failIfNoSpecifiedTests=false
           '-Dit.test=ExternalJdbcDatabaseIT,ExternalJdbcSkillIT,ExternalMysqlSkillCollationIT'
@@ -174,19 +226,19 @@ jobs:
           dialect = os.environ["JA_IT_DIALECT"]
           checks = [
               (
-                  Path("extensions/ja-agent-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.agent.store.jdbc.ExternalJdbcDatabaseIT.xml"),
-                  "io.github.kongweiguang.ja.agent.store.jdbc.ExternalJdbcDatabaseIT",
+                  Path("storage/ja-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT.xml"),
+                  "io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT",
                   8,
               ),
               (
-                  Path("extensions/ja-agent-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.agent.skills.jdbc.ExternalJdbcSkillIT.xml"),
-                  "io.github.kongweiguang.ja.agent.skills.jdbc.ExternalJdbcSkillIT",
+                  Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
+                  "io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT",
                   3,
               ),
           ]
           mysql_only = (
-              Path("extensions/ja-agent-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.agent.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
-              "io.github.kongweiguang.ja.agent.skills.jdbc.ExternalMysqlSkillCollationIT",
+              Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
+              "io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT",
               1,
           )
           if dialect == "MYSQL":

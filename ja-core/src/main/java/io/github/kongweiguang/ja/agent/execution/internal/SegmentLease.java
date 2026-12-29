@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,85 +50,24 @@ public final class SegmentLease implements AutoCloseable {
     private final Consumer<CancellationIntent> onCancelRequested;
     private final OperationalMetrics operationalMetrics;
     private final ScheduledExecutorService scheduler;
+    private final boolean ownsScheduler;
+    private final AtomicReference<ScheduledFuture<?>> heartbeatFuture = new AtomicReference<>();
     private final AtomicReference<ExecutionFence> currentFence;
     private final AtomicReference<CancellationIntent> cancellationIntent = new AtomicReference<>();
     private final AtomicBoolean cancelNotified = new AtomicBoolean();
+    private final AtomicBoolean renewInFlight = new AtomicBoolean();
     private final AtomicBoolean fenceLost = new AtomicBoolean();
     private final AtomicBoolean definitiveFenceLost = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
 
     /**
-     * Creates a lease heartbeat renewing every one-third of {@code leaseDuration} with no extra
-     * fence-lost or cancel-requested listeners.
-     */
-    public SegmentLease(
-            RunExecutionStore store,
-            RunKey runKey,
-            ExecutionFence initialFence,
-            Duration leaseDuration,
-            Clock clock) {
-        this(
-                store,
-                runKey,
-                initialFence,
-                leaseDuration,
-                defaultRenewInterval(leaseDuration),
-                clock,
-                null,
-                null);
-    }
-
-    /** Creates a lease heartbeat with explicit renewal cadence and optional fence-loss callback. */
-    public SegmentLease(
-            RunExecutionStore store,
-            RunKey runKey,
-            ExecutionFence initialFence,
-            Duration leaseDuration,
-            Duration renewInterval,
-            Clock clock,
-            Runnable onFenceLost) {
-        this(store, runKey, initialFence, leaseDuration, renewInterval, clock, onFenceLost, null);
-    }
-
-    /**
-     * Creates a lease heartbeat with explicit renewal cadence, fence-loss callback, and durable
-     * cancel-intent callback.
+     * Creates a lease heartbeat optionally scheduled on a shared {@link ScheduledExecutorService}.
      *
-     * @param store durable execution store enforcing owner and generation fencing
-     * @param runKey tenant-scoped run owning this lease
-     * @param initialFence fence granted by {@link RunExecutionStore#claim(RunKey, String, Instant, Instant)}
-     * @param leaseDuration positive duration added on every successful renewal
-     * @param renewInterval positive fixed delay between renewal attempts
-     * @param clock authoritative clock used to compute renewal deadlines and expiry checks
-     * @param onFenceLost optional callback fired once when fencing ownership is lost
-     * @param onCancelRequested optional callback fired once when {@link LeaseStatus#CANCEL_REQUESTED}
-     *     is observed while lease renewal continues
-     */
-    public SegmentLease(
-            RunExecutionStore store,
-            RunKey runKey,
-            ExecutionFence initialFence,
-            Duration leaseDuration,
-            Duration renewInterval,
-            Clock clock,
-            Runnable onFenceLost,
-            Consumer<CancellationIntent> onCancelRequested) {
-        this(
-                store,
-                runKey,
-                initialFence,
-                leaseDuration,
-                renewInterval,
-                clock,
-                onFenceLost,
-                onCancelRequested,
-                OperationalMetrics.noop());
-    }
-
-    /**
-     * Creates a lease heartbeat with explicit renewal cadence, fence-loss callback, durable
-     * cancel-intent callback, and optional operational metrics sink.
+     * <p>The scheduler acts strictly as a lightweight timer trigger; each tick dispatches
+     * {@link #renewNow()} onto a virtual thread guarded by {@code renewInFlight} so slow store
+     * I/O never stalls sibling leases. When {@code sharedScheduler} is non-null, {@link #close()}
+     * cancels only this lease's scheduled renewal task and leaves the shared scheduler running.
      *
      * @param store durable execution store enforcing owner and generation fencing
      * @param runKey tenant-scoped run owning this lease
@@ -139,6 +79,7 @@ public final class SegmentLease implements AutoCloseable {
      * @param onCancelRequested optional callback fired once when {@link LeaseStatus#CANCEL_REQUESTED}
      *     is observed while lease renewal continues
      * @param operationalMetrics optional metrics sink receiving lease renewal failures; null uses no-op
+     * @param sharedScheduler optional shared scheduler; null creates an owned per-lease scheduler
      */
     public SegmentLease(
             RunExecutionStore store,
@@ -149,7 +90,8 @@ public final class SegmentLease implements AutoCloseable {
             Clock clock,
             Runnable onFenceLost,
             Consumer<CancellationIntent> onCancelRequested,
-            OperationalMetrics operationalMetrics) {
+            OperationalMetrics operationalMetrics,
+            ScheduledExecutorService sharedScheduler) {
         this.store = Objects.requireNonNull(store, "store");
         this.runKey = Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(initialFence, "initialFence");
@@ -166,44 +108,17 @@ public final class SegmentLease implements AutoCloseable {
                 ? OperationalMetrics.noop()
                 : operationalMetrics;
         this.currentFence = new AtomicReference<>(initialFence);
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(
-                Thread.ofVirtual().name("ja-lease-" + runKey.runId() + "-", 0L).factory());
-    }
-
-    /** Starts and returns a new heartbeat lease immediately without a cancel callback. */
-    public static SegmentLease startNew(
-            RunExecutionStore store,
-            RunKey runKey,
-            ExecutionFence initialFence,
-            Duration leaseDuration,
-            Clock clock,
-            Runnable onFenceLost) {
-        return startNew(store, runKey, initialFence, leaseDuration, clock, onFenceLost, null);
-    }
-
-    /** Starts and returns a new heartbeat lease immediately with fence-loss and cancel callbacks. */
-    public static SegmentLease startNew(
-            RunExecutionStore store,
-            RunKey runKey,
-            ExecutionFence initialFence,
-            Duration leaseDuration,
-            Clock clock,
-            Runnable onFenceLost,
-            Consumer<CancellationIntent> onCancelRequested) {
-        return startNew(
-                store,
-                runKey,
-                initialFence,
-                leaseDuration,
-                clock,
-                onFenceLost,
-                onCancelRequested,
-                OperationalMetrics.noop());
+        this.ownsScheduler = sharedScheduler == null;
+        this.scheduler = sharedScheduler != null
+                ? sharedScheduler
+                : Executors.newSingleThreadScheduledExecutor(
+                        Thread.ofVirtual().name("ja-lease-" + runKey.runId() + "-", 0L).factory());
     }
 
     /**
      * Creates a not-yet-started heartbeat lease using the default renewal interval (one-third of
-     * {@code leaseDuration}) so callers can gate activation on {@link #startEnsuringFreshLease()}.
+     * {@code leaseDuration}) and an optional shared scheduler so callers can gate activation on
+     * {@link #startEnsuringFreshLease()}.
      */
     public static SegmentLease create(
             RunExecutionStore store,
@@ -213,7 +128,8 @@ public final class SegmentLease implements AutoCloseable {
             Clock clock,
             Runnable onFenceLost,
             Consumer<CancellationIntent> onCancelRequested,
-            OperationalMetrics operationalMetrics) {
+            OperationalMetrics operationalMetrics,
+            ScheduledExecutorService sharedScheduler) {
         return new SegmentLease(
                 store,
                 runKey,
@@ -223,33 +139,8 @@ public final class SegmentLease implements AutoCloseable {
                 clock,
                 onFenceLost,
                 onCancelRequested,
-                operationalMetrics);
-    }
-
-    /**
-     * Starts and returns a new heartbeat lease immediately with fence-loss callback, cancel
-     * callback, and optional operational metrics sink.
-     */
-    public static SegmentLease startNew(
-            RunExecutionStore store,
-            RunKey runKey,
-            ExecutionFence initialFence,
-            Duration leaseDuration,
-            Clock clock,
-            Runnable onFenceLost,
-            Consumer<CancellationIntent> onCancelRequested,
-            OperationalMetrics operationalMetrics) {
-        SegmentLease lease = create(
-                store,
-                runKey,
-                initialFence,
-                leaseDuration,
-                clock,
-                onFenceLost,
-                onCancelRequested,
-                operationalMetrics);
-        lease.start();
-        return lease;
+                operationalMetrics,
+                sharedScheduler);
     }
 
     /**
@@ -314,8 +205,16 @@ public final class SegmentLease implements AutoCloseable {
         }
         long delayMillis = Math.max(1L, renewInterval.toMillis());
         try {
-            scheduler.scheduleWithFixedDelay(
+            ScheduledFuture<?> future = scheduler.scheduleWithFixedDelay(
                     this::renewQuietly, delayMillis, delayMillis, TimeUnit.MILLISECONDS);
+            heartbeatFuture.set(future);
+            // Guard against a concurrent close() or fence loss racing with scheduling completion.
+            if (closed.get() || fenceLost.get()) {
+                if (heartbeatFuture.compareAndSet(future, null)) {
+                    future.cancel(false);
+                }
+                return false;
+            }
             return true;
         } catch (RuntimeException error) {
             started.set(false);
@@ -426,10 +325,23 @@ public final class SegmentLease implements AutoCloseable {
         return runKey;
     }
 
-    /** Stops the heartbeat scheduler idempotently with a finite shutdown deadline. */
+    /**
+     * Stops this lease's heartbeat idempotently.
+     *
+     * <p>When backed by a shared scheduler, only this lease's {@link ScheduledFuture} is
+     * cancelled so sibling leases continue renewing unaffected. Owned per-lease schedulers are
+     * shut down with a finite termination deadline.
+     */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        ScheduledFuture<?> future = heartbeatFuture.getAndSet(null);
+        if (future != null) {
+            future.cancel(false);
+        }
+        if (!ownsScheduler) {
             return;
         }
         scheduler.shutdown();
@@ -444,16 +356,35 @@ public final class SegmentLease implements AutoCloseable {
         }
     }
 
-    /** Executes one scheduled renewal without allowing exceptions to terminate future heartbeats. */
+    /**
+     * Dispatches one renewal onto a virtual thread so the timer scheduler never blocks on slow
+     * store I/O; {@code renewInFlight} prevents overlapping renewal attempts for the same lease.
+     */
     private void renewQuietly() {
-        if (closed.get() || fenceLost.get()) {
+        if (closed.get() || fenceLost.get() || !renewInFlight.compareAndSet(false, true)) {
             return;
         }
         try {
-            renewNow();
+            Thread.ofVirtual()
+                    .name("ja-lease-renew-" + runKey.runId())
+                    .start(() -> {
+                        try {
+                            if (!closed.get() && !fenceLost.get()) {
+                                renewNow();
+                            }
+                        } catch (RuntimeException error) {
+                            LOGGER.warn(
+                                    "Unexpected heartbeat error for run {}: {}",
+                                    runKey.runId(),
+                                    safeMessage(error));
+                        } finally {
+                            renewInFlight.set(false);
+                        }
+                    });
         } catch (RuntimeException error) {
+            renewInFlight.set(false);
             LOGGER.warn(
-                    "Unexpected heartbeat error for run {}: {}",
+                    "Failed to dispatch lease renewal thread for run {}: {}",
                     runKey.runId(),
                     safeMessage(error));
         }
@@ -487,10 +418,14 @@ public final class SegmentLease implements AutoCloseable {
         }
     }
 
-    /** Transitions fence ownership to lost once and invokes the configured callback safely. */
+    /** Transitions fence ownership to lost once, stops heartbeats immediately, and invokes callback. */
     private void markFenceLost(String reason) {
         if (!fenceLost.compareAndSet(false, true)) {
             return;
+        }
+        ScheduledFuture<?> future = heartbeatFuture.getAndSet(null);
+        if (future != null) {
+            future.cancel(false);
         }
         LOGGER.warn("Execution fence lost: {}", reason);
         try {

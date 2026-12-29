@@ -185,7 +185,7 @@ final class PrepareTurnPhase {
                         JsonObject.builder()
                                 .put("effectiveInputTokens", planned.estimatedUsage().effectiveInputTokens())
                                 .put("inputLimitTokens", planned.estimatedUsage().inputLimitTokens())
-                                .build()))));
+                                .build())), List.of()));
     }
 
     /** Rebuilds the {@link PlannedRequest} when a segment recovers directly into {@code CALL_MODEL}. */

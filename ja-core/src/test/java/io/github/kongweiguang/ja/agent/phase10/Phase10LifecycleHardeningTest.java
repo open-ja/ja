@@ -82,6 +82,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -446,7 +447,7 @@ class Phase10LifecycleHardeningTest {
     void childWaitDeadlineExpiresWithoutAutoRecoveryAndPreservesPartialOutcomes() throws Exception {
         ModelRef model = ModelRef.mock("test-model");
         RunProfile parentProfile = RunProfile.builder("parent", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of(), true))
                 .build();
         CountDownLatch slowChildGate = new CountDownLatch(1);
         AtomicReference<ChildWaitResult> realTimeoutResult = new AtomicReference<>();
@@ -1280,7 +1281,7 @@ class Phase10LifecycleHardeningTest {
     void transientErrorInChildWaitDeadlineCallbackRetriesAndConverges() throws Exception {
         ModelRef model = ModelRef.mock("test-model");
         RunProfile parentProfile = RunProfile.builder("parent", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of(), true))
                 .build();
         CountDownLatch slowChildGate = new CountDownLatch(1);
         AtomicInteger expirySubmitAttempts = new AtomicInteger();
@@ -1421,7 +1422,7 @@ class Phase10LifecycleHardeningTest {
         InMemoryAgentStore store = new InMemoryAgentStore(clock);
         ModelRef model = ModelRef.mock("test-model");
         RunProfile profile = RunProfile.builder("default", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of(), true))
                 .build();
         RunProfileSnapshot parentSnapshot = RunProfileSnapshot.fromProfile(
                 profile, "1.0", AgentRuntime.profileFingerprint(profile),
@@ -1657,7 +1658,7 @@ class Phase10LifecycleHardeningTest {
                     null,
                     null,
                     null,
-                    now);
+                    now, ToolOrigin.local(), null);
             RunCheckpoint nextCp = new RunCheckpoint(
                     runKey,
                     Math.addExact(running.revision(), 1L),

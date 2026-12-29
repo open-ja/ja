@@ -73,15 +73,11 @@ final class SessionObserverRegistry {
 
     final Map<String, ExecutionSegment> latestPublishedSegmentByRunId = new LinkedHashMap<>();
 
-    SessionCommandCoordinator.PendingCommandAck pendingCommandAck;
-
     DefaultAgentRun<?> activeRun;
 
     SessionLifecycle.SessionPermit activePermit;
 
     ExecutionSegment activeSegment;
-
-    String commandBoundaryClosedRunId;
 
     String commandQueuesFinishedRunId;
 

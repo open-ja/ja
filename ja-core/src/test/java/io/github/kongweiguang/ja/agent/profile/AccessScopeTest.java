@@ -12,7 +12,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * Contract tests for explicit authorization scope algebra and legacy allowlist adaptation.
+ * Contract tests for explicit authorization scope algebra.
  *
  * @author kongweiguang
  */
@@ -20,8 +20,6 @@ class AccessScopeTest {
     /** Verifies factories, normalization, immutability, and permit decisions. */
     @Test
     void factoriesNormalizeEmptyAndRejectInvalidIds() {
-        assertSame(AccessScope.all(), AccessScope.fromLegacyAllowlist(null));
-        assertSame(AccessScope.all(), AccessScope.fromLegacyAllowlist(Set.of()));
         assertSame(AccessScope.none(), AccessScope.only(Set.of()));
         assertTrue(AccessScope.all().isAll());
         assertTrue(AccessScope.none().isNone());
@@ -61,15 +59,20 @@ class AccessScopeTest {
         assertThrows(NullPointerException.class, () -> read.isSubsetOf(null));
     }
 
-    /** Verifies legacy non-empty lists become ONLY rather than retaining empty-means-all ambiguity. */
+    /** Verifies empty allowlist builder setters fail closed to NONE instead of ALL. */
     @Test
-    void legacyAllowlistRetainsRestrictions() {
-        AccessScope scope = AccessScope.fromLegacyAllowlist(Set.of("tool"));
-        assertEquals(AccessScope.Mode.ONLY, scope.mode());
-        assertTrue(scope.permits("tool"));
-        assertFalse(scope.permits("other"));
-        assertEquals(scope, AccessScope.only(Set.of("tool")));
-        assertEquals(scope.hashCode(), AccessScope.only(Set.of("tool")).hashCode());
-        assertTrue(scope.toString().contains("ONLY"));
+    void emptyBuilderAllowlistsFailClosedToNone() {
+        RunProfile profile = RunProfile.builder("fail-closed", io.github.kongweiguang.ja.ai.model.ModelRef.mock("m"))
+                .allowedTools(Set.of())
+                .mcpServerIds(Set.of())
+                .build();
+        assertSame(AccessScope.none(), profile.toolScope());
+        assertSame(AccessScope.none(), profile.mcpServerScope());
+        assertFalse(profile.toolScope().permits("tool"));
+        assertFalse(profile.mcpServerScope().permits("srv"));
+
+        RunProfile defaulted = RunProfile.defaults("default-open", io.github.kongweiguang.ja.ai.model.ModelRef.mock("m"));
+        assertSame(AccessScope.all(), defaulted.toolScope());
+        assertSame(AccessScope.all(), defaulted.mcpServerScope());
     }
 }

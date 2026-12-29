@@ -199,7 +199,7 @@ class CompactionEngineTest {
         entries.add(entry("u0", null, 1, UserMessage.text("old turn")));
         entries.add(entry("a0", "u0", 2, assistant("calling", ToolCall.of("c-cross", "lookup", JsonObject.empty()))));
         // Previous compaction retained a0 (leaving c-cross open across the compaction boundary).
-        CompactionPayload prev = new CompactionPayload("a0", "prior summary", 500, 200);
+        CompactionPayload prev = new CompactionPayload("a0", "prior summary", 500, 200, null);
         entries.add(SessionEntry.compaction("c1", "s", "a0", 3, prev, NOW.plusSeconds(3)));
         entries.add(entry("r0", "c1", 4, toolResult("c-cross", "lookup", "result " + "data ".repeat(80), false)));
         entries.add(entry("u1", "r0", 5, UserMessage.text("recent turn " + "text ".repeat(80))));
@@ -255,7 +255,7 @@ class CompactionEngineTest {
         entries.add(entry("a1", "u1", 2, assistant("b ".repeat(100))));
         entries.add(entry("u2", "a1", 3, UserMessage.text("c ".repeat(100))));
         entries.add(entry("a2", "u2", 4, assistant("d ".repeat(100))));
-        CompactionPayload boundary = new CompactionPayload("u2", "sum", 500, 200);
+        CompactionPayload boundary = new CompactionPayload("u2", "sum", 500, 200, null);
         entries.add(SessionEntry.compaction("c1", "s", "a2", 5, boundary, NOW.plusSeconds(5)));
 
         SessionTree tree = treeOf(entries, 5, "c1");

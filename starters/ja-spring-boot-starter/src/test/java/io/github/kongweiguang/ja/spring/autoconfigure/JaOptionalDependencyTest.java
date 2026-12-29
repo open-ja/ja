@@ -27,7 +27,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  *
  * @author kongweiguang
  */
-class JaAgentOptionalDependencyTest {
+class JaOptionalDependencyTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
                     JaAutoConfiguration.class,

@@ -66,24 +66,6 @@ public record RunStateSummary(
     }
 
     /**
-     * Backward-compatible convenience constructor mapping a single non-zero USD total into
-     * {@link #estimatedCostByCurrency()}.
-     */
-    public RunStateSummary(
-            int activeRuns,
-            int waitingRuns,
-            int unknownOutcomeRuns,
-            BigDecimal totalEstimatedCost) {
-        this(
-                activeRuns,
-                waitingRuns,
-                unknownOutcomeRuns,
-                totalEstimatedCost == null || totalEstimatedCost.compareTo(BigDecimal.ZERO) == 0
-                        ? Map.of()
-                        : Map.of("USD", totalEstimatedCost));
-    }
-
-    /**
      * Returns {@link BigDecimal#ZERO} when no costs were recorded, the single currency sum when
      * only one currency is present, or {@code null} when multiple currencies exist so incompatible
      * amounts are never silently summed.

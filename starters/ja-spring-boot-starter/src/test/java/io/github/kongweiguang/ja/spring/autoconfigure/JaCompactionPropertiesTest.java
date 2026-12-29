@@ -54,7 +54,7 @@ import org.springframework.context.annotation.Configuration;
  *
  * @author kongweiguang
  */
-class JaAgentCompactionPropertiesTest {
+class JaCompactionPropertiesTest {
     private static final Instant NOW = Instant.parse("2026-12-22T05:00:00Z");
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()

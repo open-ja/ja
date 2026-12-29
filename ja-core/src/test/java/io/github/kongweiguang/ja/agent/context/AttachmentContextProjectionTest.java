@@ -85,7 +85,7 @@ class AttachmentContextProjectionTest {
                 "s",
                 "e3",
                 4,
-                new CompactionPayload("e3", "retained summary", 500, 100),
+                new CompactionPayload("e3", "retained summary", 500, 100, null),
                 NOW.plusSeconds(4));
         SessionTree tree = tree("e4", List.of(oldUser, oldAnswer, retainedUser, compaction));
 

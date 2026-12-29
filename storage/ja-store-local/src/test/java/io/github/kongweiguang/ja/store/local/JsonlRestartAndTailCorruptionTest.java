@@ -88,14 +88,16 @@ class JsonlRestartAndTailCorruptionTest {
                 runKey, started.run().revision(), "u1", fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "u1", null),
+                List.of(),
                 List.of()));
         CommitResult prepTools = store.commit(new RunCommit.AdvancePhase(
                 runKey, callModel.run().revision(), "u1", fence,
                 ExecutionPhase.PREPARE_TOOLS, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "u1", null),
+                List.of(),
                 List.of()));
         SessionEntry comp = SessionEntry.compaction(
-                "c1", key.sessionId(), "u1", 2L, new CompactionPayload("u1", "sum", 100L, 20L), T0.plusSeconds(1));
+                "c1", key.sessionId(), "u1", 2L, new CompactionPayload("u1", "sum", 100L, 20L, null), T0.plusSeconds(1));
         CommitResult compacted = store.commit(new RunCommit.CommitCompaction(
                 runKey, prepTools.run().revision(), "u1", fence, EntryBatch.single(comp),
                 JsonlTestFixtures.checkpoint(runKey, 3L, ExecutionPhase.PREPARE_TOOLS, "c1", "b-r"),
@@ -282,10 +284,12 @@ class JsonlRestartAndTailCorruptionTest {
         CommitResult toModel = store.commit(new RunCommit.AdvancePhase(
                 runKey, started.run().revision(), "u1", fence, ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "u1", null),
+                List.of(),
                 List.of()));
         CommitResult toPrep = store.commit(new RunCommit.AdvancePhase(
                 runKey, toModel.run().revision(), "u1", fence, ExecutionPhase.PREPARE_TOOLS, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(runKey, 2L, ExecutionPhase.PREPARE_TOOLS, "u1", "b-ord"),
+                List.of(),
                 List.of()));
 
         ToolIntent intent = JsonlTestFixtures.preparedIntent(runKey, "b-ord", 0, "tc-o", "read_item", "ek-o-0");
@@ -341,6 +345,7 @@ class JsonlRestartAndTailCorruptionTest {
         CommitResult sModel = reopened.commit(new RunCommit.AdvancePhase(
                 suspRun, sStarted.run().revision(), "su1", fence, ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                 JsonlTestFixtures.checkpoint(suspRun, 1L, ExecutionPhase.CALL_MODEL, "su1", null),
+                List.of(),
                 List.of()));
         ToolIntent sIntent = JsonlTestFixtures.preparedIntent(suspRun, "b-sc", 0, "tc-sc", "refund", "ek-sc-0");
         SuspensionBatch sBatch = JsonlTestFixtures.openApprovalBatch(

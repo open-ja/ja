@@ -33,7 +33,7 @@ import org.springframework.context.annotation.Configuration;
  *
  * @author kongweiguang
  */
-class JaAgentPhase8PropertiesTest {
+class JaRuntimePolicyPropertiesTest {
     private static final Instant FIXED_INSTANT = Instant.parse("2026-06-01T08:00:00Z");
     private static final Instant DEADLINE_INSTANT = Instant.parse("2026-12-31T23:59:59Z");
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
@@ -66,7 +66,6 @@ class JaAgentPhase8PropertiesTest {
             assertThat(settings.httpOptions()).isEqualTo(OkHttpTransportOptions.defaults());
             assertThat(settings.runBudget().costPolicy()).isEqualTo(CostPolicy.TRACK_IF_AVAILABLE);
             assertThat(properties.getAutoRecovery()).isNull();
-            assertThat(properties.resolveAutoRecovery()).isFalse();
             assertThat(properties.getModel().getCredentialId()).isNull();
             assertThat(properties.getPendingQueue().toPendingQueuePolicy())
                     .isEqualTo(PendingQueuePolicy.defaults());

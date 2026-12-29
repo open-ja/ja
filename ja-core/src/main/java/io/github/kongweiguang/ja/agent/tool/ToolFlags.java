@@ -31,26 +31,6 @@ public record ToolFlags(
         Objects.requireNonNull(executionTarget, "executionTarget");
     }
 
-    /** Backward-compatible constructor defaulting {@code executionTarget} to {@link ToolExecutionTarget#HOST}. */
-    public ToolFlags(
-            boolean readOnly,
-            boolean concurrencySafe,
-            boolean evictable,
-            boolean prunable,
-            boolean requiresApproval,
-            boolean returnDirect,
-            ReplayPolicy replayPolicy) {
-        this(
-                readOnly,
-                concurrencySafe,
-                evictable,
-                prunable,
-                requiresApproval,
-                returnDirect,
-                replayPolicy,
-                ToolExecutionTarget.HOST);
-    }
-
     /** Returns conservative defaults: parallel-safe and prunable, but not read-only or auto-approved. */
     public static ToolFlags defaults() {
         return new ToolFlags(

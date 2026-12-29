@@ -103,7 +103,7 @@ class Phase10SubRunSuspensionEventsTest {
     void repeatedDelegateAndWaitSubtasksCompleteWithoutSpuriousCancellation() throws Exception {
         ModelRef model = ModelRef.mock("test-model");
         RunProfile parentProfile = RunProfile.builder("parent", model)
-                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 4, false, Set.of(), true))
                 .build();
         RunProfile reviewerProfile = RunProfile.builder("reviewer", model)
                 .allowedTools(Set.of("read_risk"))
@@ -206,7 +206,7 @@ class Phase10SubRunSuspensionEventsTest {
     void explicitParentCancellationPropagatesToActiveChild() throws Exception {
         ModelRef model = ModelRef.mock("test-model");
         RunProfile parentProfile = RunProfile.builder("parent", model)
-                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of(), true))
                 .build();
         RunProfile workerProfile = RunProfile.builder("worker", model).build();
 
@@ -294,7 +294,7 @@ class Phase10SubRunSuspensionEventsTest {
                 .candidateModels(List.of(primaryModel))
                 .allowedTools(Set.of("read_order"))
                 .mcpServerIds(Set.of("docs"))
-                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of("read_order")))
+                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of("read_order"), true))
                 .build();
         RunProfile childProfile = RunProfile.builder("reviewer", primaryModel)
                 .candidateModels(List.of(primaryModel, fallbackModel))
@@ -404,7 +404,7 @@ class Phase10SubRunSuspensionEventsTest {
     void childWaitWakesParentEvenWhenChildCompletesImmediatelyDuringPark() throws Exception {
         ModelRef model = ModelRef.mock("test-model");
         RunProfile parentProfile = RunProfile.builder("parent", model)
-                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of()))
+                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of(), true))
                 .build();
         RunProfile childProfile = RunProfile.builder("fast", model).build();
 

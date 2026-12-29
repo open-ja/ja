@@ -552,7 +552,8 @@ public final class SessionState {
             List<SuspensionBatch> suspensions,
             List<JournalEvent> journalEvents,
             String resolutionOperationKey,
-            String resolutionFingerprint) {
+            String resolutionFingerprint,
+            List<String> consumedCommandIds) {
         /** Freezes delta collections so persisted snapshots cannot mutate after emission. */
         public CommitDelta {
             entries = entries == null ? List.of() : List.copyOf(entries);
@@ -560,6 +561,7 @@ public final class SessionState {
             intents = intents == null ? List.of() : List.copyOf(intents);
             suspensions = suspensions == null ? List.of() : List.copyOf(suspensions);
             journalEvents = journalEvents == null ? List.of() : List.copyOf(journalEvents);
+            consumedCommandIds = consumedCommandIds == null ? List.of() : List.copyOf(consumedCommandIds);
         }
     }
 

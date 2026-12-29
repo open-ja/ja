@@ -118,6 +118,7 @@ final class RuntimeAssembler {
     private static final Logger LOGGER = LoggerFactory.getLogger(RuntimeAssembler.class);
     private static final Duration DEFAULT_SSE_HEARTBEAT_INTERVAL = Duration.ofSeconds(15L);
     private static final Duration DEFAULT_MAX_SUBSCRIPTION_LIFETIME = Duration.ofMinutes(10L);
+    private static final int LEASE_SCHEDULER_CORE_THREADS = 2;
 
     private RuntimeAssembler() {
     }
@@ -158,6 +159,7 @@ final class RuntimeAssembler {
             ExecutorService toolExecutor, ScheduledExecutorService deadlineScheduler,
             ScheduledExecutorService reconcileScheduler,
             ScheduledThreadPoolExecutor compactionDeadlineScheduler,
+            ScheduledThreadPoolExecutor leaseScheduler,
             DefaultSubRunExecutor subRunExecutor, ToolBatchPreflight toolBatchPreflight,
             ToolBatchExecutor toolBatchExecutor, SuspensionService suspensionService,
             RecoveryValidator recoveryValidator, StoredRunResultResolver resultResolver,
@@ -174,6 +176,7 @@ final class RuntimeAssembler {
                         "recoveryScanner", () -> recoveryScanner.close(Duration.ZERO));
             }
             compactionDeadlineScheduler.shutdownNow();
+            leaseScheduler.shutdownNow();
             reconcileScheduler.shutdownNow();
             deadlineScheduler.shutdownNow();
             toolExecutor.shutdownNow();
@@ -298,6 +301,7 @@ final class RuntimeAssembler {
         ScheduledThreadPoolExecutor createdDeadlineScheduler = null;
         ScheduledExecutorService createdReconcileScheduler = null;
         ScheduledThreadPoolExecutor createdCompactionDeadlineScheduler = null;
+        ScheduledThreadPoolExecutor createdLeaseScheduler = null;
         RunRecoveryScanner createdRecoveryScanner = null;
         try {
             ProviderRegistry providerRegistry = ownsProviderRegistry
@@ -459,6 +463,13 @@ final class RuntimeAssembler {
                     Thread.ofPlatform().daemon(true).name("ja-compaction-deadline-", 0L).factory());
             compactionDeadlineScheduler.setRemoveOnCancelPolicy(true);
             createdCompactionDeadlineScheduler = compactionDeadlineScheduler;
+            // Share a small daemon pool across active segment leases instead of spawning one
+            // scheduler executor per run.
+            ScheduledThreadPoolExecutor leaseScheduler = new ScheduledThreadPoolExecutor(
+                    LEASE_SCHEDULER_CORE_THREADS,
+                    Thread.ofPlatform().daemon(true).name("ja-lease-shared-", 0L).factory());
+            leaseScheduler.setRemoveOnCancelPolicy(true);
+            createdLeaseScheduler = leaseScheduler;
 
             RuntimeLifecycleManager lifecycleManager = new RuntimeLifecycleManager(
                     resolvedInstanceId, executionAdmission, shutdownTimeout);
@@ -653,7 +664,8 @@ final class RuntimeAssembler {
                             () -> extensionRegistry.currentToolCatalog(baseTools),
                             toolOutputProjector,
                             outputGuardrails,
-                            maxOutputGuardRetries),
+                            maxOutputGuardRetries,
+                            leaseScheduler),
                     ttftTimeout,
                     operationalMetrics);
             RunDispatcher runDispatcher = new RunDispatcher(
@@ -757,7 +769,7 @@ final class RuntimeAssembler {
                     builder.enableSubtaskTool, autoRecovery, recoveryInterval, maxCachedSessions,
                     shutdownTimeout, resolvedInstanceId, executingClaimLease, executor,
                     toolExecutor, deadlineScheduler, reconcileScheduler,
-                    compactionDeadlineScheduler, subRunExecutor, toolBatchPreflight,
+                    compactionDeadlineScheduler, leaseScheduler, subRunExecutor, toolBatchPreflight,
                     toolBatchExecutor, suspensionService, recoveryValidator, resultResolver,
                     runReconciler, runDispatcher, recoveryScanner, runEngine, lifecycleManager,
                     sessionCache, deadlineCoordinator, reconciliationService, diagnostics);
@@ -773,6 +785,9 @@ final class RuntimeAssembler {
             }
             if (createdCompactionDeadlineScheduler != null) {
                 createdCompactionDeadlineScheduler.shutdownNow();
+            }
+            if (createdLeaseScheduler != null) {
+                createdLeaseScheduler.shutdownNow();
             }
             if (createdReconcileScheduler != null) {
                 createdReconcileScheduler.shutdownNow();

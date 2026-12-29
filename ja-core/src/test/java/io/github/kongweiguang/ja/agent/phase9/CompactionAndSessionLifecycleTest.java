@@ -106,7 +106,7 @@ class CompactionAndSessionLifecycleTest {
             if (targetStatus == CompactionStatus.APPLIED) {
                 SessionEntry firstKept = tree.activePath().getLast();
                 CompactionPayload payload = new CompactionPayload(
-                        firstKept.id(), "summary", 200L, 60L);
+                        firstKept.id(), "summary", 200L, 60L, null);
                 return CompactionOutcome.applied(payload, summaryUsage, Duration.ofMillis(12L));
             }
             if (targetStatus == CompactionStatus.SKIPPED) {
@@ -175,7 +175,7 @@ class CompactionAndSessionLifecycleTest {
         CompactionStrategy alwaysCompact = (tree, policy, req, fixed, current, source, cancel) -> {
             String firstKeptId = tree.activePath().getLast().id();
             CompactionPayload payload = new CompactionPayload(
-                    firstKeptId, "overflow summary", 1000L, 100L);
+                    firstKeptId, "overflow summary", 1000L, 100L, null);
             return CompactionOutcome.applied(
                     payload,
                     new Usage(50L, 20L, 0L, 0L, 0L, 70L),
@@ -311,6 +311,12 @@ class CompactionAndSessionLifecycleTest {
         }
 
         @Override
+        public Optional<io.github.kongweiguang.ja.agent.store.StoredOperation> findOperation(
+                SessionKey sessionKey, String operationKey) {
+            return delegate.findOperation(sessionKey, operationKey);
+        }
+
+        @Override
         public List<StoredRun> listRuns(SessionKey sessionKey) {
             return delegate.listRuns(sessionKey);
         }
@@ -346,6 +352,26 @@ class CompactionAndSessionLifecycleTest {
         }
 
         @Override
+        public io.github.kongweiguang.ja.agent.store.RunCommandAck enqueueCommand(
+                io.github.kongweiguang.ja.agent.store.RunCommand command) {
+            return delegate.enqueueCommand(command);
+        }
+
+        @Override
+        public List<io.github.kongweiguang.ja.agent.store.RunCommand> pollPendingCommands(
+                RunKey runKey,
+                io.github.kongweiguang.ja.agent.store.RunCommandKind kind,
+                int limit) {
+            return delegate.pollPendingCommands(runKey, kind, limit);
+        }
+
+        @Override
+        public void markCommandsConsumed(
+                RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+            delegate.markCommandsConsumed(runKey, fence, commandIds, now);
+        }
+
+        @Override
         public Optional<SuspensionBatch> findOpen(RunKey runKey) {
             return delegate.findOpen(runKey);
         }
@@ -370,6 +396,14 @@ class CompactionAndSessionLifecycleTest {
         @Override
         public List<DueSuspension> findDue(Instant now, int limit, DueSuspensionCursor after) {
             return delegate.findDue(now, limit, after);
+        }
+
+        @Override
+        public List<DueSuspension> findOpenByKind(
+                io.github.kongweiguang.ja.agent.suspension.SuspensionKind kind,
+                int limit,
+                DueSuspensionCursor after) {
+            return delegate.findOpenByKind(kind, limit, after);
         }
 
         @Override

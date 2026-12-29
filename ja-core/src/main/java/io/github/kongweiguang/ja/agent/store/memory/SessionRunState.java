@@ -546,7 +546,8 @@ final class SessionRunState {
                         List.of(),
                         List.of(),
                         null,
-                        null);
+                        null,
+                        List.of());
             }
         }
         if (run.state().isTerminal()) {
@@ -891,6 +892,11 @@ final class SessionRunState {
         return run.state() == RunState.ACCEPTED
                 || run.state() == RunState.RUNNING
                 || run.state() == RunState.CANCEL_REQUESTED;
+    }
+
+    /** Returns whether {@code runId} has any unconsumed {@code STEER} or {@code FOLLOW_UP} command. */
+    boolean hasPendingSteerOrFollowUp(String runId) {
+        return commandState.hasPendingSteerOrFollowUp(runId);
     }
 
     /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */

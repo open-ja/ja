@@ -5,7 +5,6 @@ import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.spring.autoconfigure.JaAutoConfiguration;
 import io.github.kongweiguang.ja.spring.autoconfigure.JaJdbcStoreAutoConfiguration;
 import io.github.kongweiguang.ja.spring.autoconfigure.JaLocalStoreAutoConfiguration;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -45,20 +44,16 @@ public class JaActuatorAutoConfiguration {
     @ConditionalOnMissingBean(JaHealthIndicator.class)
     public JaHealthIndicator jaHealthIndicator(
             AgentRuntime runtime,
-            ObjectProvider<JaProperties> propertiesProvider,
             ObjectProvider<DataSource> dataSourceProvider) {
-        JaProperties properties = propertiesProvider.getIfAvailable();
         String actualClassName = runtime.store().getClass().getName();
         boolean isJdbcStore = JDBC_STORE_CLASS_NAME.equals(actualClassName);
         String storeType;
         if (isJdbcStore) {
-            storeType = JaProperties.StoreType.JDBC.name();
-        } else if (properties != null && properties.getStore().getType() != null) {
-            storeType = properties.getStore().getType().name();
+            storeType = "JDBC";
         } else if (JSONL_STORE_CLASS_NAME.equals(actualClassName)) {
-            storeType = JaProperties.StoreType.LOCAL.name();
+            storeType = "LOCAL";
         } else if (actualClassName.endsWith(".InMemoryAgentStore")) {
-            storeType = JaProperties.StoreType.MEMORY.name();
+            storeType = "MEMORY";
         } else {
             storeType = runtime.store().getClass().getSimpleName();
         }

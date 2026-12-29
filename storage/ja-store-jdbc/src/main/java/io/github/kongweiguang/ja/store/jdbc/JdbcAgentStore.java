@@ -63,7 +63,6 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -74,7 +73,7 @@ import javax.sql.DataSource;
 
 /**
  * Clean-slate Ja 1.0 relational {@link AgentStore} coordinating all five persistence ports over
- * the 10-table JDBC schema inside single-transaction boundaries.
+ * the 12-table JDBC schema inside single-transaction boundaries.
  *
  * <p>Enforces the strict lock order {@code Session -> Run -> Checkpoint -> Intent/Suspension ->
  * Journal} across every mutation, and locks parent/child sessions in canonical key order during
@@ -402,10 +401,14 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(leaseUntil, "leaseUntil");
         return JdbcTransactions.execute(dataSource, "claim run", connection -> {
             boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
-            if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate).isEmpty()) {
+            boolean skipLocked = forUpdate && JdbcDialect.detect(connection).supportsSkipLocked();
+            // Skip rows already locked by a competing replica on dialects supporting SKIP LOCKED
+            // so recovery claims fail fast without blocking worker connection pool threads.
+            if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate, skipLocked).isEmpty()) {
                 return Optional.empty();
             }
-            Optional<JdbcRunDao.RunRecord> maybeRecord = runDao.lockRun(connection, runKey, forUpdate);
+            Optional<JdbcRunDao.RunRecord> maybeRecord =
+                    runDao.lockRunSkipLocked(connection, runKey, forUpdate, skipLocked);
             if (maybeRecord.isEmpty()) {
                 return Optional.empty();
             }
@@ -857,6 +860,16 @@ public final class JdbcAgentStore implements AgentStore {
                         "Command operation key '" + command.operationKey()
                                 + "' was already bound with a different command payload");
             }
+            if ((command.kind() == RunCommandKind.STEER || command.kind() == RunCommandKind.FOLLOW_UP)
+                    && (run.state().isTerminal()
+                            || run.isCancelRequested()
+                            || run.state() == RunState.SUSPENDED
+                            || run.state() == RunState.OUTCOME_UNKNOWN)) {
+                throw new SessionConflictException(
+                        session.sessionId(),
+                        "Cannot enqueue " + command.kind() + " command for run in state "
+                                + run.effectiveState() + ": " + runKey.runId());
+            }
             RunCommand stored = commandDao.insert(connection, command);
             return new RunCommandAck(stored, false, run.state());
         });
@@ -975,32 +988,22 @@ public final class JdbcAgentStore implements AgentStore {
         if (batchSize == 0) {
             return RetentionBatchResult.EMPTY;
         }
-        List<SessionKey> purgedBlobSessions = new ArrayList<>();
-        RetentionBatchResult result = JdbcTransactions.execute(dataSource, "purge archived sessions", connection -> {
-            List<SessionKey> candidates = attachmentDao.findArchivedSessionsWithExternalBlobs(
-                    connection, cutoff);
-            RetentionBatchResult batchResult = maintenanceDao.purgeArchivedSessionsBefore(
-                    connection,
-                    cutoff,
-                    batchSize,
-                    JdbcTransactions.supportsForUpdate(connection),
-                    SESSION_KEY_ORDER,
-                    runDao,
-                    suspensionDao,
-                    intentDao);
-            if (batchResult.purged() > 0 && !candidates.isEmpty()) {
-                for (SessionKey candidate : candidates) {
-                    if (sessionDao.find(connection, candidate).isEmpty()) {
-                        purgedBlobSessions.add(candidate);
-                    }
-                }
-            }
-            return batchResult;
-        });
-        for (SessionKey purgedKey : purgedBlobSessions) {
+        JdbcMaintenanceDao.PurgeOutcome outcome = JdbcTransactions.execute(
+                dataSource,
+                "purge archived sessions",
+                connection -> maintenanceDao.purgeArchivedSessionsBefore(
+                        connection,
+                        cutoff,
+                        batchSize,
+                        JdbcTransactions.supportsForUpdate(connection),
+                        SESSION_KEY_ORDER,
+                        runDao,
+                        suspensionDao,
+                        intentDao));
+        for (SessionKey purgedKey : outcome.purgedSessions()) {
             deleteSessionBlobsBestEffort(purgedKey);
         }
-        return result;
+        return outcome.result();
     }
 
     /** Deletes external blobs for a session strictly after its DB deletion has committed. */

@@ -185,8 +185,11 @@ public final class JdbcMaintenanceDao {
     /**
      * Purges up to {@code batchSize} archived sessions strictly older than {@code cutoff}, locking
      * candidates in canonical {@code keyOrder} to prevent deadlocks with child admission.
+     *
+     * <p>Returns the exact deleted session keys alongside aggregate counts so callers can perform
+     * post-commit blob cleanup without any unbounded pre-scan query.
      */
-    public RetentionBatchResult purgeArchivedSessionsBefore(
+    public PurgeOutcome purgeArchivedSessionsBefore(
             Connection connection,
             Instant cutoff,
             int batchSize,
@@ -198,6 +201,7 @@ public final class JdbcMaintenanceDao {
         int inspected = 0;
         int purged = 0;
         int skipped = 0;
+        List<SessionKey> purgedSessions = new ArrayList<>();
         ArchivedSessionCursor cursor = null;
         while (purged < batchSize) {
             int remaining = batchSize - purged;
@@ -235,6 +239,7 @@ public final class JdbcMaintenanceDao {
                     continue;
                 }
                 sessionDao.delete(connection, candidate);
+                purgedSessions.add(candidate);
                 purged++;
             }
             if (page.size() < pageSize) {
@@ -242,7 +247,19 @@ public final class JdbcMaintenanceDao {
             }
             cursor = pageEnd;
         }
-        return new RetentionBatchResult(inspected, purged, skipped);
+        return new PurgeOutcome(
+                new RetentionBatchResult(inspected, purged, skipped),
+                List.copyOf(purgedSessions));
+    }
+
+    /** Retention batch result paired with the exact session keys deleted in that transaction. */
+    public record PurgeOutcome(RetentionBatchResult result, List<SessionKey> purgedSessions) {
+        /** Validates required purge outcome fields and defensively copies deleted session keys. */
+        public PurgeOutcome {
+            Objects.requireNonNull(result, "result");
+            Objects.requireNonNull(purgedSessions, "purgedSessions");
+            purgedSessions = List.copyOf(purgedSessions);
+        }
     }
 
     /**

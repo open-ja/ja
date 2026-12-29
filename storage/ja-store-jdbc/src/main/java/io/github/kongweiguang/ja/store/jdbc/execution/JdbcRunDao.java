@@ -53,6 +53,7 @@ public final class JdbcRunDao {
                     + "owner_id, generation, lease_until_ms, first_entry_id, final_entry_id, "
                     + "parent_session_id, parent_run_id, subrun_depth, output_contract_id, "
                     + "output_contract_fingerprint, profile_json, accounting_json, "
+                    + "estimated_cost_currency, estimated_cost_amount, "
                     + "terminal_result_json, error_code, error_message, cancellation_json, "
                     + "created_at_ms, updated_at_ms, completed_at_ms";
 
@@ -78,14 +79,17 @@ public final class JdbcRunDao {
                     + "run_revision, owner_id, generation, lease_until_ms, first_entry_id, "
                     + "final_entry_id, parent_session_id, parent_run_id, subrun_depth, "
                     + "output_contract_id, output_contract_fingerprint, profile_json, "
-                    + "accounting_json, terminal_result_json, error_code, error_message, "
+                    + "accounting_json, estimated_cost_currency, estimated_cost_amount, "
+                    + "terminal_result_json, error_code, error_message, "
                     + "cancellation_json, created_at_ms, updated_at_ms, completed_at_ms"
-                    + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                    + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
     private static final String UPDATE_RUN =
             "UPDATE ja_run SET run_state = ?, execution_phase = ?, run_revision = ?, "
                     + "owner_id = ?, generation = ?, lease_until_ms = ?, first_entry_id = ?, "
-                    + "final_entry_id = ?, accounting_json = ?, terminal_result_json = ?, "
+                    + "final_entry_id = ?, accounting_json = ?, "
+                    + "estimated_cost_currency = ?, estimated_cost_amount = ?, "
+                    + "terminal_result_json = ?, "
                     + "error_code = ?, error_message = ?, cancellation_json = ?, "
                     + "updated_at_ms = ?, completed_at_ms = ? "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
@@ -116,6 +120,9 @@ public final class JdbcRunDao {
     private static final String SELECT_RUN_BY_KEY_FOR_UPDATE =
             SELECT_RUN_BY_KEY + " FOR UPDATE";
 
+    private static final String SELECT_RUN_BY_KEY_FOR_UPDATE_SKIP_LOCKED =
+            SELECT_RUN_BY_KEY + " FOR UPDATE SKIP LOCKED";
+
     private static final String SELECT_RUNS_BY_SESSION =
             "SELECT " + SELECT_RUN_COLUMNS
                     + " FROM ja_run WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
@@ -134,9 +141,8 @@ public final class JdbcRunDao {
                     + "'OUTCOME_UNKNOWN', 'CANCEL_REQUESTED')";
 
     /**
-     * Single aggregation matching {@code StoredRun.effectiveState()}: non-terminal runs with a
-     * durable {@code cancellation_json} surface as {@code CANCEL_REQUESTED} and therefore count as
-     * active rather than waiting or unknown-outcome.
+     * Single aggregation matching {@code StoredRun.effectiveState()} scoped to non-terminal rows
+     * so {@code idx_ja_run_recovery} keeps cost proportional to active runs instead of history.
      */
     private static final String SUMMARIZE_RUN_STATES =
             "SELECT "
@@ -149,16 +155,20 @@ public final class JdbcRunDao {
                     + "THEN 1 ELSE 0 END), 0) AS waiting_runs, "
                     + "COALESCE(SUM(CASE WHEN run_state = 'OUTCOME_UNKNOWN' AND cancellation_json IS NULL "
                     + "THEN 1 ELSE 0 END), 0) AS unknown_outcome_runs "
-                    + "FROM ja_run";
+                    + "FROM ja_run "
+                    + "WHERE run_state IN ('ACCEPTED', 'RUNNING', 'SUSPENDED', 'PAUSED', "
+                    + "'OUTCOME_UNKNOWN', 'CANCEL_REQUESTED')";
 
     /**
-     * Reads {@code accounting_json} rows that may carry a non-null {@code estimatedCost}; cost is
-     * stored inside JSON rather than a dedicated numeric column in the v1 {@code ja_run} schema.
+     * Aggregates projected scalar estimated-cost columns grouped by normalized currency code so
+     * {@code idx_ja_run_cost} satisfies the query without scanning {@code accounting_json} CLOBs.
      */
-    private static final String SELECT_ESTIMATED_COST_ACCOUNTING =
-            "SELECT accounting_json FROM ja_run WHERE accounting_json LIKE '%estimatedCost%' "
-                    + "AND accounting_json NOT LIKE '%\"estimatedCost\":null%' "
-                    + "AND accounting_json NOT LIKE '%\"estimatedCost\": null%'";
+    private static final String SELECT_ESTIMATED_COST_BY_CURRENCY =
+            "SELECT estimated_cost_currency, SUM(estimated_cost_amount) AS total_amount "
+                    + "FROM ja_run "
+                    + "WHERE estimated_cost_currency IS NOT NULL "
+                    + "AND estimated_cost_amount IS NOT NULL "
+                    + "GROUP BY estimated_cost_currency";
 
     private static final String EXISTS_NON_TERMINAL_RUN =
             "SELECT 1 FROM ja_run WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
@@ -296,23 +306,26 @@ public final class JdbcRunDao {
             JdbcValues.setNullableString(statement, 17, run.outputContractFingerprint());
             statement.setString(18, codec.encodeRunProfile(run.profile()));
             statement.setString(19, codec.encodeRunAccounting(run.accounting()));
+            MoneyAmount estimatedCost = normalizedEstimatedCost(run.accounting());
+            JdbcValues.setNullableString(statement, 20, estimatedCost == null ? null : estimatedCost.currency());
+            JdbcValues.setNullableDecimal(statement, 21, estimatedCost == null ? null : estimatedCost.amount());
             JdbcValues.setNullableString(
                     statement,
-                    20,
+                    22,
                     run.terminalResultJson() == null
                             ? null
                             : codec.encodeJsonObject(run.terminalResultJson()));
-            JdbcValues.setNullableString(statement, 21, run.errorCode());
-            JdbcValues.setNullableString(statement, 22, run.errorMessage());
+            JdbcValues.setNullableString(statement, 23, run.errorCode());
+            JdbcValues.setNullableString(statement, 24, run.errorMessage());
             JdbcValues.setNullableString(
                     statement,
-                    23,
+                    25,
                     run.cancellation() == null
                             ? null
                             : codec.encodeCancellationIntent(run.cancellation()));
-            statement.setLong(24, run.createdAt().toEpochMilli());
-            statement.setLong(25, run.updatedAt().toEpochMilli());
-            JdbcValues.setNullableInstantMs(statement, 26, run.completedAt());
+            statement.setLong(26, run.createdAt().toEpochMilli());
+            statement.setLong(27, run.updatedAt().toEpochMilli());
+            JdbcValues.setNullableInstantMs(statement, 28, run.completedAt());
             statement.executeUpdate();
         }
     }
@@ -337,23 +350,26 @@ public final class JdbcRunDao {
             JdbcValues.setNullableString(statement, 7, run.firstEntryId());
             JdbcValues.setNullableString(statement, 8, run.finalEntryId());
             statement.setString(9, codec.encodeRunAccounting(run.accounting()));
+            MoneyAmount estimatedCost = normalizedEstimatedCost(run.accounting());
+            JdbcValues.setNullableString(statement, 10, estimatedCost == null ? null : estimatedCost.currency());
+            JdbcValues.setNullableDecimal(statement, 11, estimatedCost == null ? null : estimatedCost.amount());
             JdbcValues.setNullableString(
                     statement,
-                    10,
+                    12,
                     run.terminalResultJson() == null
                             ? null
                             : codec.encodeJsonObject(run.terminalResultJson()));
-            JdbcValues.setNullableString(statement, 11, run.errorCode());
-            JdbcValues.setNullableString(statement, 12, run.errorMessage());
+            JdbcValues.setNullableString(statement, 13, run.errorCode());
+            JdbcValues.setNullableString(statement, 14, run.errorMessage());
             JdbcValues.setNullableString(
                     statement,
-                    13,
+                    15,
                     run.cancellation() == null
                             ? null
                             : codec.encodeCancellationIntent(run.cancellation()));
-            statement.setLong(14, run.updatedAt().toEpochMilli());
-            JdbcValues.setNullableInstantMs(statement, 15, run.completedAt());
-            JdbcValues.bindRunKey(statement, 16, run.key());
+            statement.setLong(16, run.updatedAt().toEpochMilli());
+            JdbcValues.setNullableInstantMs(statement, 17, run.completedAt());
+            JdbcValues.bindRunKey(statement, 18, run.key());
             if (statement.executeUpdate() != 1) {
                 throw new IllegalStateException("Run row disappeared during update: " + run.runId());
             }
@@ -454,13 +470,23 @@ public final class JdbcRunDao {
 
     /** Reads one run without locking. */
     public Optional<StoredRun> findRun(Connection connection, RunKey runKey) throws SQLException {
-        return selectRunRecord(connection, runKey, false).map(RunRecord::run);
+        return selectRunRecord(connection, runKey, false, false).map(RunRecord::run);
     }
 
     /** Reads and optionally locks one run row, exposing its raw monotonic generation counter. */
     public Optional<RunRecord> lockRun(Connection connection, RunKey runKey, boolean forUpdate)
             throws SQLException {
-        return selectRunRecord(connection, runKey, forUpdate);
+        return selectRunRecord(connection, runKey, forUpdate, false);
+    }
+
+    /**
+     * Reads and optionally locks one run row using {@code FOR UPDATE SKIP LOCKED} when requested
+     * so competing recovery workers return empty immediately instead of waiting on a peer lock.
+     */
+    public Optional<RunRecord> lockRunSkipLocked(
+            Connection connection, RunKey runKey, boolean forUpdate, boolean skipLocked)
+            throws SQLException {
+        return selectRunRecord(connection, runKey, forUpdate, skipLocked);
     }
 
     /** Lists all runs belonging to a session in deterministic creation-time then run-id order. */
@@ -512,9 +538,9 @@ public final class JdbcRunDao {
     }
 
     /**
-     * Aggregates effective run state counts in a single SQL query over {@code ja_run} and groups
-     * persisted {@code estimatedCost} amounts by normalized uppercase currency code so distinct
-     * currencies are never summed together.
+     * Aggregates effective run state counts over non-terminal rows and sums projected scalar
+     * {@code estimated_cost_amount} values grouped by normalized uppercase currency code so
+     * distinct currencies are never mixed and {@code accounting_json} CLOBs are never scanned.
      */
     public RunStateSummary summarizeRunStates(Connection connection) throws SQLException {
         int active = 0;
@@ -529,24 +555,36 @@ public final class JdbcRunDao {
             }
         }
         Map<String, BigDecimal> costByCurrency = new TreeMap<>();
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_ESTIMATED_COST_ACCOUNTING);
+        try (PreparedStatement statement = connection.prepareStatement(SELECT_ESTIMATED_COST_BY_CURRENCY);
                 ResultSet rows = statement.executeQuery()) {
             while (rows.next()) {
-                String json = JdbcValues.readLargeText(rows, "accounting_json");
-                if (json == null) {
-                    continue;
-                }
-                RunAccounting accounting = codec.decodeRunAccounting(json);
-                MoneyAmount estimated = accounting.estimatedCost();
-                if (estimated != null && estimated.amount() != null && estimated.currency() != null) {
-                    String currency = estimated.currency().trim().toUpperCase(Locale.ROOT);
-                    if (!currency.isEmpty()) {
-                        costByCurrency.merge(currency, estimated.amount(), BigDecimal::add);
-                    }
+                String currency = rows.getString("estimated_cost_currency");
+                BigDecimal total = rows.getBigDecimal("total_amount");
+                if (currency != null && !currency.isBlank() && total != null) {
+                    costByCurrency.put(currency.trim().toUpperCase(Locale.ROOT), total);
                 }
             }
         }
         return new RunStateSummary(active, waiting, unknown, costByCurrency);
+    }
+
+    /**
+     * Extracts and normalizes the scalar estimated cost from {@code accounting}, returning
+     * {@code null} when absent or incomplete so both projected SQL columns stay null together.
+     */
+    private static MoneyAmount normalizedEstimatedCost(RunAccounting accounting) {
+        if (accounting == null) {
+            return null;
+        }
+        MoneyAmount estimated = accounting.estimatedCost();
+        if (estimated == null || estimated.amount() == null || estimated.currency() == null) {
+            return null;
+        }
+        String currency = estimated.currency().trim().toUpperCase(Locale.ROOT);
+        if (currency.isEmpty()) {
+            return null;
+        }
+        return new MoneyAmount(estimated.amount(), currency);
     }
 
     /** Returns {@code true} if the session owns any non-terminal run (including suspended or unknown). */
@@ -647,9 +685,17 @@ public final class JdbcRunDao {
     }
 
     private Optional<RunRecord> selectRunRecord(
-            Connection connection, RunKey runKey, boolean forUpdate) throws SQLException {
+            Connection connection, RunKey runKey, boolean forUpdate, boolean skipLocked)
+            throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        String sql = forUpdate ? SELECT_RUN_BY_KEY_FOR_UPDATE : SELECT_RUN_BY_KEY;
+        String sql;
+        if (!forUpdate) {
+            sql = SELECT_RUN_BY_KEY;
+        } else if (skipLocked) {
+            sql = SELECT_RUN_BY_KEY_FOR_UPDATE_SKIP_LOCKED;
+        } else {
+            sql = SELECT_RUN_BY_KEY_FOR_UPDATE;
+        }
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             JdbcValues.bindRunKey(statement, 1, runKey);
             try (ResultSet rows = statement.executeQuery()) {

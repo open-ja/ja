@@ -40,22 +40,6 @@ public record SubRunPolicy(
         allowedTools = Set.copyOf(allowedTools);
     }
 
-    /**
-     * Backward-compatible constructor defaulting {@code forwardChildLiveEvents} to {@code true}.
-     *
-     * @param maxDepth maximum child depth allowed
-     * @param maxConcurrentChildren maximum active child runs per parent run
-     * @param inheritAttachments whether child runs may inherit authorized parent attachments
-     * @param allowedTools immutable tool allowlist; empty means inherit parent tools
-     */
-    public SubRunPolicy(
-            int maxDepth,
-            int maxConcurrentChildren,
-            boolean inheritAttachments,
-            Set<String> allowedTools) {
-        this(maxDepth, maxConcurrentChildren, inheritAttachments, allowedTools, true);
-    }
-
     /** Returns the default policy: depth two, four concurrent children, live forwarding enabled. */
     public static SubRunPolicy defaults() {
         return new SubRunPolicy(2, 4, false, Set.of(), true);

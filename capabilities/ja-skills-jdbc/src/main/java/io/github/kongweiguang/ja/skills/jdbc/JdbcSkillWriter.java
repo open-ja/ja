@@ -9,7 +9,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Savepoint;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -32,41 +31,41 @@ public final class JdbcSkillWriter {
 
     private static final String POSTGRES_UPSERT_SQL = """
             INSERT INTO ja_skill (
-                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at
+                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (tenant_id, namespace, name) DO UPDATE SET
                 description = EXCLUDED.description,
                 body = EXCLUDED.body,
                 disable_model_invocation = EXCLUDED.disable_model_invocation,
-                updated_at = EXCLUDED.updated_at
+                updated_at_ms = EXCLUDED.updated_at_ms
             """;
 
     private static final String MYSQL_UPSERT_SQL = """
             INSERT INTO ja_skill (
-                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at
+                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 description = VALUES(description),
                 body = VALUES(body),
                 disable_model_invocation = VALUES(disable_model_invocation),
-                updated_at = VALUES(updated_at)
+                updated_at_ms = VALUES(updated_at_ms)
             """;
 
     private static final String H2_UPSERT_SQL = """
             MERGE INTO ja_skill (
-                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at
+                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at_ms
             ) KEY (tenant_id, namespace, name) VALUES (?, ?, ?, ?, ?, ?, ?)
             """;
 
     private static final String UPDATE_SQL = """
             UPDATE ja_skill
-            SET description = ?, body = ?, disable_model_invocation = ?, updated_at = ?
+            SET description = ?, body = ?, disable_model_invocation = ?, updated_at_ms = ?
             WHERE tenant_id = ? AND namespace = ? AND name = ?
             """;
 
     private static final String INSERT_SQL = """
             INSERT INTO ja_skill (
-                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at
+                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """;
 
@@ -110,14 +109,14 @@ public final class JdbcSkillWriter {
     public SkillDescriptor save(SkillDocument document) {
         Objects.requireNonNull(document, "document");
         SkillDescriptor input = document.descriptor();
-        Timestamp now = Timestamp.from(Instant.now());
+        long updatedAtMs = Instant.now().toEpochMilli();
         try (Connection connection = dataSource.getConnection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
                 for (int attempt = 1; attempt <= MAX_SAVE_ATTEMPTS; attempt++) {
                     try {
-                        upsert(connection, input, document.body(), now);
+                        upsert(connection, input, document.body(), updatedAtMs);
                         connection.commit();
                         return savedDescriptor(input);
                     } catch (SQLException error) {
@@ -188,14 +187,14 @@ public final class JdbcSkillWriter {
 
     /** Dispatches to a dialect-native atomic upsert or the savepoint-protected fallback. */
     private void upsert(
-            Connection connection, SkillDescriptor descriptor, String body, Timestamp now)
+            Connection connection, SkillDescriptor descriptor, String body, long updatedAtMs)
             throws SQLException {
         String upsertSql = nativeUpsertSql(connection.getMetaData().getDatabaseProductName());
         if (upsertSql != null) {
-            executeInsertStyle(connection, upsertSql, descriptor, body, now);
+            executeInsertStyle(connection, upsertSql, descriptor, body, updatedAtMs);
             return;
         }
-        fallbackUpsert(connection, descriptor, body, now);
+        fallbackUpsert(connection, descriptor, body, updatedAtMs);
     }
 
     /** Selects the native atomic upsert statement for supported dialects, or {@code null}. */
@@ -215,15 +214,15 @@ public final class JdbcSkillWriter {
 
     /** Performs update-then-insert fallback retrying update once only on genuine unique conflicts. */
     private void fallbackUpsert(
-            Connection connection, SkillDescriptor descriptor, String body, Timestamp now)
+            Connection connection, SkillDescriptor descriptor, String body, long updatedAtMs)
             throws SQLException {
-        if (executeUpdate(connection, descriptor, body, now) > 0) {
+        if (executeUpdate(connection, descriptor, body, updatedAtMs) > 0) {
             return;
         }
         boolean useSavepoint = connection.getMetaData().supportsSavepoints();
         Savepoint savepoint = useSavepoint ? connection.setSavepoint("ja_skill_insert") : null;
         try {
-            executeInsertStyle(connection, INSERT_SQL, descriptor, body, now);
+            executeInsertStyle(connection, INSERT_SQL, descriptor, body, updatedAtMs);
         } catch (SQLException insertError) {
             if (!isUniqueViolation(insertError)) {
                 throw insertError;
@@ -231,7 +230,7 @@ public final class JdbcSkillWriter {
             if (savepoint != null) {
                 connection.rollback(savepoint);
             }
-            if (executeUpdate(connection, descriptor, body, now) == 0) {
+            if (executeUpdate(connection, descriptor, body, updatedAtMs) == 0) {
                 throw new SkillSourceException(
                         "Concurrent modification prevented saving skill '" + descriptor.name()
                                 + "' in " + sourceId);
@@ -241,13 +240,13 @@ public final class JdbcSkillWriter {
 
     /** Updates an existing row strictly matching this writer's composite primary key. */
     private int executeUpdate(
-            Connection connection, SkillDescriptor descriptor, String body, Timestamp now)
+            Connection connection, SkillDescriptor descriptor, String body, long updatedAtMs)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(UPDATE_SQL)) {
             statement.setString(1, descriptor.description());
             statement.setString(2, body);
             statement.setBoolean(3, descriptor.disableModelInvocation());
-            statement.setTimestamp(4, now, JdbcSkillSchema.utcCalendar());
+            statement.setLong(4, updatedAtMs);
             statement.setString(5, scope.tenantId());
             statement.setString(6, scope.namespace());
             statement.setString(7, descriptor.name());
@@ -257,7 +256,7 @@ public final class JdbcSkillWriter {
 
     /** Binds and executes an insert-ordered statement ({@code INSERT}, {@code ON CONFLICT}, or {@code MERGE}). */
     private void executeInsertStyle(
-            Connection connection, String sql, SkillDescriptor descriptor, String body, Timestamp now)
+            Connection connection, String sql, SkillDescriptor descriptor, String body, long updatedAtMs)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, scope.tenantId());
@@ -266,7 +265,7 @@ public final class JdbcSkillWriter {
             statement.setString(4, descriptor.description());
             statement.setString(5, body);
             statement.setBoolean(6, descriptor.disableModelInvocation());
-            statement.setTimestamp(7, now, JdbcSkillSchema.utcCalendar());
+            statement.setLong(7, updatedAtMs);
             statement.executeUpdate();
         }
     }

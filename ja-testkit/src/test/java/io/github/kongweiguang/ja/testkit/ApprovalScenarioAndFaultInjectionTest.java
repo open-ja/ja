@@ -256,7 +256,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 cp1,
-                List.of());
+                List.of(), List.of());
 
         // Before-commit fault aborts before delegate sees the write.
         faultStore.failOnceBeforeCommit(
@@ -397,7 +397,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                         runKey, 1L, ExecutionPhase.CALL_MODEL, 0, "e-1", null, null,
                         profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
                         OutputProgress.none(), PendingQueues.empty()),
-                List.of()));
+                List.of(), List.of()));
         faultStore.commit(new RunCommit.PrepareToolBatch(
                 runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
                 List.of(), batch, RunState.SUSPENDED, ExecutionPhase.PREPARE_TOOLS,

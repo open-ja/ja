@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.delivery.ModelRouteResolver.PrimaryRouteSpec;
 import io.github.kongweiguang.ja.agent.delivery.RuntimeSettings;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
@@ -18,12 +17,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 
 /**
- * Verifies the Spring Boot {@link ModelRouteResolver} adapter delegates to core routing and
- * rejects obsolete endpoint properties at startup.
+ * Verifies the Spring Boot {@link ModelRouteResolver} adapter delegates to core routing.
  *
  * @author kongweiguang
  */
@@ -221,50 +217,6 @@ class ModelRouteResolverTest {
                 .hasMessageContaining("opaque Gemini endpoint");
     }
 
-    /** Fails fast on removed routing properties even when a host supplies a custom AgentRuntime bean. */
-    @Test
-    void rejectsObsoleteRoutingPropertiesEvenWithCustomAgentRuntimeBean() {
-        contextRunner
-                .withUserConfiguration(CustomRuntimeConfiguration.class)
-                .withPropertyValues("ja.agent.model.endpoint=https://api.deepseek.com/v1")
-                .run(context -> {
-                    assertThat(context).hasFailed();
-                    assertThat(context.getStartupFailure())
-                            .hasRootCauseInstanceOf(IllegalArgumentException.class);
-                    assertThat(context.getStartupFailure())
-                            .hasStackTraceContaining(
-                                    "Property 'ja.agent.model.endpoint' was removed in Ja 1.0; "
-                                            + "use 'ja.agent.model.base-url' instead");
-                });
-    }
-
-    /** Fails fast at startup for every removed endpoint key, including empty or whitespace values. */
-    @Test
-    void rejectsObsoleteRoutingPropertiesAtStartup() {
-        List<String> obsolete = List.of(
-                "ja.agent.model.endpoint",
-                "ja.agent.compaction.summary.model-endpoint",
-                "ja.agent.compaction.summary.modelEndpoint");
-        List<String> values = List.of("https://api.deepseek.com/v1", "", "   ");
-        for (String key : obsolete) {
-            String replacement = key.startsWith("ja.agent.compaction.summary.")
-                    ? "ja.agent.compaction.summary.model-base-url"
-                    : "ja.agent.model.base-url";
-            String expected = "Property '" + key + "' was removed in Ja 1.0; use '"
-                    + replacement + "' instead";
-            for (String value : values) {
-                contextRunner
-                        .withPropertyValues(key + "=" + value)
-                        .run(context -> {
-                            assertThat(context).hasFailed();
-                            assertThat(context.getStartupFailure())
-                                    .hasRootCauseInstanceOf(IllegalArgumentException.class);
-                            assertThat(context.getStartupFailure()).hasStackTraceContaining(expected);
-                        });
-            }
-        }
-    }
-
     private static JaProperties.ModelProperties geminiOpaqueProps() {
         JaProperties.ModelProperties props = new JaProperties.ModelProperties();
         props.setApi(ModelApi.GOOGLE_GEMINI);
@@ -272,13 +224,5 @@ class ModelRouteResolverTest {
         props.setBaseUrl("https://proxy.internal/gemini/opaque-action:streamGenerateContent");
         props.setAnonymous(true);
         return props;
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class CustomRuntimeConfiguration {
-        @Bean(destroyMethod = "close")
-        AgentRuntime agentRuntime() {
-            return AgentRuntime.builder().model(ModelRef.mock("custom-runtime")).build();
-        }
     }
 }

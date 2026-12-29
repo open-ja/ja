@@ -78,12 +78,10 @@ public final class JdbcAgentSchema {
         Objects.requireNonNull(dataSource, "dataSource");
         JdbcTransactions.execute(dataSource, "install schema", connection -> {
             JdbcDialect dialect = JdbcDialect.detect(connection);
-            boolean h2PostgresMode = JdbcDialect.h2PostgresMode(connection);
-            JdbcSchemaVerifier.rejectLegacyTables(connection, dialect);
             JdbcSchemaVerifier.rejectIncompatibleExistingTables(connection, dialect);
             rejectMismatchedSchemaVersion(connection, dialect);
             for (JdbcSchemaCatalog.TableSpec table : JdbcSchemaCatalog.tables()) {
-                execute(connection, JdbcSchemaCatalog.createTableSql(dialect, h2PostgresMode, table.name()));
+                execute(connection, JdbcSchemaCatalog.createTableSql(dialect, table.name()));
             }
             for (JdbcSchemaCatalog.TableSpec table : JdbcSchemaCatalog.tables()) {
                 for (JdbcSchemaCatalog.IndexSpec index : table.indexes()) {
@@ -138,12 +136,11 @@ public final class JdbcAgentSchema {
      * Builds one {@code CREATE TABLE IF NOT EXISTS} DDL statement for the selected dialect.
      *
      * @param dialect detected SQL dialect
-     * @param h2PostgresMode whether an H2 connection runs in PostgreSQL compatibility mode
      * @param table one of the Ja 1.0 schema table constants
      * @return complete DDL statement with deterministic LF newlines
      */
-    static String createTableSql(JdbcDialect dialect, boolean h2PostgresMode, String table) {
-        return JdbcSchemaCatalog.createTableSql(dialect, h2PostgresMode, table);
+    static String createTableSql(JdbcDialect dialect, String table) {
+        return JdbcSchemaCatalog.createTableSql(dialect, table);
     }
 
     /**

@@ -2,28 +2,67 @@
 
 # Ja 0.3.4 Spring Boot 3.5 & Solon 4.1 Starters + Reconnectable SSE
 
-## 1. Dependency, `-parameters` & Jackson 2 Baseline
+## 1. Unified Starter Configuration (`ja.storage.*` & `ja.agent.*`)
 
-- Ja pins **Jackson `2.19.4`** (Maven Enforcer bans `tools.jackson.core:*`, `com.openai:*`, and `com.anthropic:*`) to stay aligned with Spring Boot `3.5.14`, Solon `4.1.1`, and NetworkNT `1.5.9`. Jackson is isolated behind `JsonCodec` and domain `JsonValue`.
-- For logging, core libraries depend only on `slf4j-api`; applications should include a binding such as `logback-classic` (note that `ja-agent-core` also depends on `jackson-datatype-jdk8` for `Optional<T>` support).
-- `spring-boot-starter-parent` (Spring Boot 3.x) enables `-parameters` automatically; **Solon / standalone Maven / Gradle projects must enable `-parameters` explicitly**.
+Legacy `ja.agent.store.*` and `OBSOLETE_ROUTING_PROPERTIES` have been removed. Storage resolution priority when no custom `AgentStore` bean is declared: **`JDBC > LOCAL > EPHEMERAL`**.
 
-## 2. Production YAML (`application.yml` / `app.yml`)
+Both starters mirror `Ja*AutoConfiguration` and all 22 `Ja*Properties` classes 1:1:
+- **Spring Boot (`ja-spring-boot-starter`)**: `io.github.kongweiguang.ja.spring.*` (`JaHealthIndicator`, `AgentSseBridge`).
+- **Solon (`ja-solon-starter`)**: `io.github.kongweiguang.ja.solon.*` (`JaSolonPlugin`, `solon-web-sse` `AgentSseBridge`).
 
 ```yaml
 ja:
+  storage:
+    mode: auto # auto | jdbc | local | ephemeral
+    local:
+      dir: ./ja-data # LocalStorageBundle: sessions/ · blobs/ · tool-outputs/
+    jdbc:
+      auto-install-schema: false # verify schema at startup; install DDL explicitly in prod
   agent:
     model:
-      provider: deepseek # label only; defaults to null and is inferred from api
-      name: deepseek-chat
       api: openai-completions
-      base-url: ${JA_LLM_BASE_URL} # required for third-party vendors like DeepSeek; obsolete endpoint/model-endpoint keys fail fast at startup
-      credential-id: DEEPSEEK_API_KEY # default is null (ModelRouteResolver handles official origins)
+      name: gpt-4.1-mini
+      # base-url: https://api.deepseek.com/v1
+      # credential-id: DEEPSEEK_API_KEY
+      # anonymous: true # for keyless local Ollama/vLLM
       temperature: 0.2
-    store:
-      type: jdbc # MEMORY (default) | JSONL | JDBC (requires ja-agent-store-jdbc + DataSource)
-      auto-install-schema: false # verify schema at startup; install DDL explicitly in prod
-    # auto-recovery: omitted/null defaults to true for JDBC, false otherwise
+    guardrail:
+      enabled: false
+      prompt-injection-enabled: true
+      prompt-injection-mode: BLOCK
+      pii-redaction-enabled: true
+      # max-input-chars: 16000
+      # max-output-chars: 32000
+      max-output-guard-retries: 2
+    tool-output:
+      offload:
+        enabled: false # auto-wires stateless BlobToolOutputStore when persistent AttachmentBlobStore exists
+        max-bytes: 65536
+        max-lines: 2000
+    blob:
+      s3:
+        enabled: false
+        # bucket: my-bucket
+        # prefix: ja-attachments
+        # region: us-east-1
+        # endpoint-override: https://minio.internal:9000
+        # force-path-style: true
+        # request-timeout: 30s
+        # max-object-bytes: 52428800
+    redis:
+      enabled: false # fails fast if true and ja-redis is not on the classpath
+      # uri: redis://:secret@redis.internal:6379/0
+      host: localhost
+      port: 6379
+      database: 0
+      ssl: false
+      key-prefix: ja
+      connect-timeout: 2s
+      socket-timeout: 2s
+      permit-ttl: 60s
+      max-total-connections: 16
+      live-events-enabled: true
+      admission-enabled: true
     sse:
       max-timeout: 10m
     http:
@@ -38,34 +77,20 @@ ja:
       max-items: 64
       max-bytes: 2097152
     budget:
-      cost-policy: track-if-available # auto-promoted to REQUIRE_PRICING when max-cost-amount and max-cost-currency are set
-      # max-cost-amount: 1.00
-      # max-cost-currency: USD
+      cost-policy: track-if-available
 ```
 
-Dedicated compaction summary routes use `ja.agent.compaction.summary.model-base-url` alongside `model-provider`, `model-name`, `model-api`, `model-credential-id`, and `model-anonymous`. Only **4 built-in wire protocols** (`openai-completions`, `openai-responses`, `anthropic-messages`, `google-gemini`) plus `mock` are supported; vendors/gateways pass `base-url` to the matching protocol. Removed keys `ja.agent.model.endpoint`, `ja.agent.compaction.summary.model-endpoint`, and `ja.agent.compaction.summary.modelEndpoint` fail fast at startup. For keyless local Ollama/vLLM endpoints, call `ModelRef.withoutCredential()` explicitly in Java or set `anonymous: true` in YAML (never combine `anonymous: true` with an inline `api-key` or explicit `credential-id`):
-
-```yaml
-ja:
-  agent:
-    model:
-      api: openai-completions
-      name: qwen3
-      base-url: http://localhost:11434/v1
-      anonymous: true
-    compaction:
-      summary:
-        model-api: openai-completions
-        model-name: qwen3
-        model-base-url: http://localhost:11434/v1
-        model-anonymous: true
-```
-
-## 3. Spring Boot 3.5 Split Controller
-
-Never collapse run creation and SSE streaming into one `POST /chat` endpoint — split `POST /runs` (idempotent by `operationKey`) from `GET /runs/{runId}/events` (reconnectable `Last-Event-ID`).
+## 2. Spring Boot 3.5 Split Controller
 
 ```java
+import io.github.kongweiguang.ja.agent.AgentRuntime;
+import io.github.kongweiguang.ja.agent.run.AgentRun;
+import io.github.kongweiguang.ja.agent.run.RunKey;
+import io.github.kongweiguang.ja.agent.run.RunRequest;
+import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.spring.web.AgentSseBridge;
+import java.time.Duration;
+
 @RestController
 public class RunController {
     private final AgentRuntime runtime;
@@ -100,41 +125,13 @@ public class RunController {
 }
 ```
 
-## 4. Solon 4.1 Split Controller
+## 3. Solon 4.1 Split Controller
 
-Use `org.noear.solon.web.sse.SseEmitter` (optional `org.noear:solon-web-sse:4.1.1`) and `io.github.kongweiguang.ja.agent.solon.web.AgentSseBridge`.
+Use `org.noear.solon.web.sse.SseEmitter` (optional `org.noear:solon-web-sse:4.1.1`) and `io.github.kongweiguang.ja.solon.web.AgentSseBridge`. `JaSolonPlugin` loads automatically via `META-INF/solon/`.
 
-```java
-@Controller
-public class RunController {
-    @Inject private AgentRuntime runtime;
-    @Inject private AgentSseBridge sseBridge;
+## 4. SSE Protocol & Actuator Health
 
-    public record CreateRunRequest(String sessionId, String prompt, String operationKey) {}
-    public record CreateRunResponse(String sessionId, String runId, String state) {}
-
-    @Post @Mapping("/runs")
-    public CreateRunResponse createRun(@Body CreateRunRequest request) {
-        SessionKey key = new SessionKey("tenant-acme", "user-42", request.sessionId());
-        AgentRun<String> run = runtime.openSession(key).start(RunRequest.<String>builder()
-                .text(request.prompt()).operationKey(request.operationKey()).build());
-        return new CreateRunResponse(run.sessionId(), run.runId(), run.state().name());
-    }
-
-    @Get @Mapping("/runs/{runId}/events")
-    public SseEmitter streamRun(@Path("runId") String runId, @Param("sessionId") String sessionId, @Header("Last-Event-ID") String lastEventId) {
-        return sseBridge.bridge(new RunKey(new SessionKey("tenant-acme", "user-42", sessionId), runId), lastEventId, Duration.ofMinutes(5));
-    }
-}
-```
-
-## 5. SSE Protocol & Spring/Solon Differences
-
-- `Last-Event-ID` format: `journalCursor:streamEpoch:liveSequence`. `EventDelivery.parseCursor` accepts both dual cursors (`j:e:l`) and plain non-negative journal sequences (mapped to `new DeliveryCursor(journalCursor, 0L, 0L)`). Wire frames carry `deliveryMode: REPLAY | LIVE`.
-- On `event: stream.gap`, clients should fetch a fresh run snapshot and reconnect.
+- `Last-Event-ID` format: dual cursor `journalCursor:streamEpoch:liveSequence` (or plain non-negative journal sequence). Wire frames carry `deliveryMode: REPLAY | LIVE`.
+- On `event: stream.gap`, fetch a fresh run snapshot and reconnect.
 - Disconnecting or timing out an SSE connection **never** aborts the background `AgentRun`.
-- Spring Boot Actuator exposes **`JaAgentHealthIndicator`** reflecting `RuntimeState`, including `Supplier<AgentRuntime>` constructors for hot-swapped runtimes (reporting `DOWN` with `runtimeState: UNAVAILABLE` if the supplier returns `null`).
-- For shared/hot-swapped runtimes, wrap host-managed extensions with **`AgentExtension.borrowed(extension)`** (preserves `name()`, `snapshot()`, and `onSnapshotChanged(Runnable)` with `ResourceOwnership.BORROWED` and no-op `close()`) and pass a shared delivery engine via **`AgentRuntime.Builder.eventDelivery(EventDelivery)`** (inherits `streamEpoch()` without closing it on runtime shutdown).
-- `RuntimeSettings` carries `provider`, `credentialId`, and `anonymous` fields (rejecting contradictory `anonymous` with inline `apiKey` or explicit `credentialId`), and custom providers override `ModelProvider.requiresCredential(ModelRef)` (returning `false` in `AbstractStreamingProvider` for `mock` or `model.isAnonymous()`).
-- Solon differences vs Spring Boot: `compaction.output-reserve-tokens=4096` (vs `8192`), `prompt-cache.cache-*` defaults to `null` (vs `false`).
-- Both starters default `observability.allowed-providers` to `["openai", "anthropic", "google", "mock"]`.
+- Spring Boot Actuator exposes **`JaHealthIndicator`** (`io.github.kongweiguang.ja.spring.actuator.JaHealthIndicator`) reflecting `RuntimeState`.

@@ -193,7 +193,7 @@ class SuspensionAndSubRunTest {
         ModelRef model = ModelRef.mock("test-model");
         RunProfile parentProfile = RunProfile.builder("parent", model)
                 .allowedTools(Set.of("read_order", "approve_refund"))
-                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of("read_order")))
+                .subRunPolicy(new SubRunPolicy(2, 2, false, Set.of("read_order"), true))
                 .build();
         RunProfile reviewerProfile = RunProfile.builder("reviewer", model)
                 .allowedTools(Set.of("read_order", "approve_refund", "delete_all"))

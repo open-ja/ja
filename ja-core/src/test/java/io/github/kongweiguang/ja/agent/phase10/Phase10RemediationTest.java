@@ -81,6 +81,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
@@ -207,7 +208,7 @@ class Phase10RemediationTest {
                 null,
                 null,
                 null,
-                clock.instant());
+                clock.instant(), ToolOrigin.local(), null);
         RunCheckpoint cp = new RunCheckpoint(
                 started.run().key(),
                 started.run().revision() + 1L,
@@ -858,7 +859,7 @@ class Phase10RemediationTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
         ToolBatchExecutor executor = new ToolBatchExecutor();
         ToolBatchExecutor.BatchOutcome outcome = executor.execute(
                 runKey,
@@ -881,7 +882,7 @@ class Phase10RemediationTest {
                 2, "att-2", null, "fp-2", true, 1, Set.of("tool_a", "tool_b"), true);
         assertEquals(Set.of("tool_a", "tool_b"), snap.executableTools());
         assertTrue(snap.returnDirectRequested());
-        TurnSnapshot legacy = new TurnSnapshot(1, "att-1", null, "fp-1", false, 0);
+        TurnSnapshot legacy = new TurnSnapshot(1, "att-1", null, "fp-1", false, 0, null, false);
         assertEquals(null, legacy.executableTools());
         assertFalse(legacy.returnDirectRequested());
     }
@@ -983,7 +984,7 @@ class Phase10RemediationTest {
                 null,
                 null,
                 null,
-                BASE_TIME);
+                BASE_TIME, ToolOrigin.local(), null);
     }
 
     private static CommitResult seedRunWithAssistantToolCall(
@@ -1087,7 +1088,7 @@ class Phase10RemediationTest {
                 null,
                 null,
                 null,
-                clock.instant());
+                clock.instant(), ToolOrigin.local(), null);
         RunCheckpoint executeCp = new RunCheckpoint(
                 started.run().key(),
                 started.run().revision() + 1L,
@@ -1131,7 +1132,7 @@ class Phase10RemediationTest {
                 directResult,
                 null,
                 null,
-                clock.instant());
+                clock.instant(), ToolOrigin.local(), null);
         ToolResultMessage toolMessage = new ToolResultMessage(
                 "c-rd",
                 "direct_tool",
@@ -1172,7 +1173,7 @@ class Phase10RemediationTest {
                 ExecutionPhase.FINALIZE_TURN,
                 finalizeTurnCp,
                 RunAccounting.ZERO,
-                List.of()));
+                List.of(), null, null, null));
 
         RunEngine engine = newEngine(store, provider, clock);
         AtomicReference<AgentResult<?>> terminal = new AtomicReference<>();
@@ -1230,7 +1231,15 @@ class Phase10RemediationTest {
                 Duration.ofMinutes(5L),
                 8,
                 QueueDrainMode.ONE_AT_A_TIME,
-                QueueDrainMode.ONE_AT_A_TIME));
+                QueueDrainMode.ONE_AT_A_TIME,
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(),
+                2,
+                null));
     }
 
     private static RunEngine.RunHandle minimalHandle(

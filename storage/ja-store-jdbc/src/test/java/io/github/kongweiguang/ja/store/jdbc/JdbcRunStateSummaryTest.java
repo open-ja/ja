@@ -288,7 +288,7 @@ class JdbcRunStateSummaryTest {
                 null,
                 null,
                 snapshot,
-                new TurnSnapshot(0, "att-0", null, null, false, 0),
+                new TurnSnapshot(0, "att-0", null, null, false, 0, null, false),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
                 PendingQueues.empty());

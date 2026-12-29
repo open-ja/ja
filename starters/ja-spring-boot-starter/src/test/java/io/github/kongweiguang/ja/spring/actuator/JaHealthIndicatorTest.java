@@ -4,13 +4,19 @@ package io.github.kongweiguang.ja.spring.actuator;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.kongweiguang.ja.agent.AgentRuntime;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmission;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPolicy;
+import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RuntimeState;
+import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.spring.autoconfigure.JaAutoConfiguration;
 import io.github.kongweiguang.ja.spring.autoconfigure.JaJdbcStoreAutoConfiguration;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
@@ -103,8 +109,8 @@ class JaHealthIndicatorTest {
                         JaActuatorAutoConfiguration.class))
                 .withUserConfiguration(H2DataSourceConfiguration.class)
                 .withPropertyValues(
-                        "ja.agent.store.type=jdbc",
-                        "ja.agent.store.auto-install-schema=true",
+                        "ja.storage.mode=jdbc",
+                        "ja.storage.jdbc.auto-install-schema=true",
                         "ja.storage.local.dir=" + tempDir.resolve("data"))
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -119,6 +125,99 @@ class JaHealthIndicatorTest {
                             .containsEntry("schema", "OK")
                             .containsEntry("schemaVersion", 1);
                 });
+    }
+
+    /** Reads node-local permit counts without calling blocking global admission counters. */
+    @Test
+    void healthUsesLocalAdmissionCountsWithoutInvokingGlobalCounts() {
+        AtomicInteger localRunsCalls = new AtomicInteger();
+        AtomicInteger localToolsCalls = new AtomicInteger();
+        AtomicInteger globalCalls = new AtomicInteger();
+        ExecutionAdmission admission = new ExecutionAdmission() {
+            @Override
+            public ExecutionAdmissionPolicy policy() {
+                return ExecutionAdmissionPolicy.defaults();
+            }
+
+            @Override
+            public AdmissionPermit acquireRun(String tenantId, CancellationToken cancellation) {
+                return () -> {
+                };
+            }
+
+            @Override
+            public AdmissionPermit acquireRun(
+                    String tenantId, CancellationToken cancellation, Duration maxWait) {
+                return () -> {
+                };
+            }
+
+            @Override
+            public Optional<AdmissionPermit> tryAcquireRun(String tenantId) {
+                return Optional.of(() -> {
+                });
+            }
+
+            @Override
+            public AdmissionPermit acquireTool(RunKey runKey, CancellationToken cancellation) {
+                return () -> {
+                };
+            }
+
+            @Override
+            public AdmissionPermit acquireTool(
+                    RunKey runKey, CancellationToken cancellation, Duration remainingBudget) {
+                return () -> {
+                };
+            }
+
+            @Override
+            public int activeGlobalRuns() {
+                globalCalls.incrementAndGet();
+                throw new AssertionError("activeGlobalRuns() must not be called by health()");
+            }
+
+            @Override
+            public int activeGlobalTools() {
+                globalCalls.incrementAndGet();
+                throw new AssertionError("activeGlobalTools() must not be called by health()");
+            }
+
+            @Override
+            public int activeLocalRuns() {
+                localRunsCalls.incrementAndGet();
+                return 3;
+            }
+
+            @Override
+            public int activeLocalTools() {
+                localToolsCalls.incrementAndGet();
+                return 5;
+            }
+
+            @Override
+            public int activeTenantSlots() {
+                return 0;
+            }
+
+            @Override
+            public void releaseRun(RunKey runKey) {
+            }
+        };
+        try (AgentRuntime runtime = AgentRuntime.builder()
+                .model(ModelRef.mock("health-local-model"))
+                .executionAdmission(admission)
+                .build()) {
+            JaHealthIndicator indicator = new JaHealthIndicator(runtime, "MEMORY", false);
+            Health health = indicator.health();
+            assertThat(health.getStatus()).isEqualTo(Status.UP);
+            assertThat(health.getDetails())
+                    .containsEntry("activeRuns", 3)
+                    .containsEntry("activeTools", 5);
+            assertThat(localRunsCalls).hasValue(1);
+            assertThat(localToolsCalls).hasValue(1);
+            assertThat(globalCalls).hasValue(0);
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

@@ -209,7 +209,7 @@ class JdbcAttachmentBlobStoreTest {
                 runKey, 1L, ExecutionPhase.PREPARE_TURN, 0, entry1.id(), null, null);
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, 0L, entry1.id(), fence,
-                ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of()));
+                ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of(), List.of()));
 
         execute(ds, "ALTER TABLE ja_checkpoint ADD CONSTRAINT chk_fail_dup CHECK (turn_index < 1)");
 
@@ -392,7 +392,7 @@ class JdbcAttachmentBlobStoreTest {
     @Test
     void blobToolOutputStoreSupportsPagingSearchIsolationAndScopedDelete() {
         InMemoryBlobStore blobStore = new InMemoryBlobStore();
-        BlobToolOutputStore outputStore = new BlobToolOutputStore(blobStore, 8, FIXED_CLOCK);
+        BlobToolOutputStore outputStore = new BlobToolOutputStore(blobStore, FIXED_CLOCK);
         SessionKey owner = new SessionKey("t1", "u1", "s-out");
         SessionKey otherTenant = new SessionKey("t2", "u1", "s-out");
 
@@ -460,7 +460,7 @@ class JdbcAttachmentBlobStoreTest {
                 runKey, 1L, ExecutionPhase.PREPARE_TURN, 0, started.session().tipEntryId(), null, null);
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, 0L, started.session().tipEntryId(), fence,
-                ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of()));
+                ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of(), List.of()));
         StoredRun done = JdbcV1TestFixtures.run(
                 runKey, RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,
                 running.run().revision(), null, running.run().firstEntryId(), null, 0, T0);
@@ -508,9 +508,27 @@ class JdbcAttachmentBlobStoreTest {
         }
 
         @Override
+        public Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId) {
+            if (objectId == null || objectId.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(sessionKey.tenantId() + "/" + sessionKey.userId() + "/"
+                    + sessionKey.sessionId() + "/" + objectId);
+        }
+
+        @Override
         public void delete(SessionKey sessionKey, String storageKey) {
             objects.remove(new BlobId(sessionKey, storageKey));
             deletedKeys.add(storageKey);
+        }
+
+        @Override
+        public void deleteByPrefix(SessionKey sessionKey, String prefix) {
+            String keyPrefix = sessionKey.tenantId() + "/" + sessionKey.userId() + "/"
+                    + sessionKey.sessionId() + "/" + (prefix == null ? "" : prefix);
+            objects.entrySet().removeIf(entry ->
+                    Objects.equals(entry.getKey().sessionKey(), sessionKey)
+                            && entry.getKey().storageKey().startsWith(keyPrefix));
         }
 
         @Override

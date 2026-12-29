@@ -52,6 +52,7 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
@@ -508,7 +509,7 @@ class Phase9DemoRegressionTest {
                 null,
                 null,
                 null,
-                clock.instant());
+                clock.instant(), ToolOrigin.local(), null);
         RunCheckpoint suspendedCheckpoint = new RunCheckpoint(
                 runKey,
                 started.run().revision() + 1L,
@@ -586,7 +587,7 @@ class Phase9DemoRegressionTest {
                         RunAccounting.ZERO,
                         OutputProgress.none(),
                         PendingQueues.empty()),
-                List.of()));
+                List.of(), List.of()));
         return runKey;
     }
 

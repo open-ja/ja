@@ -388,6 +388,7 @@ public final class AgentRuntime implements AutoCloseable {
                         rt.deadlineScheduler(),
                         rt.reconcileScheduler(),
                         rt.compactionDeadlineScheduler(),
+                        rt.leaseScheduler(),
                         rt.executor(),
                         rt.toolExecutor(),
                         rt.ownsEventDelivery(),

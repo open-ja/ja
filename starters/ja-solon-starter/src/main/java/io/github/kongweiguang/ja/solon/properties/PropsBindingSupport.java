@@ -15,44 +15,12 @@ import org.noear.solon.core.util.ConvertUtil;
  * Package-private Solon {@link Props} parsing helpers shared across property binding modules.
  *
  * <p>Handles camelCase and kebab-case lookups, shorthand durations including {@code ms}/{@code ns}
- * suffixes, case-insensitive enum normalization, comma/indexed string sets, and fail-fast checks
- * for removed Ja 0.x routing keys.
+ * suffixes, case-insensitive enum normalization, and comma/indexed string sets.
  *
  * @author kongweiguang
  */
 final class PropsBindingSupport {
-    private static final String[] OBSOLETE_ROUTING_KEYS = {
-            "model.endpoint",
-            "compaction.summary.model-endpoint",
-            "compaction.summary.modelEndpoint"
-    };
-
     private PropsBindingSupport() {
-    }
-
-    /** Fails fast with migration guidance when any removed routing property is configured. */
-    static void rejectObsoleteRoutingProperties(Props props, String prefix) {
-        for (String relativeKey : OBSOLETE_ROUTING_KEYS) {
-            if (props.keySet().contains(prefix + relativeKey)) {
-                throw obsoleteRoutingProperty("ja.agent." + relativeKey);
-            }
-        }
-        for (String relativeKey : OBSOLETE_ROUTING_KEYS) {
-            String lookupKey = prefix + relativeKey;
-            if (props.containsKey(lookupKey) || props.get(lookupKey) != null) {
-                throw obsoleteRoutingProperty("ja.agent." + relativeKey);
-            }
-        }
-    }
-
-    /** Creates the migration error naming the obsolete key and its replacement. */
-    private static IllegalArgumentException obsoleteRoutingProperty(String reportedKey) {
-        String replacement = reportedKey.startsWith("ja.agent.compaction.summary.")
-                ? "ja.agent.compaction.summary.model-base-url"
-                : "ja.agent.model.base-url";
-        return new IllegalArgumentException(
-                "Property '" + reportedKey + "' was removed in Ja 1.0; use '"
-                        + replacement + "' instead");
     }
 
     /** Reads the first present raw string value across alternate key spellings. */

@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.agent.store.memory;
 
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
+import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.RunCommand;
@@ -59,6 +60,16 @@ final class SessionCommandState {
                     "Command operation key '" + command.operationKey()
                             + "' was already bound with a different command payload");
         }
+        if (command.kind() == RunCommandKind.STEER || command.kind() == RunCommandKind.FOLLOW_UP) {
+            if (run.state().isTerminal()
+                    || run.isCancelRequested()
+                    || run.state() == RunState.SUSPENDED
+                    || run.state() == RunState.OUTCOME_UNKNOWN) {
+                throw new SessionConflictException(
+                        snapshot.sessionId(),
+                        "Run '" + runKey.runId() + "' is no longer accepting steering or follow-up messages");
+            }
+        }
         RunCommand stored = new RunCommand(
                 command.commandId(),
                 command.runKey(),
@@ -110,6 +121,12 @@ final class SessionCommandState {
             }
         }
         return false;
+    }
+
+    /** Returns whether {@code runId} has any unconsumed {@code STEER} or {@code FOLLOW_UP} command. */
+    boolean hasPendingSteerOrFollowUp(String runId) {
+        return hasPendingCommand(runId, RunCommandKind.STEER)
+                || hasPendingCommand(runId, RunCommandKind.FOLLOW_UP);
     }
 
     /** Marks the supplied command IDs consumed under an active verified execution fence. */

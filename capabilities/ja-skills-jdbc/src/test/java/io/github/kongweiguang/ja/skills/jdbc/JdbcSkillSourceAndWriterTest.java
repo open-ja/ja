@@ -36,7 +36,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -129,6 +128,7 @@ class JdbcSkillSourceAndWriterTest {
                 () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_schema_version")),
                 () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_skill")),
                 () -> assertTrue(h2Script.contains("MERGE INTO ja_schema_version")),
+                () -> assertTrue(h2Script.contains("updated_at_ms BIGINT NOT NULL")),
                 () -> assertTrue(h2Script.contains("agent-skills")),
                 () -> assertTrue(pgScript.contains("ON CONFLICT (component) DO UPDATE")),
                 () -> assertFalse(pgScript.contains("utf8mb4_0900_bin")),
@@ -222,7 +222,7 @@ class JdbcSkillSourceAndWriterTest {
                         description VARCHAR(1024),
                         body TEXT NOT NULL,
                         disable_model_invocation BOOLEAN NOT NULL DEFAULT FALSE,
-                        updated_at TIMESTAMP NOT NULL,
+                        updated_at_ms BIGINT NOT NULL,
                         PRIMARY KEY (tenant_id, name)
                     )
                     """);
@@ -419,14 +419,14 @@ class JdbcSkillSourceAndWriterTest {
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
                         "INSERT INTO ja_skill (tenant_id, namespace, name, description, body, "
-                                + "disable_model_invocation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                                + "disable_model_invocation, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
             statement.setString(1, "tenant-a");
             statement.setString(2, "default");
             statement.setString(3, "INVALID_UPPERCASE");
             statement.setString(4, "Bad row");
             statement.setString(5, "Bad body");
             statement.setBoolean(6, false);
-            statement.setTimestamp(7, Timestamp.from(Instant.now()), JdbcSkillSchema.utcCalendar());
+            statement.setLong(7, Instant.now().toEpochMilli());
             statement.executeUpdate();
         }
 

@@ -77,14 +77,6 @@ public record AccessScope(Mode mode, Set<String> allowedIds) {
         return ids.isEmpty() ? NONE : new AccessScope(Mode.ONLY, ids);
     }
 
-    /**
-     * Adapts the legacy empty-means-all allowlist convention without losing explicit non-empty
-     * restrictions.
-     */
-    public static AccessScope fromLegacyAllowlist(Set<String> allowlist) {
-        return allowlist == null || allowlist.isEmpty() ? ALL : only(allowlist);
-    }
-
     /** Returns whether this scope permits {@code id}; null identities are never accepted. */
     public boolean permits(String id) {
         Objects.requireNonNull(id, "id");

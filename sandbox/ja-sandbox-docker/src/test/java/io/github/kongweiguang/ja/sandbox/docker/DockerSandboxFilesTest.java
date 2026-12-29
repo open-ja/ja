@@ -166,7 +166,7 @@ class DockerSandboxFilesTest {
                         new byte[0],
                         false,
                         true,
-                        Duration.ofMillis(1L)));
+                        Duration.ofMillis(1L), null));
         assertThrows(SandboxException.class, () -> truncated.list("", CancellationToken.none()));
 
         DockerSandboxFiles missingNul = createFiles(
@@ -186,7 +186,7 @@ class DockerSandboxFilesTest {
         DockerSandboxFiles timedOut = createFiles(
                 policy,
                 (argv, stdin, timeout, maxBytes, cancel) -> new DockerCliRunner.DockerCliResult(
-                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(1L)));
+                        -1, new byte[0], new byte[0], true, false, Duration.ofSeconds(1L), null));
         assertThrows(
                 ToolOutcomeUnknownException.class,
                 () -> timedOut.write("a.txt", FileContent.ofUtf8("hi"), CancellationToken.none()));
@@ -211,7 +211,7 @@ class DockerSandboxFilesTest {
                         "Cannot connect to the Docker daemon".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ofMillis(5L)));
+                        Duration.ofMillis(5L), null));
         assertThrows(
                 ToolOutcomeUnknownException.class,
                 () -> disconnected125.write("a.txt", FileContent.ofUtf8("hi"), CancellationToken.none()));
@@ -454,7 +454,7 @@ class DockerSandboxFilesTest {
                         "find: '/workspace': Permission denied".getBytes(StandardCharsets.UTF_8),
                         false,
                         false,
-                        Duration.ofMillis(1L)));
+                        Duration.ofMillis(1L), null));
         SandboxException error = assertThrows(
                 SandboxException.class,
                 () -> failed.listWithMetadata("", CancellationToken.none()));
@@ -884,7 +884,7 @@ class DockerSandboxFilesTest {
         DockerSandboxFiles truncatedRead = createFiles(
                 tight,
                 (argv, stdin, timeout, maxBytes, cancel) -> new DockerCliRunner.DockerCliResult(
-                        0, "1234".getBytes(StandardCharsets.UTF_8), new byte[0], false, true, Duration.ofMillis(1L)));
+                        0, "1234".getBytes(StandardCharsets.UTF_8), new byte[0], false, true, Duration.ofMillis(1L), null));
         assertThrows(SandboxException.class, () -> truncatedRead.read("a.txt", CancellationToken.none()));
 
         DockerSandboxFiles okRead = createFiles(
@@ -934,12 +934,12 @@ class DockerSandboxFilesTest {
                 new byte[0],
                 false,
                 false,
-                Duration.ofMillis(1L));
+                Duration.ofMillis(1L), null);
     }
 
     private static DockerCliRunner.DockerCliResult exit(int code) {
         return new DockerCliRunner.DockerCliResult(
-                code, new byte[0], new byte[0], false, false, Duration.ofMillis(1L));
+                code, new byte[0], new byte[0], false, false, Duration.ofMillis(1L), null);
     }
 
     private static String findPosixShell() {
@@ -1114,11 +1114,11 @@ class DockerSandboxFilesTest {
             errReader.join(1000L);
             return new DockerCliRunner.DockerCliResult(
                     -1, stdout.toByteArray(), stderr.toByteArray(), true, truncated,
-                    Duration.ofNanos(System.nanoTime() - start));
+                    Duration.ofNanos(System.nanoTime() - start), null);
         }
         errReader.join(5000L);
         return new DockerCliRunner.DockerCliResult(
                 process.exitValue(), stdout.toByteArray(), stderr.toByteArray(), false, truncated,
-                Duration.ofNanos(System.nanoTime() - start));
+                Duration.ofNanos(System.nanoTime() - start), null);
     }
 }

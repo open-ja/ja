@@ -19,12 +19,16 @@ import io.github.kongweiguang.ja.agent.output.OutputViolation;
 import io.github.kongweiguang.ja.agent.output.StructuredOutputStrategy;
 import io.github.kongweiguang.ja.agent.output.StructuredOutputValidator;
 import io.github.kongweiguang.ja.agent.output.ValidationOutcome;
+import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.run.TurnContext;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
+import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
@@ -50,6 +54,7 @@ import org.slf4j.LoggerFactory;
  */
 final class FinalizeTurnPhase {
     private static final Logger LOGGER = LoggerFactory.getLogger(FinalizeTurnPhase.class);
+    private static final int MAX_PENDING_COMMAND_RETRIES = 4;
 
     private final RunEngine.Dependencies deps;
     private final List<AgentMiddleware> sortedMiddlewares;
@@ -144,9 +149,6 @@ final class FinalizeTurnPhase {
             segment.handle.emit(new AgentEvent.TurnEnd(segment.runKey, turnIndex, assistant, toolResults));
         }
 
-        PendingQueues currentQueues = segment.checkpoint.queues();
-        List<UserMessage> mergedSteering = new ArrayList<>(currentQueues.steering());
-        List<UserMessage> mergedFollowUp = new ArrayList<>(currentQueues.followUp());
         boolean innerToolContinuation = !toolResults.isEmpty()
                 && !syntheticOutputTurn
                 && !segment.returnDirectRequested
@@ -155,29 +157,39 @@ final class FinalizeTurnPhase {
                 || awaitingCorrection
                 || (middlewareContinue && !middlewareStop)
                 || !steeringAdditions.isEmpty();
-        PendingQueues peekedLive = PendingQueues.empty();
-        boolean closedLiveBoundary = false;
-        if (mergedSteering.isEmpty()) {
-            boolean allowFollowUp = !internalContinuation && mergedFollowUp.isEmpty();
-            boolean closeBoundaryIfEmpty = !internalContinuation
-                    && mergedSteering.isEmpty()
-                    && mergedFollowUp.isEmpty();
-            peekedLive = segment.handle.peekPendingCommands(
-                    deps.steeringMode(),
-                    deps.followUpMode(),
-                    allowFollowUp,
-                    closeBoundaryIfEmpty);
-            closedLiveBoundary = closeBoundaryIfEmpty
-                    && peekedLive.steering().isEmpty()
-                    && peekedLive.followUp().isEmpty();
-            mergedSteering.addAll(peekedLive.steering());
-            mergedFollowUp.addAll(peekedLive.followUp());
-        }
-        int peekedSteeringCount = peekedLive.steering().size();
-        int peekedFollowUpCount = peekedLive.followUp().size();
-        long preCommitRevision = segment.run.revision();
-        boolean commitAttempted = false;
-        try {
+        // Loop solely over durable command polling + commit so FinishRun rejecting on newly arrived
+        // STEER/FOLLOW_UP commands never double-counts turn metrics or double-emits TurnEnd.
+        for (int attempt = 0; ; attempt++) {
+            PendingQueues currentQueues = segment.checkpoint.queues();
+            List<UserMessage> mergedSteering = new ArrayList<>(currentQueues.steering());
+            List<UserMessage> mergedFollowUp = new ArrayList<>(currentQueues.followUp());
+            List<String> consumedCommandIds = new ArrayList<>();
+            if (mergedSteering.isEmpty()) {
+                boolean allowFollowUp = !internalContinuation && mergedFollowUp.isEmpty();
+                int steerLimit = deps.steeringMode() == QueueDrainMode.ONE_AT_A_TIME
+                        ? 1
+                        : Math.max(1, deps.pendingQueuePolicy().maxItems());
+                // Active-run commands live strictly in ja_run_command (pre-run queues were drained
+                // into initialCheckpoint.queues() on StartRunCommand).
+                List<RunCommand> polledSteer = pollDurableCommands(
+                        segment, RunCommandKind.STEER, steerLimit);
+                if (!polledSteer.isEmpty()) {
+                    for (RunCommand command : polledSteer) {
+                        mergedSteering.add(command.payload());
+                        consumedCommandIds.add(command.commandId());
+                    }
+                } else if (allowFollowUp) {
+                    int followLimit = deps.followUpMode() == QueueDrainMode.ONE_AT_A_TIME
+                            ? 1
+                            : Math.max(1, deps.pendingQueuePolicy().maxItems());
+                    List<RunCommand> polledFollowUp = pollDurableCommands(
+                            segment, RunCommandKind.FOLLOW_UP, followLimit);
+                    for (RunCommand command : polledFollowUp) {
+                        mergedFollowUp.add(command.payload());
+                        consumedCommandIds.add(command.commandId());
+                    }
+                }
+            }
             mergedSteering.addAll(steeringAdditions);
             PendingMessageQueue.validate(
                     deps.pendingQueuePolicy(), mergedSteering, "Merged steering queue");
@@ -189,10 +201,14 @@ final class FinalizeTurnPhase {
                 List<JournalEventDraft> turnDrafts = correctionDraft != null
                         ? List.of(correctionDraft)
                         : List.of();
-                commitAttempted = true;
                 CommitResult committed = advanceToNextTurn(
-                        segment, turnIndex + 1, nextOutputProgress, nextQueues, accounting, turnDrafts);
-                segment.handle.confirmPendingCommandsConsumed(peekedSteeringCount, peekedFollowUpCount);
+                        segment,
+                        turnIndex + 1,
+                        nextOutputProgress,
+                        nextQueues,
+                        accounting,
+                        turnDrafts,
+                        consumedCommandIds);
                 if (correctionEvent != null) {
                     segment.handle.emit(
                             correctionEvent,
@@ -203,19 +219,26 @@ final class FinalizeTurnPhase {
             }
             if (!mergedSteering.isEmpty()) {
                 PendingQueues nextQueues = new PendingQueues(mergedSteering, currentQueues.followUp());
-                commitAttempted = true;
                 advanceToNextTurn(
-                        segment, turnIndex + 1, nextOutputProgress, nextQueues, accounting, List.of());
-                segment.handle.confirmPendingCommandsConsumed(peekedSteeringCount, peekedFollowUpCount);
+                        segment,
+                        turnIndex + 1,
+                        nextOutputProgress,
+                        nextQueues,
+                        accounting,
+                        List.of(),
+                        consumedCommandIds);
                 return;
             }
-
             if (!mergedFollowUp.isEmpty()) {
                 PendingQueues nextQueues = new PendingQueues(List.of(), mergedFollowUp);
-                commitAttempted = true;
                 advanceToNextTurn(
-                        segment, turnIndex + 1, nextOutputProgress, nextQueues, accounting, List.of());
-                segment.handle.confirmPendingCommandsConsumed(peekedSteeringCount, peekedFollowUpCount);
+                        segment,
+                        turnIndex + 1,
+                        nextOutputProgress,
+                        nextQueues,
+                        accounting,
+                        List.of(),
+                        consumedCommandIds);
                 return;
             }
 
@@ -231,64 +254,37 @@ final class FinalizeTurnPhase {
 
             // Terminal outcome is already known here; commit FinishRun atomically without an
             // intermediate AdvancePhase(FINALIZE_RUN) crash window.
-            commitAttempted = true;
-            finalizeRunPhase.handle(segment);
-        } catch (RuntimeException error) {
-            reconcilePeekedCommandsAfterError(
-                    segment,
-                    error,
-                    commitAttempted,
-                    closedLiveBoundary,
-                    preCommitRevision,
-                    peekedSteeringCount,
-                    peekedFollowUpCount);
-            throw error;
+            try {
+                finalizeRunPhase.handle(segment);
+                return;
+            } catch (SessionConflictException conflict) {
+                if (!isPendingCommandsConflict(conflict)
+                        || attempt >= MAX_PENDING_COMMAND_RETRIES
+                        || segment.lease.isFenceLost()) {
+                    throw conflict;
+                }
+                StoredRun refreshed = deps.runExecutionStore().findRun(segment.runKey).orElse(null);
+                if (refreshed == null || refreshed.state().isTerminal()) {
+                    throw conflict;
+                }
+                synchronized (segment.commitLock) {
+                    segment.run = refreshed;
+                    deps.runExecutionStore().findCheckpoint(segment.runKey)
+                            .ifPresent(cp -> segment.checkpoint = cp);
+                }
+                LOGGER.debug(
+                        "Retrying turn finalization for run {} after newly arrived durable commands (attempt {})",
+                        segment.runKey.runId(),
+                        attempt + 1);
+            }
         }
     }
 
-    /**
-     * Reconciles peeked head commands after a turn-finalization error without dropping capacity
-     * reservation or executing an ambiguously committed command twice.
-     */
-    private void reconcilePeekedCommandsAfterError(
-            RunSegmentContext segment,
-            RuntimeException error,
-            boolean commitAttempted,
-            boolean closedLiveBoundary,
-            long preCommitRevision,
-            int peekedSteeringCount,
-            int peekedFollowUpCount) {
-        if (!closedLiveBoundary && peekedSteeringCount == 0 && peekedFollowUpCount == 0) {
-            return;
-        }
-        if (!commitAttempted || error instanceof SessionConflictException) {
-            if (closedLiveBoundary) {
-                segment.handle.reopenPendingCommandBoundary();
-            }
-            return;
-        }
-        try {
-            Optional<StoredRun> freshOpt = deps.runExecutionStore().findRun(segment.runKey);
-            if (freshOpt.isPresent()) {
-                StoredRun fresh = freshOpt.get();
-                if (fresh.revision() > preCommitRevision || fresh.state().isTerminal()) {
-                    segment.handle.confirmPendingCommandsConsumed(
-                            peekedSteeringCount, peekedFollowUpCount);
-                } else if (closedLiveBoundary) {
-                    segment.handle.reopenPendingCommandBoundary();
-                }
-                return;
-            }
-        } catch (RuntimeException readError) {
-            LOGGER.debug(
-                    "Deferring ambiguous command consumption reconciliation for run {}: {}",
-                    segment.runKey.runId(),
-                    RunSupport.safeError(readError.getMessage()));
-        }
-        if (closedLiveBoundary || peekedSteeringCount > 0 || peekedFollowUpCount > 0) {
-            segment.handle.deferPendingCommandAck(
-                    preCommitRevision, peekedSteeringCount, peekedFollowUpCount, closedLiveBoundary);
-        }
+    /** Returns whether {@code conflict} was raised because durable STEER/FOLLOW_UP commands arrived. */
+    private static boolean isPendingCommandsConflict(SessionConflictException conflict) {
+        String message = conflict.getMessage();
+        return message != null
+                && message.contains(RunTransitionRules.PENDING_COMMANDS_CONFLICT_PREFIX);
     }
 
     /** Evaluates loop detection across the turn's tool calls and queues at most one warning hint. */
@@ -399,9 +395,30 @@ final class FinalizeTurnPhase {
                 "Structured output validation failed after " + used + " correction attempt(s)");
     }
 
+    /** Polls pending durable commands of {@code kind} carrying a non-null user message payload. */
+    private List<RunCommand> pollDurableCommands(
+            RunSegmentContext segment, RunCommandKind kind, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        List<RunCommand> polled = deps.runExecutionStore()
+                .pollPendingCommands(segment.runKey, kind, limit);
+        if (polled.isEmpty()) {
+            return List.of();
+        }
+        List<RunCommand> valid = new ArrayList<>(polled.size());
+        for (RunCommand command : polled) {
+            if (command.payload() != null) {
+                valid.add(command);
+            }
+        }
+        return valid;
+    }
+
     /**
      * Advances checkpoint state to a fresh turn, preserving run-level correction policy while
      * clearing the prior turn's effective and planned strategies before the next outbound request.
+     * Any {@code consumedCommandIds} are stamped consumed atomically in the same store commit.
      */
     private static CommitResult advanceToNextTurn(
             RunSegmentContext segment,
@@ -409,7 +426,8 @@ final class FinalizeTurnPhase {
             OutputProgress outputProgress,
             PendingQueues nextQueues,
             RunAccounting accounting,
-            List<JournalEventDraft> events) {
+            List<JournalEventDraft> events,
+            List<String> consumedCommandIds) {
         OutputProgress nextTurnOutput = new OutputProgress(
                 outputProgress.contractId(),
                 outputProgress.contractFingerprint(),
@@ -437,7 +455,8 @@ final class FinalizeTurnPhase {
                 ExecutionPhase.PREPARE_TURN,
                 segment.run.state(),
                 nextCheckpoint,
-                events));
+                events,
+                consumedCommandIds));
         segment.cachedContributions = null;
         segment.currentPlannedRequest = null;
         segment.turnCatalogSnapshot = null;

@@ -20,6 +20,7 @@ public class JaStorageProperties {
 
     private Mode mode = Mode.AUTO;
     private final Local local = new Local();
+    private final Jdbc jdbc = new Jdbc();
 
     /**
      * Binds {@code ja.storage.*} keys from the root Solon {@link Props} container.
@@ -43,6 +44,14 @@ public class JaStorageProperties {
             properties.getLocal().setDir(PropsBindingSupport.readString(
                     localProps, properties.getLocal().getDir(), "dir"));
         }
+        Props jdbcProps = storageProps.getProp("jdbc");
+        if (jdbcProps != null && !jdbcProps.isEmpty()) {
+            properties.getJdbc().setAutoInstallSchema(PropsBindingSupport.readBoolean(
+                    jdbcProps,
+                    properties.getJdbc().isAutoInstallSchema(),
+                    "autoInstallSchema",
+                    "auto-install-schema"));
+        }
         return properties;
     }
 
@@ -59,6 +68,11 @@ public class JaStorageProperties {
     /** Returns local filesystem bundle settings under {@code ja.storage.local.*}. */
     public Local getLocal() {
         return local;
+    }
+
+    /** Returns JDBC storage settings under {@code ja.storage.jdbc.*}. */
+    public Jdbc getJdbc() {
+        return jdbc;
     }
 
     /** Supported storage selection modes for {@code ja.storage.mode}. */
@@ -89,6 +103,25 @@ public class JaStorageProperties {
         /** Sets the root directory for {@code LocalStorageBundle}; blank reverts to default. */
         public void setDir(String dir) {
             this.dir = dir == null || dir.isBlank() ? DEFAULT_LOCAL_DIR : dir;
+        }
+    }
+
+    /**
+     * Settings for JDBC persistent storage under {@code ja.storage.jdbc.*}.
+     *
+     * @author kongweiguang
+     */
+    public static class Jdbc {
+        private boolean autoInstallSchema;
+
+        /** Returns whether missing JDBC schema tables are installed automatically on startup. */
+        public boolean isAutoInstallSchema() {
+            return autoInstallSchema;
+        }
+
+        /** Sets whether missing JDBC schema tables are installed automatically on startup. */
+        public void setAutoInstallSchema(boolean autoInstallSchema) {
+            this.autoInstallSchema = autoInstallSchema;
         }
     }
 }

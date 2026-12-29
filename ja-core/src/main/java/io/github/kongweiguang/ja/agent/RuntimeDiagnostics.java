@@ -177,7 +177,7 @@ final class RuntimeDiagnostics {
                 STORE_CAPABILITIES,
                 modelCapabilities,
                 activeSessionsSupplier.getAsInt(),
-                executionAdmission.activeGlobalRuns());
+                executionAdmission.activeLocalRuns());
     }
 
     /**

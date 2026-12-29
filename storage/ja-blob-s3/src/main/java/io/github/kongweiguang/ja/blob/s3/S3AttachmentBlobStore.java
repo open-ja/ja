@@ -6,6 +6,7 @@ import io.github.kongweiguang.ja.blob.s3.internal.S3AttachmentKeyLayout;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
+import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import java.util.ArrayList;
 import java.util.List;
@@ -120,13 +121,18 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
                     "Attachment payload length " + content.length
                             + " does not match declared sizeBytes " + ref.sizeBytes());
         }
+        String actualSha256 = S3AttachmentKeyLayout.sha256Hex(content);
+        if (!actualSha256.equalsIgnoreCase(ref.sha256())) {
+            throw new IllegalArgumentException(
+                    "Attachment payload SHA-256 digest does not match declared metadata");
+        }
         String storageKey = keyLayout.objectKey(sessionKey, ref.attachmentId());
         PutObjectRequest request = PutObjectRequest.builder()
                 .bucket(options.bucket())
                 .key(storageKey)
                 .contentType(ref.mimeType())
                 .contentLength((long) content.length)
-                .metadata(Map.of(SHA256_METADATA_KEY, ref.sha256()))
+                .metadata(Map.of(SHA256_METADATA_KEY, actualSha256))
                 .build();
         try {
             s3Client.putObject(request, RequestBody.fromBytes(content.clone()));
@@ -137,8 +143,14 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
     }
 
     /**
-     * Downloads raw attachment bytes after verifying the key belongs to {@code sessionKey},
-     * returning {@link Optional#empty()} when the object is missing.
+     * Downloads raw attachment bytes after verifying session ownership, {@code maxObjectBytes},
+     * and the {@code ja-sha256} metadata digest when present, returning {@link Optional#empty()}
+     * when the object is missing.
+     *
+     * @throws SecurityException when {@code storageKey} belongs to another session partition or
+     *     contains unsafe path segments
+     * @throws JaException when the stored object exceeds {@code maxObjectBytes} or fails SHA-256
+     *     integrity verification
      */
     @Override
     public Optional<byte[]> get(SessionKey sessionKey, String storageKey) {
@@ -150,7 +162,26 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
                 .build();
         try {
             ResponseBytes<GetObjectResponse> response = s3Client.getObjectAsBytes(request);
-            return Optional.of(response.asByteArray());
+            GetObjectResponse metadata = response.response();
+            Long declaredLength = metadata == null ? null : metadata.contentLength();
+            if (declaredLength != null && declaredLength > options.maxObjectBytes()) {
+                throw JaException.invalidAttachment(
+                        "Stored attachment blob exceeds maxObjectBytes: " + declaredLength);
+            }
+            byte[] bytes = response.asByteArray();
+            if (bytes.length > options.maxObjectBytes()) {
+                throw JaException.invalidAttachment(
+                        "Stored attachment blob exceeds maxObjectBytes: " + bytes.length);
+            }
+            String expectedSha256 = findMetadataValueIgnoreCase(metadata, SHA256_METADATA_KEY);
+            if (expectedSha256 != null && !expectedSha256.isBlank()) {
+                String actualSha256 = S3AttachmentKeyLayout.sha256Hex(bytes);
+                if (!actualSha256.equalsIgnoreCase(expectedSha256.trim())) {
+                    throw JaException.invalidAttachment(
+                            "Stored attachment SHA-256 digest does not match persisted metadata");
+                }
+            }
+            return Optional.of(bytes);
         } catch (NoSuchKeyException missing) {
             return Optional.empty();
         } catch (S3Exception error) {
@@ -160,6 +191,22 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
             throw sanitizedFailure("get", storageKey, error);
         } catch (SdkException error) {
             throw sanitizedFailure("get", storageKey, error);
+        }
+    }
+
+    /**
+     * Computes the deterministic tenant-isolated S3 object key matching {@link #put}, returning
+     * {@link Optional#empty()} when {@code objectId} violates the S3 key layout rules.
+     */
+    @Override
+    public Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId) {
+        ensureOpen();
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        Objects.requireNonNull(objectId, "objectId");
+        try {
+            return Optional.of(keyLayout.objectKey(sessionKey, objectId));
+        } catch (IllegalArgumentException | SecurityException invalid) {
+            return Optional.empty();
         }
     }
 
@@ -189,6 +236,23 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
     }
 
     /**
+     * Paginates every object under {@code sessionKey}'s isolated prefix matching
+     * {@code objectIdPrefix} and deletes them in batches of at most
+     * {@value #MAX_BATCH_DELETE_KEYS} identifiers.
+     *
+     * <p>Prefix validation ensures traversal tokens or path separators can never escape the owning
+     * session partition.
+     */
+    @Override
+    public void deleteByPrefix(SessionKey sessionKey, String objectIdPrefix) {
+        ensureOpen();
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        String safePrefix = S3AttachmentKeyLayout.validateObjectIdPrefix(objectIdPrefix);
+        String prefix = keyLayout.sessionPrefix(sessionKey) + safePrefix;
+        deleteAllUnderPrefix(prefix, "deleteByPrefix");
+    }
+
+    /**
      * Paginates every object under {@code sessionKey}'s isolated prefix and deletes them in
      * batches of at most {@value #MAX_BATCH_DELETE_KEYS} identifiers.
      *
@@ -198,7 +262,13 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
     @Override
     public void deleteSession(SessionKey sessionKey) {
         ensureOpen();
-        String prefix = keyLayout.sessionPrefix(sessionKey);
+        deleteAllUnderPrefix(keyLayout.sessionPrefix(sessionKey), "listSession");
+    }
+
+    /**
+     * Paginates and deletes every object strictly starting with {@code prefix} in bounded batches.
+     */
+    private void deleteAllUnderPrefix(String prefix, String listOperation) {
         String continuationToken = null;
         while (true) {
             ListObjectsV2Request.Builder listBuilder = ListObjectsV2Request.builder()
@@ -212,7 +282,7 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
             try {
                 page = s3Client.listObjectsV2(listBuilder.build());
             } catch (SdkException error) {
-                throw sanitizedFailure("listSession", prefix, error);
+                throw sanitizedFailure(listOperation, prefix, error);
             }
             List<ObjectIdentifier> identifiers = collectOwnedIdentifiers(page.contents(), prefix);
             deleteInBatches(prefix, identifiers);
@@ -233,6 +303,24 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
             }
             continuationToken = nextToken;
         }
+    }
+
+    /** Looks up a user metadata value case-insensitively to tolerate S3-compatible proxies. */
+    private static String findMetadataValueIgnoreCase(GetObjectResponse response, String key) {
+        if (response == null || !response.hasMetadata()) {
+            return null;
+        }
+        Map<String, String> metadata = response.metadata();
+        String direct = metadata.get(key);
+        if (direct != null) {
+            return direct;
+        }
+        for (Map.Entry<String, String> entry : metadata.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     /** Releases the internally constructed {@link S3Client} once; leaves caller-owned clients open. */

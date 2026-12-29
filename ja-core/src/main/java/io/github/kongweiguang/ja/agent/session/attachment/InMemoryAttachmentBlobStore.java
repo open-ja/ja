@@ -62,6 +62,29 @@ public final class InMemoryAttachmentBlobStore implements AttachmentBlobStore {
         return Optional.of(Arrays.copyOf(stored, stored.length));
     }
 
+    /**
+     * Computes the deterministic {@code mem/{objectId}} key matching {@link #put}.
+     *
+     * <p>Returns {@link Optional#empty()} when {@code objectId} is blank, contains path traversal
+     * or separator characters, or produces a key exceeding the schema's 512-character ceiling.
+     */
+    @Override
+    public Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId) {
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        Objects.requireNonNull(objectId, "objectId");
+        if (objectId.isBlank()
+                || objectId.contains("/")
+                || objectId.contains("\\")
+                || objectId.contains("..")) {
+            return Optional.empty();
+        }
+        String storageKey = KEY_PREFIX + objectId;
+        if (storageKey.length() > MAX_STORAGE_KEY_LENGTH) {
+            return Optional.empty();
+        }
+        return Optional.of(storageKey);
+    }
+
     /** Deletes one object under {@code sessionKey}, treating missing keys as an idempotent no-op. */
     @Override
     public void delete(SessionKey sessionKey, String storageKey) {
@@ -71,6 +94,28 @@ public final class InMemoryAttachmentBlobStore implements AttachmentBlobStore {
         if (bucket != null) {
             bucket.remove(storageKey);
         }
+    }
+
+    /**
+     * Deletes every object in {@code sessionKey}'s partition whose logical object id starts with
+     * {@code objectIdPrefix}, without affecting sibling objects, sessions, users, or tenants.
+     */
+    @Override
+    public void deleteByPrefix(SessionKey sessionKey, String objectIdPrefix) {
+        Objects.requireNonNull(sessionKey, "sessionKey");
+        Objects.requireNonNull(objectIdPrefix, "objectIdPrefix");
+        if (objectIdPrefix.isBlank()
+                || objectIdPrefix.contains("/")
+                || objectIdPrefix.contains("\\")
+                || objectIdPrefix.contains("..")) {
+            throw new IllegalArgumentException("Invalid objectIdPrefix: " + objectIdPrefix);
+        }
+        ConcurrentHashMap<String, byte[]> bucket = sessions.get(sessionKey);
+        if (bucket == null) {
+            return;
+        }
+        String fullPrefix = KEY_PREFIX + objectIdPrefix;
+        bucket.keySet().removeIf(key -> key.startsWith(fullPrefix));
     }
 
     /** Deletes every object owned by {@code sessionKey} without affecting sibling sessions. */

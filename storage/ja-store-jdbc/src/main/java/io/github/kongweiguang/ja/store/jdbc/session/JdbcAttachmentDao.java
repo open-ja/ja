@@ -66,16 +66,6 @@ public final class JdbcAttachmentDao {
                     + "storage_key, created_at_ms"
                     + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-    private static final String SELECT_ARCHIVED_SESSIONS_WITH_EXTERNAL_BLOBS =
-            "SELECT DISTINCT a.tenant_id, a.user_id, a.session_id "
-                    + "FROM ja_attachment a "
-                    + "JOIN ja_session s "
-                    + "ON s.tenant_id = a.tenant_id "
-                    + "AND s.user_id = a.user_id "
-                    + "AND s.session_id = a.session_id "
-                    + "WHERE s.archived_at_ms IS NOT NULL "
-                    + "AND s.archived_at_ms < ?";
-
     private static final ThreadLocal<List<WrittenBlob>> ACTIVE_WRITES = new ThreadLocal<>();
 
     private final AttachmentBlobStore blobStore;
@@ -264,26 +254,6 @@ public final class JdbcAttachmentDao {
                 return rows.next() ? Optional.of(mapMetadata(rows)) : Optional.empty();
             }
         }
-    }
-
-    /**
-     * Finds distinct archived sessions before {@code cutoff} that own at least one external blob
-     * row so post-commit retention purge can clean up only deleted sessions' blobs.
-     */
-    public List<SessionKey> findArchivedSessionsWithExternalBlobs(
-            Connection connection, Instant cutoff) throws SQLException {
-        Objects.requireNonNull(cutoff, "cutoff");
-        List<SessionKey> keys = new ArrayList<>();
-        try (PreparedStatement statement =
-                connection.prepareStatement(SELECT_ARCHIVED_SESSIONS_WITH_EXTERNAL_BLOBS)) {
-            statement.setLong(1, cutoff.toEpochMilli());
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    keys.add(JdbcValues.readSessionKey(rows));
-                }
-            }
-        }
-        return List.copyOf(keys);
     }
 
     private void insertRows(

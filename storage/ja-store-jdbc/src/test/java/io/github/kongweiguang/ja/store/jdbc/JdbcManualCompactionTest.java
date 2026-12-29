@@ -23,6 +23,7 @@ import io.github.kongweiguang.ja.agent.context.DefaultCompactionStrategy;
 import io.github.kongweiguang.ja.agent.context.DefaultTokenEstimator;
 import io.github.kongweiguang.ja.agent.context.ModelSummaryGenerator;
 import io.github.kongweiguang.ja.agent.context.SummaryGenerator;
+import io.github.kongweiguang.ja.agent.governance.CostPolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.agent.run.RunKey;
@@ -320,7 +321,7 @@ class JdbcManualCompactionTest {
         // Part B: maxActiveDuration total-deadline expires mid-flight.
         String deadlineOpKey = "op-compact-deadline";
         RunBudget shortDeadline = new RunBudget(
-                null, null, null, null, null, Duration.ofMillis(150L), null, null);
+                null, null, null, null, null, Duration.ofMillis(150L), null, null, CostPolicy.TRACK_IF_AVAILABLE);
         try (AgentRuntime deadlineRuntime = runtime(
                 store, fastConversationProvider(), stallingStrategy)
                 .budget(shortDeadline)

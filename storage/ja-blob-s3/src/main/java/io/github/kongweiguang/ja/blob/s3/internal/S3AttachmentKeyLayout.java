@@ -141,24 +141,43 @@ public final class S3AttachmentKeyLayout {
      * so an attachment ID can never escape its owning session prefix.
      */
     public static String validateAttachmentId(String attachmentId) {
-        Objects.requireNonNull(attachmentId, "attachmentId");
-        if (attachmentId.isBlank()) {
-            throw new IllegalArgumentException("attachmentId cannot be blank");
+        return validateSegment(attachmentId, "attachmentId");
+    }
+
+    /**
+     * Validates an object ID prefix used for scoped batch deletion so it cannot contain path
+     * separators or traversal sequences that would escape the owning session partition.
+     */
+    public static String validateObjectIdPrefix(String objectIdPrefix) {
+        return validateSegment(objectIdPrefix, "objectIdPrefix");
+    }
+
+    /** Validates a single S3 object segment or prefix against the strict safe-character policy. */
+    private static String validateSegment(String value, String fieldName) {
+        Objects.requireNonNull(value, fieldName);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(fieldName + " cannot be blank");
         }
-        if (attachmentId.contains("..") || !SAFE_ATTACHMENT_ID.matcher(attachmentId).matches()) {
+        if (value.contains("..") || !SAFE_ATTACHMENT_ID.matcher(value).matches()) {
             throw new IllegalArgumentException(
-                    "attachmentId contains disallowed characters or path traversal sequence");
+                    fieldName + " contains disallowed characters or path traversal sequence");
         }
-        return attachmentId;
+        return value;
+    }
+
+    /** Computes the lowercase hexadecimal SHA-256 digest of raw payload bytes. */
+    public static String sha256Hex(byte[] bytes) {
+        Objects.requireNonNull(bytes, "bytes");
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(bytes));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 is required by the Java platform", error);
+        }
     }
 
     /** Computes the lowercase hexadecimal SHA-256 digest of a UTF-8 partition identifier. */
     private static String sha256Hex(String value) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException("SHA-256 is required by the Java platform", error);
-        }
+        return sha256Hex(value.getBytes(StandardCharsets.UTF_8));
     }
 }

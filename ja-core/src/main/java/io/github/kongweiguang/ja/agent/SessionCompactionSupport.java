@@ -283,7 +283,7 @@ final class SessionCompactionSupport {
                     ExecutionPhase.FINALIZE_RUN,
                     RunState.CANCEL_REQUESTED,
                     cancelCp,
-                    List.of())).run();
+                    List.of(), List.of())).run();
         }
         JsonObject terminalMeta = encodeManualCompactionMetadata(
                 request.trigger(), effectiveStatus.name(), metadataReason, deadlineExceeded);

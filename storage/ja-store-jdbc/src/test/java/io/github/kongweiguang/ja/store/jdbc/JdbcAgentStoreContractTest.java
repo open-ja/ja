@@ -29,6 +29,7 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.LeaseStatus;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.testkit.StoreContract;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
@@ -121,7 +122,8 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 cp1,
-                List.of(milestone("turn.phase_advanced", started.session().tipEntryId()))));
+                List.of(milestone("turn.phase_advanced", started.session().tipEntryId())),
+                List.of()));
         assertEquals(RunState.RUNNING, advanced.run().state());
         assertEquals(ExecutionPhase.CALL_MODEL, advanced.run().phase());
 
@@ -219,7 +221,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                         "batch-1",
                         0,
                         1,
-                        List.of())));
+                        List.of(), true)));
 
         // 4. RecordToolIntentRunning
         CommitResult runningIntent = store.commit(new RunCommit.RecordToolIntentRunning(
@@ -230,7 +232,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 "batch-1",
                 0,
                 1,
-                List.of(milestone("tool.started", assistantEntry.id()))));
+                List.of(milestone("tool.started", assistantEntry.id())), true));
         assertEquals(
                 ToolIntentState.RUNNING,
                 store.findIntents(runKey, "batch-1").getFirst().state());
@@ -250,7 +252,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 0,
                 ToolIntentState.OUTCOME_UNKNOWN,
                 null,
-                List.of(milestone("tool.outcome_unknown", assistantEntry.id()))));
+                List.of(milestone("tool.outcome_unknown", assistantEntry.id())), null));
         assertNotNull(unknownIntent.checkpoint());
         assertEquals(unknownIntent.run().revision(), unknownIntent.checkpoint().revision());
         assertEquals(
@@ -266,6 +268,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 ExecutionPhase.EXECUTE_TOOLS,
                 RunState.OUTCOME_UNKNOWN,
                 cpUnknown,
+                List.of(),
                 List.of()));
         assertNull(unknownRun.run().fence());
 
@@ -291,7 +294,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 confirmedResult,
                 "ops-admin",
                 "verified in ledger",
-                Instant.now());
+                Instant.now(), ToolOrigin.local(), null);
         OutcomeResolutionRequest resolution = new OutcomeResolutionRequest(
                 runKey,
                 "batch-1",
@@ -347,7 +350,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 ExecutionPhase.FINALIZE_TURN,
                 cpFinalizeTurn,
                 RunAccounting.ZERO,
-                List.of(milestone("tool.batch_closed", toolResultEntry.id()))));
+                List.of(milestone("tool.batch_closed", toolResultEntry.id())), null, null, null));
         assertEquals(
                 SuspensionState.CONSUMED,
                 store.findBatch(runKey, "batch-1").orElseThrow().state());
@@ -358,7 +361,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 sessionKey.sessionId(),
                 batchClosed.session().tipEntryId(),
                 4L,
-                new CompactionPayload("e-comp-1", "summary", 100L, 20L),
+                new CompactionPayload("e-comp-1", "summary", 100L, 20L, null),
                 BASE);
         RunCheckpoint cpCompact = JdbcV1TestFixtures.checkpoint(
                 runKey, 5L, ExecutionPhase.FINALIZE_TURN, 0, compaction.id(), null, null);
@@ -612,7 +615,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 "batch-1",
                 0,
                 1,
-                List.of()));
+                List.of(), true));
         assertEquals(runningIntent.run().revision(), runningIntent.checkpoint().revision());
 
         CommitResult unknownIntent = store.commit(new RunCommit.CommitToolIntentResult(
@@ -624,7 +627,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 0,
                 ToolIntentState.OUTCOME_UNKNOWN,
                 null,
-                List.of()));
+                List.of(), null));
         assertEquals(unknownIntent.run().revision(), unknownIntent.checkpoint().revision());
 
         RunCheckpoint cpUnknown = JdbcV1TestFixtures.checkpoint(
@@ -643,6 +646,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 ExecutionPhase.EXECUTE_TOOLS,
                 RunState.OUTCOME_UNKNOWN,
                 cpUnknown,
+                List.of(),
                 List.of()));
         assertNull(unknownRun.run().fence());
 
@@ -673,7 +677,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 JdbcV1TestFixtures.toolResult(reason, true),
                 "ops-admin",
                 reason,
-                Instant.now());
+                Instant.now(), ToolOrigin.local(), null);
         ExecutionFence placeholderFence = new ExecutionFence("ops-admin", 0L, Instant.now());
         RunCheckpoint cpFinalize = JdbcV1TestFixtures.checkpoint(
                 runKey,
@@ -781,7 +785,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
         SessionEntry e3 = JdbcTestSupport.entry(parentKey.sessionId(), "e-3", e2.id(), 3L);
         SessionEntry comp = SessionEntry.compaction(
                 "e-comp", parentKey.sessionId(), e3.id(), 4L,
-                new CompactionPayload("e-2", "older summarized", 50L, 15L), BASE);
+                new CompactionPayload("e-2", "older summarized", 50L, 15L, null), BASE);
         SessionEntry e5 = JdbcTestSupport.entry(parentKey.sessionId(), "e-5", comp.id(), 5L);
         RunCheckpoint cp = JdbcV1TestFixtures.checkpoint(
                 runKey, 1L, ExecutionPhase.FINALIZE_TURN, 0, e5.id(), null, null);
@@ -900,6 +904,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                         ExecutionPhase.CALL_MODEL, RunState.RUNNING,
                         JdbcV1TestFixtures.checkpoint(
                                 expRun, 1L, ExecutionPhase.CALL_MODEL, 0, expStarted.session().tipEntryId(), null, null),
+                        List.of(),
                         List.of())));
 
         // P1-06: cancelOpen cancels pending items/batch and makes SUSPENDED run claimable & recoverable.
@@ -931,7 +936,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 cancelRun, "b-cancel", 0, "tc-c", "refund_order",
                 JsonObject.builder().put("orderId", "ord-0").build(), "fp-refund_order",
                 store.findIntents(cancelRun, "b-cancel").getFirst().replayPolicy(), "ek-c-0",
-                ToolIntentState.SUCCEEDED, 1, gen2.generation(), confirmed, "auditor", "checked", now);
+                ToolIntentState.SUCCEEDED, 1, gen2.generation(), confirmed, "auditor", "checked", now, ToolOrigin.local(), null);
         RunCheckpoint cpExec = JdbcV1TestFixtures.checkpoint(
                 cancelRun, 4L, ExecutionPhase.EXECUTE_TOOLS, 0, cStarted.session().tipEntryId(), null, "b-cancel");
         assertThrows(
@@ -946,13 +951,13 @@ class JdbcAgentStoreContractTest extends StoreContract {
 
         StoredRun rNow = store.findRun(cancelRun).orElseThrow();
         CommitResult runIntent = store.commit(new RunCommit.RecordToolIntentRunning(
-                cancelRun, rNow.revision(), cStarted.session().tipEntryId(), gen2, "b-cancel", 0, 1, List.of()));
+                cancelRun, rNow.revision(), cStarted.session().tipEntryId(), gen2, "b-cancel", 0, 1, List.of(), true));
         CommitResult unkIntent = store.commit(new RunCommit.CommitToolIntentResult(
                 cancelRun, runIntent.run().revision(), cStarted.session().tipEntryId(), gen2,
-                "b-cancel", 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                "b-cancel", 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         CommitResult unkRun = store.commit(new RunCommit.AdvancePhase(
                 cancelRun, unkIntent.run().revision(), cStarted.session().tipEntryId(), gen2,
-                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpExec, List.of()));
+                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpExec, List.of(), List.of()));
 
         OutcomeResolutionRequest okReq = new OutcomeResolutionRequest(
                 cancelRun, "b-cancel", 0, unkRun.run().revision(),
@@ -972,7 +977,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 cancelRun, "b-cancel", 0, "tc-c", "refund_order",
                 JsonObject.builder().put("orderId", "ord-0").build(), "fp-refund_order",
                 resolvedIntent.replayPolicy(), "ek-c-0",
-                ToolIntentState.SUCCEEDED, 1, 0L, confirmed, null, null, now);
+                ToolIntentState.SUCCEEDED, 1, 0L, confirmed, null, null, now, ToolOrigin.local(), null);
         SessionEntry tr = JdbcV1TestFixtures.toolResultEntry(
                 cancelSession.sessionId(), "e-tr-c", cStarted.session().tipEntryId(), 2L,
                 "tc-c", "refund_order", "ok", false, BASE);
@@ -982,7 +987,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 ExecutionPhase.FINALIZE_TURN,
                 JdbcV1TestFixtures.checkpoint(
                         cancelRun, afterResolve.run().revision() + 1L, ExecutionPhase.FINALIZE_TURN, 0, "e-tr-c", null, null),
-                RunAccounting.ZERO, List.of()));
+                RunAccounting.ZERO, List.of(), null, null, null));
         ToolIntent persisted = store.findIntents(cancelRun, "b-cancel").getFirst();
         assertEquals(gen2.generation(), persisted.generation());
         assertEquals("auditor", persisted.resolutionActor());
@@ -1003,16 +1008,16 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 .orElseThrow();
         StoredRun tNow = store.findRun(termRun).orElseThrow();
         CommitResult tRunIntent = store.commit(new RunCommit.RecordToolIntentRunning(
-                termRun, tNow.revision(), tStarted.session().tipEntryId(), tf2, "b-ts", 0, 1, List.of()));
+                termRun, tNow.revision(), tStarted.session().tipEntryId(), tf2, "b-ts", 0, 1, List.of(), true));
         CommitResult tUnkIntent = store.commit(new RunCommit.CommitToolIntentResult(
                 termRun, tRunIntent.run().revision(), tStarted.session().tipEntryId(), tf2,
-                "b-ts", 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of()));
+                "b-ts", 0, ToolIntentState.OUTCOME_UNKNOWN, null, List.of(), null));
         RunCheckpoint tCp = JdbcV1TestFixtures.checkpoint(
                 termRun, tUnkIntent.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0,
                 tStarted.session().tipEntryId(), null, "b-ts");
         CommitResult tUnkRun = store.commit(new RunCommit.AdvancePhase(
                 termRun, tUnkIntent.run().revision(), tStarted.session().tipEntryId(), tf2,
-                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, tCp, List.of()));
+                ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, tCp, List.of(), List.of()));
         OutcomeResolutionRequest termReq = new OutcomeResolutionRequest(
                 termRun, "b-ts", 0, tUnkRun.run().revision(),
                 OutcomeDisposition.TERMINATE_RUN, "ops", "abort", "op-ts-term", null);
@@ -1021,7 +1026,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 JsonObject.builder().put("orderId", "ord-0").build(), "fp-refund_order",
                 store.findIntents(termRun, "b-ts").getFirst().replayPolicy(), "ek-ts-0",
                 ToolIntentState.FAILED, 1, tf2.generation(), JdbcV1TestFixtures.toolResult("abort", true),
-                "ops", "abort", now);
+                "ops", "abort", now, ToolOrigin.local(), null);
         CommitResult terminated = store.commit(new RunCommit.ResolveUnknownOutcome(
                 termRun, tUnkRun.run().revision(), tStarted.session().tipEntryId(), tf2,
                 termReq, failedIntent, RunState.FAILED, ExecutionPhase.FINALIZE_RUN,
@@ -1094,6 +1099,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 ExecutionPhase.CALL_MODEL,
                 RunState.RUNNING,
                 cpModel,
+                List.of(),
                 List.of()));
         RunCheckpoint cpPrepare = JdbcV1TestFixtures.checkpoint(
                 runKey,
