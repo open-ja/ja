@@ -291,7 +291,9 @@ class ExternalCallAndPauseIntegrationTest {
                 assertEquals(RunState.PAUSED, pausedRecord.state());
                 assertNull(pausedRecord.fence());
                 assertEquals(1, runtime.store().summarizeRunStates().waitingRuns());
-                assertTrue(events.stream().anyMatch(AgentEvent.RunPaused.class::isInstance));
+                Phase9TestFixtures.awaitUntil(
+                        "RunPaused event delivered",
+                        () -> events.stream().anyMatch(AgentEvent.RunPaused.class::isInstance));
 
                 // Recovery scanner must NOT auto-claim PAUSED runs.
                 assertEquals(0, runtime.recoverOnce());

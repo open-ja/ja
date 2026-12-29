@@ -88,14 +88,16 @@ class GuardrailsAndOffloadIntegrationTest {
         provider.enqueueText("acknowledged");
 
         CopyOnWriteArrayList<AgentEvent> runEvents = new CopyOnWriteArrayList<>();
+        CountDownLatch drained = new CountDownLatch(1);
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .inputGuardrail(PiiRedactionGuardrail.defaults())
                 .build()) {
             AgentSession session = runtime.openSession();
             AgentRun<String> run = session.prompt("Email me at secret.person@example.com please");
-            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents))) {
+            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents, drained))) {
                 AgentResult<String> result = Phase9TestFixtures.await(run);
                 assertEquals(RunState.COMPLETED, result.state());
+                assertTrue(drained.await(5L, TimeUnit.SECONDS));
             }
 
             String outboundText = flattenMessages(provider.recordedRequests().getFirst().messages());
@@ -167,16 +169,18 @@ class GuardrailsAndOffloadIntegrationTest {
         provider.enqueueText("Use token sk-live1234567890abcdefghijklmnop for access");
 
         CopyOnWriteArrayList<AgentEvent> runEvents = new CopyOnWriteArrayList<>();
+        CountDownLatch drained = new CountDownLatch(1);
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .outputGuardrail(PiiRedactionGuardrail.defaults())
                 .build()) {
             AgentSession session = runtime.openSession();
             AgentRun<String> run = session.prompt("Give me status");
-            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents))) {
+            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents, drained))) {
                 AgentResult<String> result = Phase9TestFixtures.await(run);
                 assertEquals(RunState.COMPLETED, result.state());
                 assertFalse(result.finalMessage().text().contains("sk-live1234567890abcdefghijklmnop"));
                 assertTrue(result.finalMessage().text().contains("[redacted"));
+                assertTrue(drained.await(5L, TimeUnit.SECONDS));
             }
 
             assertTrue(runEvents.stream().anyMatch(event ->
@@ -198,16 +202,18 @@ class GuardrailsAndOffloadIntegrationTest {
                 : ContentGuardDecision.allow();
 
         CopyOnWriteArrayList<AgentEvent> runEvents = new CopyOnWriteArrayList<>();
+        CountDownLatch drained = new CountDownLatch(1);
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .outputGuardrail(requireClean)
                 .maxOutputGuardRetries(2)
                 .build()) {
             AgentSession session = runtime.openSession();
             AgentRun<String> run = session.prompt("Write answer");
-            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents))) {
+            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents, drained))) {
                 AgentResult<String> result = Phase9TestFixtures.await(run);
                 assertEquals(RunState.COMPLETED, result.state());
                 assertEquals("clean-final", result.finalMessage().text());
+                assertTrue(drained.await(5L, TimeUnit.SECONDS));
             }
 
             assertEquals(2, provider.recordedRequests().size());
@@ -235,15 +241,17 @@ class GuardrailsAndOffloadIntegrationTest {
         };
 
         CopyOnWriteArrayList<AgentEvent> runEvents = new CopyOnWriteArrayList<>();
+        CountDownLatch drained = new CountDownLatch(1);
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .outputGuardrail(alwaysRetry)
                 .maxOutputGuardRetries(1)
                 .build()) {
             AgentSession session = runtime.openSession();
             AgentRun<String> run = session.prompt("Write answer");
-            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents))) {
+            try (AutoCloseable sub = run.events().subscribe(recordingSubscriber(runEvents, drained))) {
                 AgentResult<String> result = Phase9TestFixtures.await(run);
                 assertEquals(RunState.FAILED, result.state());
+                assertTrue(drained.await(5L, TimeUnit.SECONDS));
             }
 
             assertEquals(2, provider.recordedRequests().size());
@@ -412,8 +420,9 @@ class GuardrailsAndOffloadIntegrationTest {
         };
     }
 
-    /** Returns a lightweight subscriber capturing run events in order. */
-    private static EventSubscriber<AgentEvent> recordingSubscriber(List<AgentEvent> target) {
+    /** Returns a lightweight subscriber capturing run events until the terminal signal drains. */
+    private static EventSubscriber<AgentEvent> recordingSubscriber(
+            List<AgentEvent> target, CountDownLatch completed) {
         return new EventSubscriber<>() {
             @Override
             public void onEvent(SequencedEvent<AgentEvent> event) {
@@ -422,12 +431,12 @@ class GuardrailsAndOffloadIntegrationTest {
 
             @Override
             public void onError(Throwable error) {
-                // Errors are asserted through AgentResult.
+                completed.countDown();
             }
 
             @Override
             public void onComplete() {
-                // Completion is asserted through AgentResult.
+                completed.countDown();
             }
         };
     }
