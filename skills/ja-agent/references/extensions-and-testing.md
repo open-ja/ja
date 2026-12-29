@@ -1,6 +1,6 @@
 <!-- @author kongweiguang -->
 
-# Ja 0.3.4 Storage, Sandboxes, Capabilities & Testing
+# Ja 0.3.5 Storage, Sandboxes, Capabilities & Testing
 
 ## 1. Storage Modules (`storage/`)
 
@@ -35,7 +35,7 @@
 
 ## 4. Deterministic Testing (`ja-testkit`)
 
-`io.github.kongweiguang:ja-testkit:0.3.4` (`<scope>test</scope>`, package `io.github.kongweiguang.ja.testkit`) provides:
+`io.github.kongweiguang:ja-testkit:0.3.5` (`<scope>test</scope>`, package `io.github.kongweiguang.ja.testkit`) provides:
 - `ScriptedModelScenario` (multi-turn tool-call scripts)
 - `RecordingTool`, `ApprovalScenario`, `ManualClock`, `FaultInjectingStore`, `AgentEventAssertions`
 - `StoreContract`, `RunCommandStoreContract`, `ExternalSuspensionStoreContract`

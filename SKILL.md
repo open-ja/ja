@@ -1,16 +1,16 @@
 ---
 name: ja-agent
-description: Expert Java 21 developer skill for the Ja backend AI Agent runtime framework (`io.github.kongweiguang:ja-*`, v0.3.4). Use when building, reviewing, or debugging Java 21 agents with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `AgentMiddleware`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract` structured output, multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 12-table JDBC, S3 Blob, MCP, `SKILL.md`/JDBC Skills, Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-spring-boot-starter`, or `ja-solon-starter`.
+description: Expert Java 21 developer skill for the Ja backend AI Agent runtime framework (`io.github.kongweiguang:ja-*`, v0.3.5). Use when building, reviewing, or debugging Java 21 agents with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `AgentMiddleware`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract` structured output, multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 12-table JDBC, S3 Blob, MCP, `SKILL.md`/JDBC Skills, Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-spring-boot-starter`, or `ja-solon-starter`.
 license: Apache-2.0
 metadata:
   framework: Ja
   language: Java 21+
-  version: "0.3.4"
+  version: "0.3.5"
 ---
 
 <!-- @author kongweiguang -->
 
-# Ja Agent Framework Skill (v0.3.4)
+# Ja Agent Framework Skill (v0.3.5)
 
 > **Single-file edition.** For progressive-disclosure installs that load topic references on demand, use [`skills/ja-agent/`](skills/ja-agent/SKILL.md) via `npx skills add open-ja/ja`. Documentation: <https://open-ja.github.io/ja-docs/>.
 
@@ -32,12 +32,12 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 8. **NEVER switch `operationKey` after `C0409` (`RUN_ADMISSION_OUTCOME_UNKNOWN`).** Reconcile by querying the original `operationKey`.
 9. **NEVER assume `store.requestCancel(...)` means terminal `CANCELLED`.** Check `CancelResult(runKey, state, newlyRequested, terminal)`.
 10. **NEVER block on `run.result().join()` before answering a suspended HITL or `EXTERNAL_CALL` batch.**
-11. **NEVER use removed `ja.agent.store.*` properties or old `ja-agent-*` artifact coordinates.** Use unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`) and the `0.3.4` short coordinates (`ja-core`, `ja-store-jdbc`, `ja-store-local`, `ja-blob-s3`, `ja-sandbox-*`, `ja-skills*`, `ja-mcp`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, `ja-testkit`).
+11. **NEVER use removed `ja.agent.store.*` properties or old `ja-agent-*` artifact coordinates.** Use unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`) and the `0.3.5` short coordinates (`ja-core`, `ja-store-jdbc`, `ja-store-local`, `ja-blob-s3`, `ja-sandbox-*`, `ja-skills*`, `ja-mcp`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, `ja-testkit`).
 
 ### ALWAYS
 
 1. Compile with `--release 21` and `-parameters` (no `--enable-preview`).
-2. Import `io.github.kongweiguang:ja-bom:0.3.4` and supply an SLF4J binding (such as `logback-classic`) in the application.
+2. Import `io.github.kongweiguang:ja-bom:0.3.5` and supply an SLF4J binding (such as `logback-classic`) in the application.
 3. Pass `RunRequest.builder().operationKey(...)` on user-facing write endpoints.
 4. Split `POST /runs` (idempotent create, returns `runId`) from `GET /runs/{runId}/events` (reconnectable SSE with `Last-Event-ID`).
 5. Treat `AccessScope` as fail-closed (`AccessScope.only(Set.of())` normalizes to `AccessScope.none()`).
@@ -46,7 +46,7 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 
 ### API Pitfall Anti-Hallucination Checklist
 
-| Wrong / Hallucinated / Legacy | Correct Ja 0.3.4 API |
+| Wrong / Hallucinated / Legacy | Correct Ja 0.3.5 API |
 | --- | --- |
 | `ja-agent-core`, `ja-agent-store-jdbc`, `ja-agent-spring-boot-starter`, etc. | **`ja-core`**, **`ja-store-jdbc`**, **`ja-store-local`**, **`ja-blob-s3`**, **`ja-sandbox-core`**, **`ja-sandbox-docker`**, **`ja-sandbox-k8s`**, **`ja-skills`**, **`ja-skills-jdbc`**, **`ja-mcp`**, **`ja-observability`**, **`ja-redis`**, **`ja-spring-boot-starter`**, **`ja-solon-starter`**, **`ja-testkit`** |
 | `ja.agent.store.type=jdbc` / `ja.agent.store.*` | **`ja.storage.mode: jdbc`** (`auto` \| `jdbc` \| `local` \| `ephemeral`), **`ja.storage.local.dir`**, **`ja.storage.jdbc.auto-install-schema`** |
@@ -70,7 +70,7 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 
 ---
 
-## Maven Coordinates (v0.3.4)
+## Maven Coordinates (v0.3.5)
 
 Group ID for all modules: `io.github.kongweiguang`. Reactor: **18 Maven projects / 17 child modules** across 4 layers.
 

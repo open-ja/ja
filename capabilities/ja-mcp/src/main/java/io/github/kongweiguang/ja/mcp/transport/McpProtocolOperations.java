@@ -79,7 +79,7 @@ final class McpProtocolOperations {
                 .put("capabilities", JsonObject.empty())
                 .put("clientInfo", JsonObject.builder()
                         .put("name", "Ja Agent MCP")
-                        .put("version", "0.3.4")
+                        .put("version", "0.3.5")
                         .build())
                 .build();
         JsonObject response = exchange.request("initialize", params, cancellation);
