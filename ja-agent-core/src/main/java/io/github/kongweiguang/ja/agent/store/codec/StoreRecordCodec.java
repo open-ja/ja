@@ -41,6 +41,8 @@ import io.github.kongweiguang.ja.agent.suspension.ApprovalRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildOutcomeSummary;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallAnswer;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest;
 import io.github.kongweiguang.ja.agent.suspension.InputRequest;
 import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
@@ -545,18 +547,22 @@ public final class StoreRecordCodec {
                 .put("maxConcurrentChildren", policy.maxConcurrentChildren())
                 .put("inheritAttachments", policy.inheritAttachments())
                 .put("allowedTools", stringArray(policy.allowedTools()))
+                .put("forwardChildLiveEvents", policy.forwardChildLiveEvents())
                 .build();
     }
 
-    /** Decodes and validates a sub-run policy. */
+    /** Decodes and validates a sub-run policy, defaulting absent {@code forwardChildLiveEvents} to {@code true}. */
     public static SubRunPolicy subRunPolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "subRunPolicy");
         try {
+            boolean forwardChildLiveEvents = isAbsent(object.get("forwardChildLiveEvents"))
+                    || requiredBoolean(object, "forwardChildLiveEvents");
             return new SubRunPolicy(
                     requiredInt(object, "maxDepth"),
                     requiredInt(object, "maxConcurrentChildren"),
                     requiredBoolean(object, "inheritAttachments"),
-                    stringSetFromJson(requireArray(object.get("allowedTools"), "allowedTools")));
+                    stringSetFromJson(requireArray(object.get("allowedTools"), "allowedTools")),
+                    forwardChildLiveEvents);
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -1251,6 +1257,17 @@ public final class StoreRecordCodec {
                     .put("waitUntil", nullableInstant(wait.waitUntil()))
                     .build();
         }
+        if (request instanceof ExternalCallRequest external) {
+            return JsonObject.builder()
+                    .put("kind", SuspensionKind.EXTERNAL_CALL.name())
+                    .put("toolCallId", external.toolCallId())
+                    .put("toolName", external.toolName())
+                    .put("arguments", external.arguments())
+                    .put("targetHint", external.targetHint())
+                    .put("executionKey", external.executionKey())
+                    .put("expiresAt", nullableInstant(external.expiresAt()))
+                    .build();
+        }
         throw JaException.protocolError("Unsupported suspension request type: " + request.getClass().getName());
     }
 
@@ -1279,6 +1296,13 @@ public final class StoreRecordCodec {
                             requiredBoolean(object, "requireAll"),
                             nullableInstant(object, "waitUntil"));
                 }
+                case EXTERNAL_CALL -> new ExternalCallRequest(
+                        requiredString(object, "toolCallId"),
+                        requiredString(object, "toolName"),
+                        requireObject(object.get("arguments"), "arguments"),
+                        nullableString(object, "targetHint"),
+                        requiredString(object, "executionKey"),
+                        nullableInstant(object, "expiresAt"));
                 default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
             };
         } catch (JaException error) {
@@ -1347,6 +1371,12 @@ public final class StoreRecordCodec {
                     .put("timedOut", waitResult.timedOut())
                     .build();
         }
+        if (answer instanceof ExternalCallAnswer external) {
+            return JsonObject.builder()
+                    .put("kind", SuspensionKind.EXTERNAL_CALL.name())
+                    .put("result", toolResultToJson(external.result()))
+                    .build();
+        }
         throw JaException.protocolError("Unsupported suspension answer type: " + answer.getClass().getName());
     }
 
@@ -1368,6 +1398,8 @@ public final class StoreRecordCodec {
                     }
                     yield new ChildWaitResult(outcomes, requiredBoolean(object, "timedOut"));
                 }
+                case EXTERNAL_CALL -> new ExternalCallAnswer(
+                        toolResultFromJson(object.get("result")));
                 default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
             };
         } catch (JaException error) {

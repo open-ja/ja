@@ -120,12 +120,20 @@ final class ChildAdmissionCoordinator {
         CancellationTokenSource childCancellation = new CancellationTokenSource();
         CompletionStage<ChildRunResult<T>> stage;
         if (existingRun.state().isTerminal()) {
+            ChildWaitCoordinator.closeCancellation(childCancellation);
             stage = CompletableFuture.completedFuture(
                     resolveTerminalChildResult(existingRun, request.output()));
         } else {
-            stage = Objects.requireNonNull(
-                    adapter.resumeChildSessionRun(existingKey, request.output(), childCancellation),
-                    "resumeChildSessionRun returned null");
+            try {
+                stage = Objects.requireNonNull(
+                        adapter.resumeChildSessionRun(existingKey, request.output(), childCancellation),
+                        "resumeChildSessionRun returned null");
+            } catch (RuntimeException error) {
+                ChildWaitCoordinator.closeCancellation(childCancellation);
+                throw error;
+            }
+            stage.whenComplete((ignoredResult, ignoredError) ->
+                    ChildWaitCoordinator.closeCancellation(childCancellation));
         }
         Runnable abortAction = () -> {
             if (existingRun.state().isTerminal()) {

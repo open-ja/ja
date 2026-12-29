@@ -14,6 +14,7 @@ import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.internal.PendingMessageQueue;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.output.StructuredOutputCoordinator;
 import io.github.kongweiguang.ja.agent.output.StructuredOutputValidator;
@@ -33,7 +34,9 @@ import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.SessionStore;
 import io.github.kongweiguang.ja.agent.store.SuspensionStore;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
+import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
@@ -140,7 +143,10 @@ public final class RunEngine {
             PendingQueuePolicy pendingQueuePolicy,
             RunProfileResolver profileResolver,
             ProfileCeiling profileCeiling,
-            Supplier<ToolCatalog> toolCatalogSupplier) {
+            Supplier<ToolCatalog> toolCatalogSupplier,
+            ToolOutputProjector outputProjector,
+            List<OutputGuardrail> outputGuardrails,
+            int maxOutputGuardRetries) {
         /** Backward-compatible constructor defaulting queue bounds to {@link PendingQueuePolicy#defaults()}. */
         public Dependencies(
                 SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
@@ -176,7 +182,57 @@ public final class RunEngine {
                     toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
                     costEstimator, admissionController, traceBridge, clock, leaseDuration, maxTurns,
                     steeringMode, followUpMode, pendingQueuePolicy,
-                    null, ProfileCeiling.unrestricted(), null);
+                    null, ProfileCeiling.unrestricted(), null, new DefaultToolOutputProjector(),
+                    List.of(), 2);
+        }
+
+        /** Backward-compatible constructor defaulting {@code outputProjector} to {@link DefaultToolOutputProjector}. */
+        public Dependencies(
+                SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
+                ProviderRegistry providerRegistry, ModelRouter modelRouter, RequestPlanner requestPlanner,
+                ContextManager contextManager, CompactionStrategy compactionStrategy, ContextPolicy contextPolicy,
+                ToolBatchPreflight toolBatchPreflight, ToolBatchExecutor toolBatchExecutor,
+                StructuredOutputCoordinator structuredOutputCoordinator, List<AgentMiddleware> middlewares,
+                ApprovalPolicy approvalPolicy, CostEstimator costEstimator,
+                ExecutionAdmissionController admissionController, ExecutionTraceBridge traceBridge,
+                Clock clock, Duration leaseDuration, int maxTurns,
+                QueueDrainMode steeringMode, QueueDrainMode followUpMode,
+                PendingQueuePolicy pendingQueuePolicy,
+                RunProfileResolver profileResolver,
+                ProfileCeiling profileCeiling,
+                Supplier<ToolCatalog> toolCatalogSupplier) {
+            this(sessionStore, runExecutionStore, suspensionStore, providerRegistry, modelRouter,
+                    requestPlanner, contextManager, compactionStrategy, contextPolicy, toolBatchPreflight,
+                    toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
+                    costEstimator, admissionController, traceBridge, clock, leaseDuration, maxTurns,
+                    steeringMode, followUpMode, pendingQueuePolicy,
+                    profileResolver, profileCeiling, toolCatalogSupplier, new DefaultToolOutputProjector(),
+                    List.of(), 2);
+        }
+
+        /** Backward-compatible constructor defaulting output guardrails to empty and retries to 2. */
+        public Dependencies(
+                SessionStore sessionStore, RunExecutionStore runExecutionStore, SuspensionStore suspensionStore,
+                ProviderRegistry providerRegistry, ModelRouter modelRouter, RequestPlanner requestPlanner,
+                ContextManager contextManager, CompactionStrategy compactionStrategy, ContextPolicy contextPolicy,
+                ToolBatchPreflight toolBatchPreflight, ToolBatchExecutor toolBatchExecutor,
+                StructuredOutputCoordinator structuredOutputCoordinator, List<AgentMiddleware> middlewares,
+                ApprovalPolicy approvalPolicy, CostEstimator costEstimator,
+                ExecutionAdmissionController admissionController, ExecutionTraceBridge traceBridge,
+                Clock clock, Duration leaseDuration, int maxTurns,
+                QueueDrainMode steeringMode, QueueDrainMode followUpMode,
+                PendingQueuePolicy pendingQueuePolicy,
+                RunProfileResolver profileResolver,
+                ProfileCeiling profileCeiling,
+                Supplier<ToolCatalog> toolCatalogSupplier,
+                ToolOutputProjector outputProjector) {
+            this(sessionStore, runExecutionStore, suspensionStore, providerRegistry, modelRouter,
+                    requestPlanner, contextManager, compactionStrategy, contextPolicy, toolBatchPreflight,
+                    toolBatchExecutor, structuredOutputCoordinator, middlewares, approvalPolicy,
+                    costEstimator, admissionController, traceBridge, clock, leaseDuration, maxTurns,
+                    steeringMode, followUpMode, pendingQueuePolicy,
+                    profileResolver, profileCeiling, toolCatalogSupplier, outputProjector,
+                    List.of(), 2);
         }
 
         /** Validates required collaborators, fills safe defaults, and freezes middleware order. */
@@ -214,6 +270,13 @@ public final class RunEngine {
             profileCeiling = profileCeiling == null
                     ? ProfileCeiling.unrestricted()
                     : profileCeiling;
+            outputProjector = outputProjector == null
+                    ? new DefaultToolOutputProjector()
+                    : outputProjector;
+            outputGuardrails = outputGuardrails == null ? List.of() : List.copyOf(outputGuardrails);
+            if (maxOutputGuardRetries < 0 || maxOutputGuardRetries > 5) {
+                throw JaException.invalidArgument("maxOutputGuardRetries must be between 0 and 5");
+            }
         }
     }
 
@@ -523,6 +586,7 @@ public final class RunEngine {
             }
             if (ownedResource instanceof ExecutionSegment execSegment) {
                 if (segment.run.state() == RunState.SUSPENDED
+                        || segment.run.state() == RunState.PAUSED
                         || segment.run.state() == RunState.OUTCOME_UNKNOWN) {
                     execSegment.releaseSessionPermit();
                 } else if (!segment.run.state().isTerminal()

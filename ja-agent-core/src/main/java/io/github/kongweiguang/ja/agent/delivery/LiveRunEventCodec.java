@@ -33,6 +33,7 @@ import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -200,6 +201,11 @@ public final class LiveRunEventCodec {
                     .put("batchId", e.batchId())
                     .put("turnIndex", e.turnIndex())
                     .build();
+            case AgentEvent.RunPaused e -> JsonObject.builder()
+                    .put("actor", e.actor())
+                    .put("reason", e.reason())
+                    .put("pausedAt", e.pausedAt().toString())
+                    .build();
             case AgentEvent.RunResumed e -> JsonObject.builder()
                     .put("reason", e.reason())
                     .put("turnIndex", e.turnIndex())
@@ -217,6 +223,13 @@ public final class LiveRunEventCodec {
                     .put("action", e.action())
                     .put("reason", e.reason())
                     .build();
+            case AgentEvent.GuardrailTriggered e -> JsonObject.builder()
+                    .put("stage", e.stage())
+                    .put("guardrailName", e.guardrailName())
+                    .put("action", e.action())
+                    .put("reason", e.reason())
+                    .put("occurredAt", e.occurredAt().toString())
+                    .build();
             case AgentEvent.OutputCorrectionRequested e -> JsonObject.builder()
                     .put("turnIndex", e.turnIndex())
                     .put("attempt", e.attempt())
@@ -228,6 +241,12 @@ public final class LiveRunEventCodec {
                     .put("childRunKey", StoreRecordCodec.runKeyToJson(e.childRunKey()))
                     .put("terminalState", e.terminalState().name())
                     .put("errorCode", nullable(e.errorCode()))
+                    .build();
+            case AgentEvent.SubRunEventForwarded e -> JsonObject.builder()
+                    .put("childRunKey", StoreRecordCodec.runKeyToJson(e.childRunKey()))
+                    .put("childEventType", e.childEventType())
+                    .put("summaryPayload", e.summaryPayload())
+                    .put("occurredAt", e.occurredAt().toString())
                     .build();
             case AgentEvent.TurnEnd e -> {
                 List<JsonValue> results = new ArrayList<>(e.toolResults().size());
@@ -348,6 +367,11 @@ public final class LiveRunEventCodec {
                     requireLong(p, "batchRevision"));
             case "RunSuspended" -> new AgentEvent.RunSuspended(
                     runKey, requireString(p, "batchId"), requireInt(p, "turnIndex"));
+            case "RunPaused" -> new AgentEvent.RunPaused(
+                    runKey,
+                    requireString(p, "actor"),
+                    requireString(p, "reason"),
+                    Instant.parse(requireString(p, "pausedAt")));
             case "RunResumed" -> new AgentEvent.RunResumed(
                     runKey, requireString(p, "reason"), requireInt(p, "turnIndex"));
             case "RunOutcomeUnknown" -> new AgentEvent.RunOutcomeUnknown(
@@ -361,6 +385,13 @@ public final class LiveRunEventCodec {
                     requireInt(p, "turnIndex"),
                     requireString(p, "action"),
                     requireString(p, "reason"));
+            case "GuardrailTriggered" -> new AgentEvent.GuardrailTriggered(
+                    runKey,
+                    requireString(p, "stage"),
+                    requireString(p, "guardrailName"),
+                    requireString(p, "action"),
+                    requireString(p, "reason"),
+                    Instant.parse(requireString(p, "occurredAt")));
             case "OutputCorrectionRequested" -> new AgentEvent.OutputCorrectionRequested(
                     runKey,
                     requireInt(p, "turnIndex"),
@@ -373,6 +404,12 @@ public final class LiveRunEventCodec {
                     StoreRecordCodec.runKeyFromJson(requireValue(p, "childRunKey")),
                     parseEnum(RunState.class, requireString(p, "terminalState"), "terminalState"),
                     nullableString(p, "errorCode"));
+            case "SubRunEventForwarded" -> new AgentEvent.SubRunEventForwarded(
+                    runKey,
+                    StoreRecordCodec.runKeyFromJson(requireValue(p, "childRunKey")),
+                    requireString(p, "childEventType"),
+                    requireObject(p, "summaryPayload"),
+                    Instant.parse(requireString(p, "occurredAt")));
             case "TurnEnd" -> {
                 Message assistantRaw = MessageCodec.fromJson(requireValue(p, "assistantMessage"));
                 if (!(assistantRaw instanceof AssistantMessage assistant)) {

@@ -19,6 +19,8 @@ import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
@@ -27,6 +29,7 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -95,6 +98,93 @@ final class SessionResumeCoordinator {
                     return;
                 }
                 ExecutionFence fence = claimed.get();
+                TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
+                DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
+                run.fence(fence);
+                run.registerObservers();
+                ExecutionSegment segment = new ExecutionSegment(
+                        run, fence, permit, runPermit, traceContext);
+                boolean published;
+                synchronized (state.stateLock) {
+                    published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
+                }
+                if (!published) {
+                    SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
+                    return;
+                }
+                transferred = true;
+                dispatchSegment(run, segment);
+            } finally {
+                if (!transferred) {
+                    session.lifecycleCoordinator.closePermitsSafely(permit, runPermit);
+                }
+            }
+        } finally {
+            session.deps.endAdmission().run();
+        }
+    }
+
+    /**
+     * Resumes a {@link RunState#PAUSED} run after a durable {@code RESUME} command has been
+     * persisted. Uses {@code validateActiveAuthorization} so paused runs pass validation without
+     * relaxing {@code RecoveryValidator}'s auto-recovery block on paused runs.
+     */
+    void resumePausedRun(RunKey runKey) {
+        Objects.requireNonNull(runKey, "runKey");
+        if (!session.key.equals(runKey.sessionKey())) {
+            throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
+        }
+        session.deps.beginAdmission().run();
+        try {
+            if (!session.deps.acceptsNewWork().getAsBoolean()) {
+                return;
+            }
+            StoredRun stored = session.deps.runStore().findRun(runKey)
+                    .orElseThrow(() -> JaException.invalidArgument("Unknown run: " + runKey.runId()));
+            if (stored.state() != RunState.PAUSED) {
+                return;
+            }
+            RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
+            RecoveryValidationResult validation = session.deps.recoveryValidator()
+                    .validateActiveAuthorization(stored, stored.profile(), checkpoint);
+            if (validation instanceof RecoveryValidationResult.Rejected rejected) {
+                session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, "paused resume");
+                throw SessionProfileSupport.recoveryRejectionException(runKey, rejected);
+            }
+            Optional<ExecutionAdmissionController.AdmissionPermit> permitOpt =
+                    session.deps.runDispatcher().tryAcquireNonBlockingRunPermit(session.key.tenantId());
+            if (permitOpt.isEmpty()) {
+                session.deps.pendingResumeScheduler().enqueue(runKey);
+                return;
+            }
+            ExecutionAdmissionController.AdmissionPermit runPermit = permitOpt.get();
+            SessionLifecycle.SessionPermit permit = null;
+            boolean transferred = false;
+            try {
+                synchronized (state.stateLock) {
+                    try {
+                        permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
+                    } catch (SessionBusyException busy) {
+                        state.markPendingSignalLocked(
+                                runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
+                        return;
+                    }
+                }
+                Instant now = session.deps.clock().instant();
+                Optional<ExecutionFence> claimed = session.deps.runStore().claim(
+                        runKey, session.deps.instanceId(), now, now.plus(session.deps.leaseDuration()));
+                if (claimed.isEmpty()) {
+                    return;
+                }
+                ExecutionFence fence = claimed.get();
+                List<RunCommand> pendingResumes = session.deps.runStore()
+                        .pollPendingCommands(runKey, RunCommandKind.RESUME, 16);
+                if (!pendingResumes.isEmpty()) {
+                    List<String> resumeIds = pendingResumes.stream()
+                            .map(RunCommand::commandId)
+                            .toList();
+                    session.deps.runStore().markCommandsConsumed(runKey, fence, resumeIds, now);
+                }
                 TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
                 DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
                 run.fence(fence);

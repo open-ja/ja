@@ -34,6 +34,8 @@ import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.ToolGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.TurnPlanner;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
@@ -58,10 +60,14 @@ import io.github.kongweiguang.ja.agent.subrun.WaitSubtasksTool;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.AskUserTool;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionService;
+import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ReadToolOutputTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -125,7 +131,9 @@ final class RuntimeAssembler {
             String defaultProfileId, RunProfileResolver profileResolver,
             ProfileCeiling profileCeiling, ExtensionRegistry extensionRegistry,
             ToolCatalog baseTools, List<AgentMiddleware> middlewares,
-            List<ToolGuardrail> guardrails, List<ContextContributor> contextContributors,
+            List<ToolGuardrail> guardrails, List<InputGuardrail> inputGuardrails,
+            List<OutputGuardrail> outputGuardrails, int maxOutputGuardRetries,
+            List<ContextContributor> contextContributors,
             TurnPlanner turnPlanner, ModelRouter modelRouter, CostEstimator costEstimator,
             CostPolicy costPolicy, ExecutionTraceBridge traceBridge,
             OperationalMetrics operationalMetrics, Duration ttftTimeout, AgentStore store,
@@ -140,7 +148,8 @@ final class RuntimeAssembler {
             ExecutionAdmissionPort admissionPort,
             ExecutionAdmissionController admissionController, PendingQueuePolicy pendingQueuePolicy,
             QueueDrainMode steeringMode, QueueDrainMode followUpMode, int maxTurns,
-            ToolOutputProjector toolOutputProjector, ThinkingLevel thinkingLevel,
+            ToolOutputProjector toolOutputProjector, ToolOutputStore toolOutputStore,
+            ThinkingLevel thinkingLevel,
             JsonSchemaValidator schemaValidator, ApprovalPolicy approvalPolicy, Clock clock,
             AttachmentLimits attachmentLimits, AttachmentPolicy attachmentPolicy,
             Map<String, OutputContract<?>> outputContracts, SubRunPolicy subRunPolicy,
@@ -302,6 +311,9 @@ final class RuntimeAssembler {
             List<PromptSection> basePromptSections = sortedPromptSections(builder.promptSections);
             List<AgentMiddleware> middlewares = sortedMiddlewares(builder.middlewares);
             List<ToolGuardrail> guardrails = List.copyOf(builder.guardrails);
+            List<InputGuardrail> inputGuardrails = List.copyOf(builder.inputGuardrails);
+            List<OutputGuardrail> outputGuardrails = List.copyOf(builder.outputGuardrails);
+            int maxOutputGuardRetries = builder.maxOutputGuardRetries;
             List<ContextContributor> contextContributors = List.copyOf(builder.contextContributors);
             TurnPlanner turnPlanner = builder.turnPlanner;
             ModelRouter modelRouter = builder.modelRouter == null
@@ -398,7 +410,19 @@ final class RuntimeAssembler {
             QueueDrainMode steeringMode = builder.steeringMode;
             QueueDrainMode followUpMode = builder.followUpMode;
             int maxTurns = builder.maxTurns;
-            ToolOutputProjector toolOutputProjector = builder.toolOutputProjector;
+            boolean offloadActive = builder.toolOutputOffloadEnabled || builder.toolOutputStore != null;
+            ToolOutputStore toolOutputStore = offloadActive
+                    ? (builder.toolOutputStore != null
+                            ? builder.toolOutputStore
+                            : new InMemoryToolOutputStore(
+                                    InMemoryToolOutputStore.DEFAULT_MAX_ENTRIES,
+                                    InMemoryToolOutputStore.DEFAULT_MAX_TOTAL_BYTES,
+                                    builder.clock))
+                    : null;
+            ToolOutputProjector toolOutputProjector =
+                    offloadActive && !builder.customToolOutputProjector
+                            ? new OffloadingToolOutputProjector(toolOutputStore)
+                            : builder.toolOutputProjector;
             ThinkingLevel thinkingLevel = builder.thinkingLevel;
             JsonSchemaValidator schemaValidator = builder.schemaValidator;
             ApprovalPolicy approvalPolicy = builder.approvalPolicy;
@@ -447,6 +471,7 @@ final class RuntimeAssembler {
 
             RuntimeSessionCache sessionCache = new RuntimeSessionCache(
                     store,
+                    toolOutputStore,
                     lifecycleManager,
                     maxCachedSessions,
                     () -> RuntimeSessionSupport.sessionDependencies(assembledRef.get()));
@@ -502,6 +527,13 @@ final class RuntimeAssembler {
                             return profileResolver.resolveForRecovery(
                                     sessionKey, profileId, version, expectedFingerprint);
                         }
+                    },
+                    liveEventChannel,
+                    (parentRunKey, event) -> {
+                        AssembledRuntime rt = assembledRef.get();
+                        if (rt != null) {
+                            rt.publishLiveEnvelope(parentRunKey, null, event);
+                        }
                     });
             DefaultSubRunExecutor subRunExecutor = new DefaultSubRunExecutor(
                     store,
@@ -510,7 +542,8 @@ final class RuntimeAssembler {
                     clock,
                     resolvedInstanceId,
                     executingClaimLease);
-            ToolCatalog baseTools = buildFrozenBaseTools(builder, store, subRunExecutor, subRunBridge);
+            ToolCatalog baseTools = buildFrozenBaseTools(
+                    builder, store, subRunExecutor, subRunBridge, toolOutputStore);
             extensionRegistry.currentToolCatalog(baseTools);
             extensionRegistry.currentPromptSections(basePromptSections);
 
@@ -620,7 +653,10 @@ final class RuntimeAssembler {
                             pendingQueuePolicy,
                             profileResolver,
                             profileCeiling,
-                            () -> extensionRegistry.currentToolCatalog(baseTools)),
+                            () -> extensionRegistry.currentToolCatalog(baseTools),
+                            toolOutputProjector,
+                            outputGuardrails,
+                            maxOutputGuardRetries),
                     ttftTimeout,
                     operationalMetrics);
             RunDispatcher runDispatcher = new RunDispatcher(
@@ -709,14 +745,16 @@ final class RuntimeAssembler {
                     settings, model, transportOptions, providerRegistry, ownsProviderRegistry,
                     credentialResolver, systemPrompt, basePromptSections, profiles,
                     defaultProfileId, profileResolver, profileCeiling, extensionRegistry,
-                    baseTools, middlewares, guardrails, contextContributors, turnPlanner,
+                    baseTools, middlewares, guardrails, inputGuardrails,
+                    outputGuardrails, maxOutputGuardRetries, contextContributors, turnPlanner,
                     modelRouter, costEstimator, costPolicy, traceBridge, operationalMetrics,
                     ttftTimeout, store, liveEventChannel, streamEpoch, journalPollInterval,
                     maxSubscriptionLifetime, wireCodec, eventDelivery, ownsEventDelivery,
                     contextBudget, contextPolicy, tokenEstimator, maxTokens, temperature,
                     compactionStrategy, defaultBudget, toolExecutionPolicy, loopGuardPolicy,
                     promptCachePolicy, admissionPolicy, admissionPort, admissionController, pendingQueuePolicy,
-                    steeringMode, followUpMode, maxTurns, toolOutputProjector, thinkingLevel,
+                    steeringMode, followUpMode, maxTurns, toolOutputProjector, toolOutputStore,
+                    thinkingLevel,
                     schemaValidator, approvalPolicy, clock, attachmentLimits, attachmentPolicy,
                     outputContracts, subRunPolicy, builder.enableAskUserTool,
                     builder.enableSubtaskTool, autoRecovery, recoveryInterval, maxCachedSessions,
@@ -807,10 +845,14 @@ final class RuntimeAssembler {
             AgentRuntimeBuilder<?> builder,
             AgentStore store,
             DefaultSubRunExecutor subRunExecutor,
-            RuntimeSubRunBridge subRunBridge) {
+            RuntimeSubRunBridge subRunBridge,
+            ToolOutputStore toolOutputStore) {
         ToolCatalog catalog = builder.tools.copy();
         if (builder.enableAskUserTool && catalog.find(AskUserTool.TOOL_NAME).isEmpty()) {
             catalog.register(AskUserTool.instance());
+        }
+        if (toolOutputStore != null && catalog.find(ReadToolOutputTool.TOOL_NAME).isEmpty()) {
+            catalog.register(new ReadToolOutputTool(toolOutputStore));
         }
         if (builder.enableSubtaskTool) {
             catalog.register(new DelegateSubtaskTool(

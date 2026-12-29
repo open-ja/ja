@@ -124,6 +124,7 @@ public record ChildRunAdmission(
         return state == RunState.ACCEPTED
                 || state == RunState.RUNNING
                 || state == RunState.SUSPENDED
+                || state == RunState.PAUSED
                 || state == RunState.OUTCOME_UNKNOWN
                 || state == RunState.CANCEL_REQUESTED;
     }

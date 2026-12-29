@@ -6,6 +6,7 @@ import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
@@ -93,7 +94,9 @@ final class SessionSegmentCoordinator {
                     state.cacheTerminalLocked(run);
                 }
             } else if (!shuttingDown && !state.closingOrClosed) {
-                if (run.state() == RunState.SUSPENDED || run.state() == RunState.OUTCOME_UNKNOWN) {
+                if (run.state() == RunState.SUSPENDED
+                        || run.state() == RunState.PAUSED
+                        || run.state() == RunState.OUTCOME_UNKNOWN) {
                     state.suspendedRunsById.put(run.runId(), run);
                     state.reconcilableRunsById.remove(run.runId());
                 } else {
@@ -137,6 +140,16 @@ final class SessionSegmentCoordinator {
                 && segment.isLeaseReacquireRequested()
                 && session.deps.acceptsNewWork().getAsBoolean()) {
             scheduleLeaseReacquireAfterExit(segment, run.runKey());
+        } else if (!shuttingDown
+                && !state.closingOrClosed
+                && run.state() == RunState.PAUSED
+                && session.deps.acceptsNewWork().getAsBoolean()) {
+            boolean hasResume = !session.deps.runStore()
+                    .pollPendingCommands(run.runKey(), RunCommandKind.RESUME, 1)
+                    .isEmpty();
+            if (hasResume) {
+                session.resumeCoordinator.resumePausedRun(run.runKey());
+            }
         }
     }
 
@@ -184,6 +197,7 @@ final class SessionSegmentCoordinator {
             StoredRun stored = storedOpt.get();
             if (stored.state().isTerminal()
                     || stored.state() == RunState.SUSPENDED
+                    || stored.state() == RunState.PAUSED
                     || stored.state() == RunState.OUTCOME_UNKNOWN) {
                 synchronized (state.stateLock) {
                     state.initFailureRetryCounts.remove(runKey.runId());
@@ -220,13 +234,15 @@ final class SessionSegmentCoordinator {
         ExecutionSegment segmentToRelease;
         SessionLifecycle.SessionPermit toRelease;
         boolean suspended;
+        boolean paused;
         boolean shuttingDown = session.lifecycle.isClosing() || session.lifecycle.isClosed();
         synchronized (state.stateLock) {
             segmentToRelease = state.activeRun == run ? state.activeSegment : null;
             toRelease = state.detachActivePermitLocked(run);
             suspended = run.state() == RunState.SUSPENDED;
+            paused = run.state() == RunState.PAUSED;
             state.initFailureRetryCounts.remove(run.runId());
-            if (!shuttingDown && !state.closingOrClosed && (suspended || !run.state().isTerminal())) {
+            if (!shuttingDown && !state.closingOrClosed && (suspended || paused || !run.state().isTerminal())) {
                 state.suspendedRunsById.put(run.runId(), run);
                 state.registerObserverLocked(run);
             }
@@ -243,6 +259,14 @@ final class SessionSegmentCoordinator {
         }
         if (suspended) {
             session.deps.onRunParkedCallback().accept(run.runKey());
+        } else if (paused && !shuttingDown && !state.closingOrClosed) {
+            // Close the PAUSE-vs-RESUME race where a RESUME command was enqueued before pausing parked.
+            boolean hasResume = !session.deps.runStore()
+                    .pollPendingCommands(run.runKey(), RunCommandKind.RESUME, 1)
+                    .isEmpty();
+            if (hasResume) {
+                session.resumeCoordinator.resumePausedRun(run.runKey());
+            }
         }
     }
 
@@ -402,6 +426,15 @@ final class SessionSegmentCoordinator {
                     session.deps.onRunParkedCallback().accept(runKey);
                     return;
                 }
+            }
+            if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
+                    && storedOpt.get().state() == RunState.PAUSED) {
+                if (!session.deps.runStore()
+                        .pollPendingCommands(runKey, RunCommandKind.RESUME, 1)
+                        .isEmpty()) {
+                    session.resumeCoordinator.resumePausedRun(runKey);
+                }
+                return;
             }
             if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
                     && (storedOpt.get().state() == RunState.ACCEPTED

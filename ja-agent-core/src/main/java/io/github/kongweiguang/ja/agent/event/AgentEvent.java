@@ -22,6 +22,7 @@ import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
@@ -56,12 +57,15 @@ public sealed interface AgentEvent permits
         AgentEvent.SuspensionOpened,
         AgentEvent.SuspensionItemResolved,
         AgentEvent.RunSuspended,
+        AgentEvent.RunPaused,
         AgentEvent.RunResumed,
         AgentEvent.RunOutcomeUnknown,
         AgentEvent.BudgetUpdated,
         AgentEvent.LoopGuardTriggered,
+        AgentEvent.GuardrailTriggered,
         AgentEvent.OutputCorrectionRequested,
         AgentEvent.SubRunEnded,
+        AgentEvent.SubRunEventForwarded,
         AgentEvent.TurnEnd,
         AgentEvent.RunCompleted,
         AgentEvent.RunFailed {
@@ -117,12 +121,15 @@ public sealed interface AgentEvent permits
             case SuspensionOpened ignored -> "suspension.opened";
             case SuspensionItemResolved ignored -> "suspension.item_resolved";
             case RunSuspended ignored -> "run.suspended";
+            case RunPaused ignored -> "run.paused";
             case RunResumed ignored -> "run.resumed";
             case RunOutcomeUnknown ignored -> "run.outcome_unknown";
             case BudgetUpdated ignored -> "budget.updated";
             case LoopGuardTriggered ignored -> "loop_guard.triggered";
+            case GuardrailTriggered ignored -> "guardrail.triggered";
             case OutputCorrectionRequested ignored -> "output.correction_requested";
             case SubRunEnded ignored -> "sub_run.ended";
+            case SubRunEventForwarded ignored -> "sub_run.event_forwarded";
             case TurnEnd ignored -> "turn.end";
             case RunCompleted ignored -> "run.completed";
             case RunFailed failed -> failed.terminalState() == RunState.CANCELLED
@@ -583,6 +590,88 @@ public sealed interface AgentEvent permits
             requireRunKey(runKey);
             requireNonBlank(batchId, "batchId");
             requireNonNegative(turnIndex, "turnIndex");
+        }
+    }
+
+    /**
+     * Emitted when a run enters {@link RunState#PAUSED} at a safe boundary and releases execution
+     * resources until an explicit {@code RESUME} command arrives.
+     *
+     * @param runKey tenant-scoped run identity
+     * @param actor operator or caller identity that requested the pause
+     * @param reason safe reason describing why execution paused, normalized when blank
+     * @param pausedAt authoritative instant when the pause took effect
+     */
+    record RunPaused(RunKey runKey, String actor, String reason, Instant pausedAt)
+            implements AgentEvent {
+        /** Validates run identity, actor, and timestamp. */
+        public RunPaused {
+            requireRunKey(runKey);
+            requireNonBlank(actor, "actor");
+            reason = reason == null ? "" : reason;
+            Objects.requireNonNull(pausedAt, "pausedAt");
+        }
+    }
+
+    /**
+     * Emitted when an input or output content guardrail intervenes (transform, retry, or reject).
+     *
+     * @param runKey tenant-scoped run identity
+     * @param stage guardrail stage (for example {@code "INPUT"} or {@code "OUTPUT"})
+     * @param guardrailName stable guardrail identifier
+     * @param action action taken (for example {@code "TRANSFORM"}, {@code "RETRY"}, or {@code "REJECT"})
+     * @param reason safe diagnostic reason explaining the intervention
+     * @param occurredAt authoritative instant when the guardrail triggered
+     */
+    record GuardrailTriggered(
+            RunKey runKey,
+            String stage,
+            String guardrailName,
+            String action,
+            String reason,
+            Instant occurredAt)
+            implements AgentEvent {
+        /** Validates required audit identity and timestamp fields. */
+        public GuardrailTriggered {
+            requireRunKey(runKey);
+            requireNonBlank(stage, "stage");
+            requireNonBlank(guardrailName, "guardrailName");
+            requireNonBlank(action, "action");
+            reason = reason == null ? "" : reason;
+            Objects.requireNonNull(occurredAt, "occurredAt");
+        }
+    }
+
+    /**
+     * Transient lightweight envelope forwarding a delegated child run's live event to its parent
+     * run's live channel without bloating the persistent event journal.
+     *
+     * @param runKey parent tenant-scoped run identity
+     * @param childRunKey child tenant-scoped run identity
+     * @param childEventType dot-separated child wire event type name
+     * @param summaryPayload bounded redacted summary payload for UI progress rendering
+     * @param occurredAt authoritative instant when the event was forwarded
+     */
+    record SubRunEventForwarded(
+            RunKey runKey,
+            RunKey childRunKey,
+            String childEventType,
+            JsonObject summaryPayload,
+            Instant occurredAt)
+            implements AgentEvent {
+        /** Validates parent/child keys, event type, payload, and timestamp. */
+        public SubRunEventForwarded {
+            requireRunKey(runKey);
+            Objects.requireNonNull(childRunKey, "childRunKey");
+            requireNonBlank(childEventType, "childEventType");
+            summaryPayload = summaryPayload == null ? JsonObject.empty() : summaryPayload;
+            Objects.requireNonNull(occurredAt, "occurredAt");
+        }
+
+        /** Forwarded child progress events are live-channel only, never durable journal milestones. */
+        @Override
+        public boolean isMilestone() {
+            return false;
         }
     }
 

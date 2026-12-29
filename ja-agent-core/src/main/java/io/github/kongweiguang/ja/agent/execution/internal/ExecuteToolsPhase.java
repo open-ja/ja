@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.execution.internal;
 
+import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.TurnSnapshot;
@@ -25,6 +26,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -103,6 +105,14 @@ final class ExecuteToolsPhase {
         String consumedSuspensionBatchId = null;
         Optional<SuspensionBatch> suspensionOpt =
                 deps.suspensionStore().findBatch(segment.runKey, batchId);
+        Optional<SuspensionBatch> approvalBatchForDefense = suspensionOpt;
+        if (suspensionOpt.isPresent() && suspensionOpt.get().state() == SuspensionState.CONSUMED) {
+            Optional<SuspensionBatch> followUp = deps.suspensionStore()
+                    .findBatch(segment.runKey, RunSupport.externalBatchId(batchId));
+            if (followUp.isPresent()) {
+                suspensionOpt = followUp;
+            }
+        }
         if (suspensionOpt.isPresent()) {
             SuspensionBatch suspension = suspensionOpt.get();
             if (suspension.state() == SuspensionState.OPEN) {
@@ -133,10 +143,66 @@ final class ExecuteToolsPhase {
                 if (deps.profileResolver() != null) {
                     RunSupport.refreshActiveAuthorization(deps, segment);
                 }
-                RunSupport.verifyIntentAuthorizations(
-                        deps, segment, batchIntents, segment.ensureTurnCatalog().toolCatalog());
+                ToolCatalog turnCatalog = segment.ensureTurnCatalog().toolCatalog();
+                RunSupport.verifyIntentAuthorizations(deps, segment, batchIntents, turnCatalog);
+                PrepareToolsPhase.SuspensionResolutionOutcome resolved =
+                        prepareToolsPhase.resolveSuspensionAnswers(
+                                segment, batchIntents, suspension, turnCatalog);
+                batchIntents = resolved.intents();
+                if (!resolved.pendingExternalItems().isEmpty()) {
+                    if (segment.isCancelled()) {
+                        if (segment.isRuntimeShutdown()) {
+                            finalizeRunPhase.exitForRuntimeShutdown(segment);
+                            return;
+                        }
+                        cancelUnresolvedBatchAndFinalize(segment, batchIntents);
+                        return;
+                    }
+                    Instant now = deps.clock().instant();
+                    SuspensionBatch nextBatch = new SuspensionBatch(
+                            RunSupport.externalBatchId(batchId),
+                            segment.runKey,
+                            0L,
+                            SuspensionState.OPEN,
+                            resolved.pendingExternalItems(),
+                            now,
+                            null);
+                    RunCheckpoint parkCheckpoint = RunCommitSupport.withAccounting(
+                            segment.checkpoint,
+                            segment.budgetTracker.snapshot(segment.currentActiveDuration()),
+                            segment.run.revision() + 1L);
+                    List<JournalEventDraft> drafts = List.of(
+                            RunCommitSupport.milestoneDraft(
+                                    "suspension.opened",
+                                    segment.checkpoint.assistantEntryId(),
+                                    JsonObject.builder()
+                                            .put("batchId", nextBatch.batchId())
+                                            .put("itemCount", nextBatch.items().size())
+                                            .build()),
+                            RunCommitSupport.milestoneDraft(
+                                    "run.suspended",
+                                    segment.checkpoint.assistantEntryId(),
+                                    JsonObject.builder()
+                                            .put("batchId", nextBatch.batchId())
+                                            .put("turnIndex", segment.checkpoint.turnIndex())
+                                            .build()));
+                    segment.commit(new RunCommit.ReplaceSuspension(
+                            segment.runKey,
+                            segment.run.revision(),
+                            segment.session.tipEntryId(),
+                            segment.lease.currentFence(),
+                            suspension.batchId(),
+                            nextBatch,
+                            parkCheckpoint,
+                            drafts));
+                    segment.handle.emit(new AgentEvent.SuspensionOpened(segment.runKey, nextBatch));
+                    segment.handle.emit(new AgentEvent.RunSuspended(
+                            segment.runKey, nextBatch.batchId(), segment.checkpoint.turnIndex()));
+                    segment.handle.transitionState(RunState.SUSPENDED);
+                    segment.finished = true;
+                    return;
+                }
                 consumedSuspensionBatchId = suspension.batchId();
-                batchIntents = prepareToolsPhase.applySuspensionAnswers(segment, batchIntents, suspension);
             }
         }
 
@@ -160,7 +226,7 @@ final class ExecuteToolsPhase {
                 segment,
                 batchIntents,
                 toolCatalog,
-                suspensionOpt.orElse(null),
+                approvalBatchForDefense.orElse(suspensionOpt.orElse(null)),
                 effectiveApprovalPolicy);
 
         Set<Integer> confirmedDispatchedCalls = ConcurrentHashMap.newKeySet();

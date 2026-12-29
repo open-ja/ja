@@ -7,7 +7,7 @@ package io.github.kongweiguang.ja.agent.suspension;
  * @author kongweiguang
  */
 public sealed interface SuspensionRequest
-        permits ApprovalRequest, InputRequest, ChildWaitRequest {
+        permits ApprovalRequest, InputRequest, ChildWaitRequest, ExternalCallRequest {
     /** Returns the discriminator matching the required {@link SuspensionAnswer} subtype. */
     SuspensionKind kind();
 }

@@ -39,6 +39,8 @@ public sealed interface RunCommit permits
         RunCommit.CommitToolBatch,
         RunCommit.ResolveUnknownOutcome,
         RunCommit.CommitCompaction,
+        RunCommit.PauseRun,
+        RunCommit.ReplaceSuspension,
         RunCommit.FinishRun {
     /** Returns the target tenant-scoped run identity. */
     RunKey runKey();
@@ -371,6 +373,59 @@ public sealed interface RunCommit permits
             compactionEntry = Objects.requireNonNull(compactionEntry, "compactionEntry");
             checkpoint = Objects.requireNonNull(checkpoint, "checkpoint");
             accounting = Objects.requireNonNull(accounting, "accounting");
+            events = List.copyOf(Objects.requireNonNull(events, "events"));
+        }
+    }
+
+    /**
+     * Atomically transitions a run to {@link RunState#PAUSED}, releases its execution fence, and
+     * marks the triggering {@code PAUSE} command IDs consumed inside the same transaction.
+     */
+    record PauseRun(
+            RunKey runKey,
+            long expectedRevision,
+            String expectedTipEntryId,
+            ExecutionFence fence,
+            List<String> commandIds,
+            RunCheckpoint checkpoint,
+            List<JournalEventDraft> events) implements RunCommit {
+        /** Validates common commit preconditions and freezes command identifiers and events. */
+        public PauseRun {
+            runKey = requireKey(runKey);
+            requireRevision(expectedRevision);
+            expectedTipEntryId = optionalText(expectedTipEntryId, "expectedTipEntryId");
+            fence = Objects.requireNonNull(fence, "fence");
+            commandIds = List.copyOf(Objects.requireNonNull(commandIds, "commandIds"));
+            checkpoint = Objects.requireNonNull(checkpoint, "checkpoint");
+            events = List.copyOf(Objects.requireNonNull(events, "events"));
+        }
+    }
+
+    /**
+     * Atomically consumes a {@code READY} suspension batch (for example an approved
+     * {@code APPROVAL} batch gating an external tool) and opens a follow-up {@code OPEN}
+     * suspension batch (such as {@code EXTERNAL_CALL}) while returning the run to
+     * {@link RunState#SUSPENDED} and releasing its execution fence.
+     */
+    record ReplaceSuspension(
+            RunKey runKey,
+            long expectedRevision,
+            String expectedTipEntryId,
+            ExecutionFence fence,
+            String consumedSuspensionBatchId,
+            SuspensionBatch nextSuspension,
+            RunCheckpoint checkpoint,
+            List<JournalEventDraft> events) implements RunCommit {
+        /** Validates common commit preconditions, batch identities, and freezes event drafts. */
+        public ReplaceSuspension {
+            runKey = requireKey(runKey);
+            requireRevision(expectedRevision);
+            expectedTipEntryId = optionalText(expectedTipEntryId, "expectedTipEntryId");
+            fence = Objects.requireNonNull(fence, "fence");
+            consumedSuspensionBatchId = requireText(
+                    consumedSuspensionBatchId, "consumedSuspensionBatchId");
+            nextSuspension = Objects.requireNonNull(nextSuspension, "nextSuspension");
+            checkpoint = Objects.requireNonNull(checkpoint, "checkpoint");
             events = List.copyOf(Objects.requireNonNull(events, "events"));
         }
     }

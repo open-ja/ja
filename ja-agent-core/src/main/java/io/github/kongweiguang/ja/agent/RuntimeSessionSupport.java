@@ -114,6 +114,7 @@ final class RuntimeSessionSupport {
                 rt.eventDelivery()::nextLiveSequence,
                 rt.eventDelivery()::releaseLiveSequence,
                 rt::publishLiveEnvelope,
-                rt.deadlineCoordinator()::cancelScheduledDeadlinesForRun);
+                rt.deadlineCoordinator()::cancelScheduledDeadlinesForRun,
+                rt.inputGuardrails());
     }
 }

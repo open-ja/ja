@@ -19,6 +19,7 @@ import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
+import io.github.kongweiguang.ja.agent.tool.ToolExecutionTarget;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolObjectScanner;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
@@ -81,6 +82,7 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
                     .requiresApproval(annotation.requiresApproval())
                     .returnDirect(annotation.returnDirect())
                     .replayPolicy(annotation.replayPolicy())
+                    .executionTarget(annotation.target())
                     .build();
             ToolDefinition definition = new ToolDefinition(
                     name, annotation.description(), schemaGenerator.generateForMethod(method));
@@ -237,6 +239,13 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
                 JsonObject arguments,
                 CancellationToken cancellation,
                 ToolUpdateSink updates) {
+            if (flags.executionTarget() == ToolExecutionTarget.EXTERNAL) {
+                return CompletableFuture.failedFuture(JaException.internalError(
+                        "External tool '" + definition.name()
+                                + "' must be executed externally via EXTERNAL_CALL suspension "
+                                + "and cannot be invoked on the host runtime",
+                        null));
+            }
             try {
                 Objects.requireNonNull(context, "context");
                 Objects.requireNonNull(arguments, "arguments");

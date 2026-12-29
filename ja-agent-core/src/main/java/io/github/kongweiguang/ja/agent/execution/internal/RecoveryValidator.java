@@ -314,6 +314,10 @@ public final class RecoveryValidator {
         return switch (state) {
             case ACCEPTED, RUNNING, CANCEL_REQUESTED -> null;
             case SUSPENDED -> validateSuspendedBatch(openSuspension);
+            case PAUSED -> rejected(
+                    "RUN_PAUSED",
+                    "Run is paused; automatic recovery is blocked until resumed explicitly",
+                    false);
             case OUTCOME_UNKNOWN -> rejected(
                     "RUN_OUTCOME_UNKNOWN",
                     "Run has unknown side-effect outcome; automatic recovery is blocked",

@@ -130,7 +130,7 @@ public final class JdbcRunDao {
     private static final String COUNT_ACTIVE_CHILDREN =
             "SELECT COUNT(*) FROM ja_run WHERE tenant_id = ? AND user_id = ? "
                     + "AND parent_session_id = ? AND parent_run_id = ? "
-                    + "AND run_state IN ('ACCEPTED', 'RUNNING', 'SUSPENDED', "
+                    + "AND run_state IN ('ACCEPTED', 'RUNNING', 'SUSPENDED', 'PAUSED', "
                     + "'OUTCOME_UNKNOWN', 'CANCEL_REQUESTED')";
 
     /**
@@ -142,9 +142,10 @@ public final class JdbcRunDao {
             "SELECT "
                     + "COALESCE(SUM(CASE WHEN run_state NOT IN ('COMPLETED', 'CANCELLED', 'FAILED') "
                     + "AND (cancellation_json IS NOT NULL "
-                    + "OR run_state NOT IN ('SUSPENDED', 'OUTCOME_UNKNOWN')) "
+                    + "OR run_state NOT IN ('SUSPENDED', 'PAUSED', 'OUTCOME_UNKNOWN')) "
                     + "THEN 1 ELSE 0 END), 0) AS active_runs, "
-                    + "COALESCE(SUM(CASE WHEN run_state = 'SUSPENDED' AND cancellation_json IS NULL "
+                    + "COALESCE(SUM(CASE WHEN run_state IN ('SUSPENDED', 'PAUSED') "
+                    + "AND cancellation_json IS NULL "
                     + "THEN 1 ELSE 0 END), 0) AS waiting_runs, "
                     + "COALESCE(SUM(CASE WHEN run_state = 'OUTCOME_UNKNOWN' AND cancellation_json IS NULL "
                     + "THEN 1 ELSE 0 END), 0) AS unknown_outcome_runs "
@@ -191,6 +192,11 @@ public final class JdbcRunDao {
     private static final String RECOVERABLE_PREDICATE =
             "(r.lease_until_ms IS NULL OR r.lease_until_ms <= ?) "
                     + "AND (r.run_state IN ('ACCEPTED', 'RUNNING', 'CANCEL_REQUESTED') "
+                    + "OR (r.run_state = 'PAUSED' AND EXISTS ("
+                    + "SELECT 1 FROM ja_run_command c "
+                    + "WHERE c.tenant_id = r.tenant_id AND c.user_id = r.user_id "
+                    + "AND c.session_id = r.session_id AND c.run_id = r.run_id "
+                    + "AND c.command_kind = 'RESUME' AND c.consumed_at_ms IS NULL)) "
                     + "OR (r.run_state = 'SUSPENDED' AND EXISTS ("
                     + "SELECT 1 FROM ja_suspension s "
                     + "WHERE s.tenant_id = r.tenant_id AND s.user_id = r.user_id "

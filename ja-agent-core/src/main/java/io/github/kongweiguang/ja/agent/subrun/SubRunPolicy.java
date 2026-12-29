@@ -16,12 +16,14 @@ import java.util.Set;
  * @param maxConcurrentChildren maximum active child runs per parent run
  * @param inheritAttachments whether child runs may inherit authorized parent attachments
  * @param allowedTools immutable tool allowlist; empty means inherit parent tools
+ * @param forwardChildLiveEvents whether child live events are relayed transiently to the parent
  */
 public record SubRunPolicy(
         int maxDepth,
         int maxConcurrentChildren,
         boolean inheritAttachments,
-        Set<String> allowedTools) {
+        Set<String> allowedTools,
+        boolean forwardChildLiveEvents) {
     /** Validates depth and concurrency bounds and defensively copies the tool allowlist. */
     public SubRunPolicy {
         if (maxDepth < 0) {
@@ -38,14 +40,30 @@ public record SubRunPolicy(
         allowedTools = Set.copyOf(allowedTools);
     }
 
-    /** Returns the default policy: depth two, four concurrent children, no attachment inheritance. */
+    /**
+     * Backward-compatible constructor defaulting {@code forwardChildLiveEvents} to {@code true}.
+     *
+     * @param maxDepth maximum child depth allowed
+     * @param maxConcurrentChildren maximum active child runs per parent run
+     * @param inheritAttachments whether child runs may inherit authorized parent attachments
+     * @param allowedTools immutable tool allowlist; empty means inherit parent tools
+     */
+    public SubRunPolicy(
+            int maxDepth,
+            int maxConcurrentChildren,
+            boolean inheritAttachments,
+            Set<String> allowedTools) {
+        this(maxDepth, maxConcurrentChildren, inheritAttachments, allowedTools, true);
+    }
+
+    /** Returns the default policy: depth two, four concurrent children, live forwarding enabled. */
     public static SubRunPolicy defaults() {
-        return new SubRunPolicy(2, 4, false, Set.of());
+        return new SubRunPolicy(2, 4, false, Set.of(), true);
     }
 
     /** Returns the policy which rejects every child run attempt. */
     public static SubRunPolicy disabled() {
-        return new SubRunPolicy(0, 0, false, Set.of());
+        return new SubRunPolicy(0, 0, false, Set.of(), false);
     }
 
     /** Returns whether the named tool is permitted by this policy. */

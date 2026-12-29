@@ -25,6 +25,8 @@ import io.github.kongweiguang.ja.agent.store.jdbc.suspension.JdbcSuspensionDao;
 import io.github.kongweiguang.ja.agent.store.transition.BatchClosureValidator;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -135,6 +137,10 @@ public final class JdbcRunCommitExecutor {
                     connection, session, run, generation, c, nextRevision, now, forUpdate);
             case RunCommit.CommitCompaction c -> applyCommitCompaction(
                     connection, session, run, generation, c, nextRevision, now);
+            case RunCommit.PauseRun c -> applyPauseRun(
+                    connection, session, run, generation, c, nextRevision, now);
+            case RunCommit.ReplaceSuspension c -> applyReplaceSuspension(
+                    connection, session, run, generation, c, nextRevision, now, forUpdate);
             case RunCommit.FinishRun c -> applyFinishRun(
                     connection, session, run, generation, c, nextRevision, now, forUpdate);
             default -> throw JaException.internalError(
@@ -178,6 +184,9 @@ public final class JdbcRunCommitExecutor {
         }
         if (run.fence() != null && !run.fence().isExpiredAt(now)) {
             return false;
+        }
+        if (run.state() == RunState.PAUSED) {
+            return JdbcRunCommandDao.hasPendingResume(connection, run.key());
         }
         if (run.state() == RunState.SUSPENDED) {
             return suspensionDao.hasClaimableSuspension(connection, run.key());
@@ -739,6 +748,110 @@ public final class JdbcRunCommitExecutor {
                 connection, run.key(), c.events(), now);
         return new CommitResult(
                 updatedSession, updatedRun, c.checkpoint(), journal.highWatermark(), journal.appendedEvents(), false);
+    }
+
+    /**
+     * Atomically transitions a run to {@link RunState#PAUSED}, releases its lease fence, and
+     * consumes the triggering {@code PAUSE} commands inside the active transaction.
+     */
+    private CommitResult applyPauseRun(
+            Connection connection,
+            SessionSnapshot session,
+            StoredRun run,
+            long generation,
+            RunCommit.PauseRun c,
+            long nextRevision,
+            Instant now) throws SQLException {
+        run.state().transitionTo(RunState.PAUSED);
+        RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
+        RunAccounting accounting = c.checkpoint().accounting()
+                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunCheckpoint checkpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
+        JdbcRunCommandDao.markConsumedByIds(connection, run.key(), c.commandIds(), now);
+        StoredRun updatedRun = JdbcRunDao.copyRun(
+                run,
+                RunState.PAUSED,
+                checkpoint.phase(),
+                nextRevision,
+                null,
+                run.firstEntryId(),
+                run.finalEntryId(),
+                accounting,
+                run.errorCode(),
+                run.errorMessage(),
+                run.terminalResultJson(),
+                now,
+                run.completedAt());
+        runDao.updateRun(connection, updatedRun, generation);
+        checkpointDao.upsert(connection, checkpoint, now);
+        JdbcJournalDao.AppendResult journal = journalDao.append(
+                connection, run.key(), c.events(), now);
+        return new CommitResult(
+                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+    }
+
+    /**
+     * Atomically consumes a {@code READY} suspension batch and opens a follow-up {@code OPEN}
+     * suspension batch (for example after approval of an {@code EXTERNAL} tool call).
+     */
+    private CommitResult applyReplaceSuspension(
+            Connection connection,
+            SessionSnapshot session,
+            StoredRun run,
+            long generation,
+            RunCommit.ReplaceSuspension c,
+            long nextRevision,
+            Instant now,
+            boolean forUpdate) throws SQLException {
+        run.state().transitionTo(RunState.SUSPENDED);
+        RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
+        if (!c.nextSuspension().run().equals(run.key())) {
+            throw JaException.invalidArgument("nextSuspension runKey must match commit runKey");
+        }
+        if (c.nextSuspension().state() != SuspensionState.OPEN) {
+            throw JaException.invalidArgument("nextSuspension must be OPEN");
+        }
+        SuspensionBatch consumed = suspensionDao.prepareConsumeReadyBatch(
+                connection, run.key(), c.consumedSuspensionBatchId(), forUpdate);
+        if (c.checkpoint().batchId() != null) {
+            List<ToolIntent> intents = intentDao.findBatch(connection, run.key(), c.checkpoint().batchId());
+            Set<String> intentIds = new HashSet<>(intents.size());
+            for (ToolIntent intent : intents) {
+                intentIds.add(intent.intentId());
+            }
+            for (SuspensionItem item : c.nextSuspension().items()) {
+                if (item.intentId() != null && !intentIds.contains(item.intentId())) {
+                    throw JaException.invalidArgument(
+                            "Suspension item '" + item.itemId() + "' references missing intentId '"
+                                    + item.intentId() + "'");
+                }
+            }
+        }
+        suspensionDao.updateBatch(connection, consumed, now);
+        suspensionDao.insertBatch(connection, c.nextSuspension(), now);
+        RunAccounting accounting = c.checkpoint().accounting()
+                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunCheckpoint checkpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
+        StoredRun updatedRun = JdbcRunDao.copyRun(
+                run,
+                RunState.SUSPENDED,
+                checkpoint.phase(),
+                nextRevision,
+                null,
+                run.firstEntryId(),
+                run.finalEntryId(),
+                accounting,
+                run.errorCode(),
+                run.errorMessage(),
+                run.terminalResultJson(),
+                now,
+                run.completedAt());
+        runDao.updateRun(connection, updatedRun, generation);
+        checkpointDao.upsert(connection, checkpoint, now);
+        JdbcJournalDao.AppendResult journal = journalDao.append(
+                connection, run.key(), c.events(), now);
+        return new CommitResult(
+                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
     }
 
     /** Finishes a run while preserving tool calls charged by prior durable intent transitions. */

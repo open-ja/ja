@@ -219,7 +219,13 @@ final class ChildPermissionNarrower {
         }
         boolean inheritAttachments =
                 parentPolicy.inheritAttachments() && childPolicy.inheritAttachments();
+        boolean forwardChildLiveEvents =
+                parentPolicy.forwardChildLiveEvents() && childPolicy.forwardChildLiveEvents();
         return new SubRunPolicy(
-                maxDepth, maxConcurrent, inheritAttachments, projectScope(narrowedTools));
+                maxDepth,
+                maxConcurrent,
+                inheritAttachments,
+                projectScope(narrowedTools),
+                forwardChildLiveEvents);
     }
 }

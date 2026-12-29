@@ -21,6 +21,8 @@ import io.github.kongweiguang.ja.agent.suspension.ApprovalRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildOutcomeSummary;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallAnswer;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest;
 import io.github.kongweiguang.ja.agent.suspension.InputRequest;
 import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionAnswer;
@@ -504,6 +506,11 @@ public final class AgentEventWireCodec {
                     .put("batchId", e.batchId())
                     .put("turnIndex", e.turnIndex())
                     .build();
+            case AgentEvent.RunPaused e -> JsonObject.builder()
+                    .put("actor", e.actor())
+                    .put("reason", sanitizeDiagnostic(e.reason()))
+                    .put("pausedAt", e.pausedAt().toString())
+                    .build();
             case AgentEvent.RunResumed e -> JsonObject.builder()
                     .put("reason", sanitizeDiagnostic(e.reason()))
                     .put("turnIndex", e.turnIndex())
@@ -522,6 +529,13 @@ public final class AgentEventWireCodec {
                     .put("action", e.action())
                     .put("reason", sanitizeDiagnostic(e.reason()))
                     .build();
+            case AgentEvent.GuardrailTriggered e -> JsonObject.builder()
+                    .put("stage", e.stage())
+                    .put("guardrailName", e.guardrailName())
+                    .put("action", e.action())
+                    .put("reason", sanitizeDiagnostic(e.reason()))
+                    .put("occurredAt", e.occurredAt().toString())
+                    .build();
             case AgentEvent.OutputCorrectionRequested e -> {
                 JsonObject.Builder b = JsonObject.builder()
                         .put("turnIndex", e.turnIndex())
@@ -538,6 +552,12 @@ public final class AgentEventWireCodec {
                 putOptionalString(b, "errorCode", e.errorCode());
                 yield b.build();
             }
+            case AgentEvent.SubRunEventForwarded e -> JsonObject.builder()
+                    .put("childRunKey", runKeyToJson(e.childRunKey()))
+                    .put("childEventType", e.childEventType())
+                    .put("summaryPayload", sanitizeObject(e.summaryPayload()))
+                    .put("occurredAt", e.occurredAt().toString())
+                    .build();
             case AgentEvent.TurnEnd e -> {
                 List<JsonValue> results = new ArrayList<>(e.toolResults().size());
                 for (ToolResultMessage toolResult : e.toolResults()) {
@@ -802,6 +822,17 @@ public final class AgentEventWireCodec {
                 putOptionalInstant(b, "waitUntil", r.waitUntil());
                 yield b.build();
             }
+            case ExternalCallRequest r -> {
+                JsonObject.Builder b = JsonObject.builder()
+                        .put("kind", r.kind().name())
+                        .put("toolCallId", r.toolCallId())
+                        .put("toolName", r.toolName())
+                        .put("arguments", sanitizeObject(r.arguments()))
+                        .put("targetHint", r.targetHint())
+                        .put("executionKey", r.executionKey());
+                putOptionalInstant(b, "expiresAt", r.expiresAt());
+                yield b.build();
+            }
             default -> throw new IllegalStateException(
                     "Unsupported SuspensionRequest type: " + request.getClass().getName());
         };
@@ -840,6 +871,10 @@ public final class AgentEventWireCodec {
                         .put("timedOut", a.timedOut())
                         .build();
             }
+            case ExternalCallAnswer a -> JsonObject.builder()
+                    .put("kind", a.kind().name())
+                    .put("result", toolResultToJson(a.result()))
+                    .build();
             default -> throw new IllegalStateException(
                     "Unsupported SuspensionAnswer type: " + answer.getClass().getName());
         };

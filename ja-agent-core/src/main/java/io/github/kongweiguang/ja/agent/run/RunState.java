@@ -21,6 +21,8 @@ public enum RunState {
     RUNNING,
     /** A suspension batch is open and awaiting external resolution; thread and lease are released. */
     SUSPENDED,
+    /** Execution was actively paused at a safe boundary; thread and lease are released until resumed. */
+    PAUSED,
     /** A side effect outcome could not be confirmed; automatic advancement is blocked. */
     OUTCOME_UNKNOWN,
     /** Cancellation has been requested and open side effects or tool calls are being closed. */
@@ -33,7 +35,7 @@ public enum RunState {
     FAILED;
 
     private static final Set<RunState> TERMINAL = EnumSet.of(COMPLETED, CANCELLED, FAILED);
-    private static final Set<RunState> BLOCKED = EnumSet.of(SUSPENDED, OUTCOME_UNKNOWN);
+    private static final Set<RunState> BLOCKED = EnumSet.of(SUSPENDED, PAUSED, OUTCOME_UNKNOWN);
 
     /** Returns whether this is a terminal state with no further outgoing transitions. */
     public boolean isTerminal() {
@@ -57,11 +59,16 @@ public enum RunState {
                     || target == CANCELLED
                     || target == FAILED;
             case RUNNING -> target == SUSPENDED
+                    || target == PAUSED
                     || target == OUTCOME_UNKNOWN
                     || target == CANCEL_REQUESTED
                     || target == COMPLETED
                     || target == FAILED;
             case SUSPENDED -> target == RUNNING
+                    || target == CANCEL_REQUESTED
+                    || target == CANCELLED
+                    || target == FAILED;
+            case PAUSED -> target == RUNNING
                     || target == CANCEL_REQUESTED
                     || target == CANCELLED
                     || target == FAILED;

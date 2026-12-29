@@ -185,12 +185,17 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
                 case AgentEvent.SuspensionItemResolved resolved ->
                         handleSuspensionItemResolved(resolved);
                 case AgentEvent.RunSuspended ignored -> handleRunSuspended();
+                case AgentEvent.RunPaused ignored -> handleRunSuspended();
                 case AgentEvent.RunResumed ignored -> handleRunResumed();
                 case AgentEvent.BudgetUpdated updated -> handleBudgetUpdated(updated);
                 case AgentEvent.LoopGuardTriggered triggered -> handleLoopGuardTriggered(triggered);
+                case AgentEvent.GuardrailTriggered ignored -> {
+                }
                 case AgentEvent.OutputCorrectionRequested correction ->
                         handleOutputCorrection(correction);
                 case AgentEvent.SubRunEnded ended -> handleSubRunEnded(ended);
+                case AgentEvent.SubRunEventForwarded ignored -> {
+                }
                 case AgentEvent.TurnEnd ended -> handleTurnEnded(ended.turnIndex());
                 case AgentEvent.RunCompleted completed -> handleRunCompleted(completed);
                 case AgentEvent.RunFailed failed -> handleRunFailed(failed);

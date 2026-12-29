@@ -62,6 +62,53 @@ public final class Tools {
     }
 
     /**
+     * Declares a client- or externally-executed tool with default flags forced to
+     * {@link ToolExecutionTarget#EXTERNAL}.
+     */
+    public static AgentTool external(ToolDefinition definition) {
+        return external(definition, ToolFlags.defaults());
+    }
+
+    /**
+     * Declares a client- or externally-executed tool with custom flags forced to
+     * {@link ToolExecutionTarget#EXTERNAL}.
+     *
+     * <p>External tools suspend the run via {@code EXTERNAL_CALL} and must never invoke host code;
+     * calling {@link AgentTool#execute} directly throws an internal guard exception.
+     */
+    public static AgentTool external(ToolDefinition definition, ToolFlags flags) {
+        Objects.requireNonNull(definition, "definition");
+        Objects.requireNonNull(flags, "flags");
+        ToolFlags externalFlags = flags.executionTarget() == ToolExecutionTarget.EXTERNAL
+                ? flags
+                : flags.toBuilder().executionTarget(ToolExecutionTarget.EXTERNAL).build();
+        return new AgentTool() {
+            @Override
+            public ToolDefinition definition() {
+                return definition;
+            }
+
+            @Override
+            public ToolFlags flags() {
+                return externalFlags;
+            }
+
+            @Override
+            public java.util.concurrent.CompletionStage<ToolResult> execute(
+                    ToolCallContext context,
+                    JsonObject arguments,
+                    io.github.kongweiguang.ja.ai.stream.CancellationToken cancellation,
+                    ToolUpdateSink updates) {
+                throw JaException.internalError(
+                        "External tool '" + definition.name()
+                                + "' must be executed externally via EXTERNAL_CALL suspension "
+                                + "and cannot be invoked on the host runtime",
+                        null);
+            }
+        };
+    }
+
+    /**
      * Scans {@link JaTool} methods through the service-loaded infrastructure port.
      *
      * @throws JaException when no scanner is installed on the module classpath

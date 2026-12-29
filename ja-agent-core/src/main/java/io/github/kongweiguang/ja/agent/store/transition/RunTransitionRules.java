@@ -60,8 +60,10 @@ public final class RunTransitionRules {
     public static final String EVENT_RUN_CANCEL_REQUESTED = "run.cancel_requested";
     /** Canonical journal event type emitted when a run transitions directly to {@code CANCELLED}. */
     public static final String EVENT_RUN_CANCELLED = "run.cancelled";
-    /** Canonical journal event type emitted when a run transitions to {@code OUTCOME_UNKNOWN}. */
+    /** Canonical journal event type emitted when a run enters {@code OUTCOME_UNKNOWN}. */
     public static final String EVENT_RUN_OUTCOME_UNKNOWN = "run.outcome_unknown";
+    /** Canonical journal event type emitted when a run enters {@code PAUSED}. */
+    public static final String EVENT_RUN_PAUSED = "run.paused";
 
     private static final Comparator<ToolIntent> INTENT_ORDER =
             Comparator.comparing(ToolIntent::batchId).thenComparingInt(ToolIntent::callIndex);
@@ -533,6 +535,12 @@ public final class RunTransitionRules {
                     newlyRequested,
                     !hasLiveLease,
                     true);
+            case PAUSED -> new CancelPlan(
+                    hasLiveLease ? RunState.PAUSED : RunState.CANCELLED,
+                    effective,
+                    newlyRequested,
+                    !hasLiveLease,
+                    false);
             case ACCEPTED -> new CancelPlan(
                     hasLiveLease ? RunState.ACCEPTED : RunState.CANCELLED,
                     effective,

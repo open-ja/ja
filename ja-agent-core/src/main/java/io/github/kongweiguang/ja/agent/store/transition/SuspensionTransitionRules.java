@@ -5,6 +5,7 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalAnswer;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallAnswer;
 import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionAnswer;
@@ -160,7 +161,9 @@ public final class SuspensionTransitionRules {
         if (answer instanceof ApprovalAnswer approval) {
             return approval.approved() ? ItemState.ANSWERED : ItemState.DENIED;
         }
-        if (answer instanceof InputSubmission || answer instanceof ChildWaitResult) {
+        if (answer instanceof InputSubmission
+                || answer instanceof ChildWaitResult
+                || answer instanceof ExternalCallAnswer) {
             return ItemState.ANSWERED;
         }
         throw JaException.internalError(

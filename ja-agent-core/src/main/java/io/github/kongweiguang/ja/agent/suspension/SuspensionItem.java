@@ -59,6 +59,9 @@ public record SuspensionItem(
         if (request instanceof ChildWaitRequest waitRequest) {
             return waitRequest.waitUntil();
         }
+        if (request instanceof ExternalCallRequest externalRequest) {
+            return externalRequest.expiresAt();
+        }
         return null;
     }
 

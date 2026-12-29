@@ -19,6 +19,7 @@ import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.transition.BatchClosureValidator;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -611,6 +612,116 @@ final class SessionCommitTransitions {
                 false,
                 List.of(),
                 List.of(),
+                events,
+                null,
+                null);
+    }
+
+    /**
+     * Atomically pauses a run at a safe boundary, releasing its lease fence and consuming the
+     * triggering {@code PAUSE} command identifiers.
+     */
+    SessionState.CommitDelta applyPauseRun(
+            StoredRun run, RunCommit.PauseRun c, long nextRevision, Instant now) {
+        run.state().transitionTo(RunState.PAUSED);
+        RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
+        RunAccounting accounting = c.checkpoint().accounting()
+                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
+                c.checkpoint(), nextRevision, accounting);
+        runs.markCommandsConsumedInternal(run.runId(), c.commandIds(), now);
+        StoredRun updatedRun = SessionRunState.copyRun(
+                run,
+                RunState.PAUSED,
+                checkpoint.phase(),
+                nextRevision,
+                null,
+                run.firstEntryId(),
+                run.finalEntryId(),
+                accounting,
+                run.errorCode(),
+                run.errorMessage(),
+                run.terminalResultJson(),
+                now,
+                run.completedAt());
+        runs.putRun(updatedRun);
+        runs.putCheckpoint(updatedRun.runId(), checkpoint);
+        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
+        CommitResult result = new CommitResult(
+                tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
+        return new SessionState.CommitDelta(
+                result, List.of(), List.of(), false, List.of(), List.of(), events, null, null);
+    }
+
+    /**
+     * Atomically consumes a {@code READY} suspension batch and opens a follow-up {@code OPEN}
+     * suspension batch (for example after approval of an {@code EXTERNAL} tool call).
+     */
+    SessionState.CommitDelta applyReplaceSuspension(
+            StoredRun run, RunCommit.ReplaceSuspension c, long nextRevision, Instant now) {
+        run.state().transitionTo(RunState.SUSPENDED);
+        RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
+        if (!c.nextSuspension().run().equals(run.key())) {
+            throw JaException.invalidArgument("nextSuspension runKey must match commit runKey");
+        }
+        if (c.nextSuspension().state() != SuspensionState.OPEN) {
+            throw JaException.invalidArgument("nextSuspension must be OPEN");
+        }
+        SuspensionBatch previous = suspensions.findBatch(run.runId(), c.consumedSuspensionBatchId())
+                .orElse(null);
+        if (previous == null || previous.state() != SuspensionState.READY) {
+            throw JaException.suspensionConflict(
+                    "Suspension batch '" + c.consumedSuspensionBatchId()
+                            + "' must be READY before replacement");
+        }
+        for (SuspensionItem item : c.nextSuspension().items()) {
+            if (item.intentId() != null && !runs.hasIntent(run.runId(), item.intentId())) {
+                throw JaException.invalidArgument(
+                        "Suspension item '" + item.itemId() + "' references missing intentId '"
+                                + item.intentId() + "'");
+            }
+        }
+        previous.state().transitionTo(SuspensionState.CONSUMED);
+        SuspensionBatch consumed = new SuspensionBatch(
+                previous.batchId(),
+                previous.run(),
+                Math.addExact(previous.revision(), 1L),
+                SuspensionState.CONSUMED,
+                previous.items(),
+                previous.createdAt(),
+                previous.readyAt());
+        suspensions.putBatch(consumed);
+        suspensions.putBatch(c.nextSuspension());
+        RunAccounting accounting = c.checkpoint().accounting()
+                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
+                c.checkpoint(), nextRevision, accounting);
+        StoredRun updatedRun = SessionRunState.copyRun(
+                run,
+                RunState.SUSPENDED,
+                checkpoint.phase(),
+                nextRevision,
+                null,
+                run.firstEntryId(),
+                run.finalEntryId(),
+                accounting,
+                run.errorCode(),
+                run.errorMessage(),
+                run.terminalResultJson(),
+                now,
+                run.completedAt());
+        runs.putRun(updatedRun);
+        runs.putCheckpoint(updatedRun.runId(), checkpoint);
+        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
+        CommitResult result = new CommitResult(
+                tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
+        return new SessionState.CommitDelta(
+                result,
+                List.of(),
+                List.of(),
+                false,
+                List.of(),
+                List.of(consumed, c.nextSuspension()),
                 events,
                 null,
                 null);

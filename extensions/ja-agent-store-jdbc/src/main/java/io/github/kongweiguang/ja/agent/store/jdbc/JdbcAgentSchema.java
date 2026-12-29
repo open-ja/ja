@@ -106,6 +106,7 @@ public final class JdbcAgentSchema {
     private static final int TITLE_WIDTH = 255;
     private static final int MIME_WIDTH = 128;
     private static final int FILE_NAME_WIDTH = 255;
+    private static final int STORAGE_KEY_WIDTH = 512;
 
     private static final List<ColumnSpec> SCHEMA_VERSION_COLUMNS = List.of(
             varchar("component", COMPONENT_WIDTH, false),
@@ -148,7 +149,8 @@ public final class JdbcAgentSchema {
             varchar("file_name", FILE_NAME_WIDTH, true),
             bigint("size_bytes", false),
             varchar("sha256", SHA256_WIDTH, false),
-            binary("content_data", false),
+            binaryRequiredNullable("content_data"),
+            varchar("storage_key", STORAGE_KEY_WIDTH, true),
             bigint("created_at_ms", false));
 
     private static final List<ColumnSpec> OPERATION_COLUMNS = List.of(
@@ -480,6 +482,41 @@ public final class JdbcAgentSchema {
             }
             verify(connection, false);
             upsertSchemaVersion(connection, System.currentTimeMillis());
+            return null;
+        });
+    }
+
+    /**
+     * Idempotently upgrades an existing {@code ja_attachment} table to support external
+     * {@code AttachmentBlobStore} persistence by adding nullable {@code storage_key VARCHAR(512)}
+     * when absent and dropping {@code NOT NULL} from {@code content_data} when still enforced.
+     *
+     * <p>Safe to invoke repeatedly across H2, PostgreSQL, and MySQL. Existing inline rows remain
+     * untouched and readable.
+     *
+     * @param dataSource target database containing {@code ja_attachment}
+     */
+    public static void migrateAttachmentBlobColumns(DataSource dataSource) {
+        Objects.requireNonNull(dataSource, "dataSource");
+        JdbcTransactions.execute(dataSource, "migrate attachment blob columns", connection -> {
+            JdbcDialect dialect = JdbcDialect.detect(connection);
+            TableRef tableRef = resolveTable(connection, dialect, ATTACHMENT_TABLE);
+            Map<String, ColumnInfo> actualColumns = columns(connection, tableRef, ATTACHMENT_TABLE);
+            if (!actualColumns.containsKey(normalize("storage_key"))) {
+                execute(connection,
+                        "ALTER TABLE " + ATTACHMENT_TABLE
+                                + " ADD COLUMN storage_key VARCHAR(" + STORAGE_KEY_WIDTH + ")");
+            }
+            ColumnInfo contentData = actualColumns.get(normalize("content_data"));
+            if (contentData == null) {
+                throw new SessionStorageException(
+                        "Missing required column on " + ATTACHMENT_TABLE + ": content_data", null);
+            }
+            if (!contentData.nullable() && !contentData.nullabilityUnknown()) {
+                TableSpec attachmentSpec = TABLES_BY_NAME.get(ATTACHMENT_TABLE);
+                ColumnSpec contentSpec = attachmentSpec.columnsByName().get("content_data");
+                execute(connection, nullableMigrationHint(ATTACHMENT_TABLE, contentSpec, dialect));
+            }
             return null;
         });
     }
@@ -1529,8 +1566,9 @@ public final class JdbcAgentSchema {
         return new ColumnSpec(name, ColumnKind.LARGE_JSON, 0, nullable, false, null);
     }
 
-    private static ColumnSpec binary(String name, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.BINARY, 0, nullable, false, null);
+    /** Declares a binary column that runtime writes contractually require to allow NULL. */
+    private static ColumnSpec binaryRequiredNullable(String name) {
+        return new ColumnSpec(name, ColumnKind.BINARY, 0, true, true, null);
     }
 
     private static ForeignKeySpec sameNameFk(

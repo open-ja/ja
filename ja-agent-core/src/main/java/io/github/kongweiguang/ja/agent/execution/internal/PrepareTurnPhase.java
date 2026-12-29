@@ -72,6 +72,9 @@ final class PrepareTurnPhase {
             finalizeRunPhase.transitionToFinalizeCancelled(segment);
             return;
         }
+        if (RunSupport.pauseIfRequested(deps, segment)) {
+            return;
+        }
         if (deps.profileResolver() != null) {
             // A retryable registry failure escapes as a pause signal; permanent revocation fails closed.
             RunSupport.refreshActiveAuthorization(deps, segment);

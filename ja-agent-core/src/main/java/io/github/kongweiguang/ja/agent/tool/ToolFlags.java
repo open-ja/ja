@@ -14,6 +14,7 @@ import java.util.Objects;
  * @param requiresApproval whether an approval guardrail is required
  * @param returnDirect whether a completed batch may return directly to the caller
  * @param replayPolicy automatic replay safety policy
+ * @param executionTarget where the tool executes ({@link ToolExecutionTarget#HOST} by default)
  */
 public record ToolFlags(
         boolean readOnly,
@@ -22,15 +23,38 @@ public record ToolFlags(
         boolean prunable,
         boolean requiresApproval,
         boolean returnDirect,
-        ReplayPolicy replayPolicy) {
+        ReplayPolicy replayPolicy,
+        ToolExecutionTarget executionTarget) {
     /** Rejects an incomplete policy declaration. */
     public ToolFlags {
         Objects.requireNonNull(replayPolicy, "replayPolicy");
+        Objects.requireNonNull(executionTarget, "executionTarget");
+    }
+
+    /** Backward-compatible constructor defaulting {@code executionTarget} to {@link ToolExecutionTarget#HOST}. */
+    public ToolFlags(
+            boolean readOnly,
+            boolean concurrencySafe,
+            boolean evictable,
+            boolean prunable,
+            boolean requiresApproval,
+            boolean returnDirect,
+            ReplayPolicy replayPolicy) {
+        this(
+                readOnly,
+                concurrencySafe,
+                evictable,
+                prunable,
+                requiresApproval,
+                returnDirect,
+                replayPolicy,
+                ToolExecutionTarget.HOST);
     }
 
     /** Returns conservative defaults: parallel-safe and prunable, but not read-only or auto-approved. */
     public static ToolFlags defaults() {
-        return new ToolFlags(false, true, true, true, false, false, ReplayPolicy.NEVER);
+        return new ToolFlags(
+                false, true, true, true, false, false, ReplayPolicy.NEVER, ToolExecutionTarget.HOST);
     }
 
     /** Creates a builder initialized with the default flags. */
@@ -47,7 +71,8 @@ public record ToolFlags(
                 .prunable(prunable)
                 .requiresApproval(requiresApproval)
                 .returnDirect(returnDirect)
-                .replayPolicy(replayPolicy);
+                .replayPolicy(replayPolicy)
+                .executionTarget(executionTarget);
     }
 
     /**
@@ -63,6 +88,7 @@ public record ToolFlags(
         private boolean requiresApproval;
         private boolean returnDirect;
         private ReplayPolicy replayPolicy = ReplayPolicy.NEVER;
+        private ToolExecutionTarget executionTarget = ToolExecutionTarget.HOST;
 
         /** Sets whether the tool only reads state. */
         public Builder readOnly(boolean value) {
@@ -106,6 +132,12 @@ public record ToolFlags(
             return this;
         }
 
+        /** Sets where the tool executes ({@link ToolExecutionTarget#HOST} or {@link ToolExecutionTarget#EXTERNAL}). */
+        public Builder executionTarget(ToolExecutionTarget value) {
+            executionTarget = value;
+            return this;
+        }
+
         /** Builds an immutable flags snapshot. */
         public ToolFlags build() {
             return new ToolFlags(
@@ -115,7 +147,8 @@ public record ToolFlags(
                     prunable,
                     requiresApproval,
                     returnDirect,
-                    replayPolicy);
+                    replayPolicy,
+                    executionTarget);
         }
     }
 }

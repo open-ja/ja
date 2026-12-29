@@ -62,6 +62,11 @@ public final class JdbcRunCommandDao {
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
                     + "AND command_id = ? AND consumed_at_ms IS NULL";
 
+    private static final String EXISTS_PENDING_RESUME =
+            "SELECT 1 FROM ja_run_command "
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
+                    + "AND command_kind = 'RESUME' AND consumed_at_ms IS NULL LIMIT 1";
+
     private final JdbcCodec codec;
 
     /** Creates a command DAO backed by the shared JSON codec adapter. */
@@ -151,6 +156,13 @@ public final class JdbcRunCommandDao {
     public void markConsumed(
             Connection connection, RunKey runKey, List<String> commandIds, Instant now)
             throws SQLException {
+        markConsumedByIds(connection, runKey, commandIds, now);
+    }
+
+    /** Static helper allowing transactional commit executors to consume commands without a codec. */
+    static void markConsumedByIds(
+            Connection connection, RunKey runKey, List<String> commandIds, Instant now)
+            throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(commandIds, "commandIds");
         Objects.requireNonNull(now, "now");
@@ -166,6 +178,17 @@ public final class JdbcRunCommandDao {
                 statement.addBatch();
             }
             statement.executeBatch();
+        }
+    }
+
+    /** Returns {@code true} when {@code runKey} has at least one unconsumed {@code RESUME} command. */
+    static boolean hasPendingResume(Connection connection, RunKey runKey) throws SQLException {
+        Objects.requireNonNull(runKey, "runKey");
+        try (PreparedStatement statement = connection.prepareStatement(EXISTS_PENDING_RESUME)) {
+            JdbcValues.bindRunKey(statement, 1, runKey);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
         }
     }
 

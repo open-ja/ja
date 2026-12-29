@@ -6,6 +6,7 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionNotFoundException;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.util.ArrayList;
@@ -33,6 +34,7 @@ final class RuntimeSessionCache {
     private static final String DEFAULT_TITLE = "New session";
 
     private final AgentStore store;
+    private final ToolOutputStore toolOutputStore;
     private final RuntimeLifecycleManager lifecycle;
     private final int maxCachedSessions;
     private final Supplier<AgentSession.SessionDependencies> dependenciesSupplier;
@@ -49,7 +51,18 @@ final class RuntimeSessionCache {
             RuntimeLifecycleManager lifecycle,
             int maxCachedSessions,
             Supplier<AgentSession.SessionDependencies> dependenciesSupplier) {
+        this(store, null, lifecycle, maxCachedSessions, dependenciesSupplier);
+    }
+
+    /** Creates a bounded session facade cache backed by {@code store} and optional {@code toolOutputStore}. */
+    RuntimeSessionCache(
+            AgentStore store,
+            ToolOutputStore toolOutputStore,
+            RuntimeLifecycleManager lifecycle,
+            int maxCachedSessions,
+            Supplier<AgentSession.SessionDependencies> dependenciesSupplier) {
         this.store = Objects.requireNonNull(store, "store");
+        this.toolOutputStore = toolOutputStore;
         this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle");
         this.maxCachedSessions = maxCachedSessions;
         this.dependenciesSupplier = Objects.requireNonNull(dependenciesSupplier, "dependenciesSupplier");
@@ -192,6 +205,9 @@ final class RuntimeSessionCache {
             session.close();
         }
         store.purge(key);
+        if (toolOutputStore != null) {
+            toolOutputStore.deleteBySession(key);
+        }
     }
 
     /** Removes a closed facade without affecting durable store state. */

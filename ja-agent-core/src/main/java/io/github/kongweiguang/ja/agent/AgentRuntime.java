@@ -29,6 +29,8 @@ import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.ToolGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.TurnPlanner;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
@@ -55,6 +57,7 @@ import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -280,6 +283,9 @@ public final class AgentRuntime implements AutoCloseable {
     public List<PromptSection> basePromptSections() { return rt.basePromptSections(); }
     public List<AgentMiddleware> middlewares() { return rt.middlewares(); }
     public List<ToolGuardrail> guardrails() { return rt.guardrails(); }
+    public List<InputGuardrail> inputGuardrails() { return rt.inputGuardrails(); }
+    public List<OutputGuardrail> outputGuardrails() { return rt.outputGuardrails(); }
+    public int maxOutputGuardRetries() { return rt.maxOutputGuardRetries(); }
     public List<ContextContributor> contextContributors() { return rt.contextContributors(); }
     public Optional<TurnPlanner> turnPlanner() { return Optional.ofNullable(rt.turnPlanner()); }
     public ModelRouter modelRouter() { return rt.modelRouter(); }
@@ -315,6 +321,7 @@ public final class AgentRuntime implements AutoCloseable {
     public QueueDrainMode followUpMode() { return rt.followUpMode(); }
     public int maxTurns() { return rt.maxTurns(); }
     public ToolOutputProjector toolOutputProjector() { return rt.toolOutputProjector(); }
+    public ToolOutputStore toolOutputStore() { return rt.toolOutputStore(); }
     public ThinkingLevel thinkingLevel() { return rt.thinkingLevel(); }
     public JsonSchemaValidator schemaValidator() { return rt.schemaValidator(); }
     public ApprovalPolicy approvalPolicy() { return rt.approvalPolicy(); }

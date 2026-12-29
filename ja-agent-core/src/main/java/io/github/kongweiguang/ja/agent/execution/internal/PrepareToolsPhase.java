@@ -20,24 +20,34 @@ import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalRequest;
 import io.github.kongweiguang.ja.agent.suspension.AskUserTool;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallAnswer;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest;
 import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
+import io.github.kongweiguang.ja.agent.tool.ToolExecutionTarget;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
+import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
+import io.github.kongweiguang.ja.ai.model.Usage;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -77,6 +87,9 @@ final class PrepareToolsPhase {
             closeUnexecutedBatchAndFinalize(segment, assistant, "Operation aborted", true);
             return;
         }
+        if (RunSupport.pauseIfRequested(deps, segment)) {
+            return;
+        }
         RunEngine.TurnCatalogSnapshot turnCatalog = segment.ensureTurnCatalog();
         if (deps.profileResolver() != null) {
             RunSupport.refreshActiveAuthorization(deps, segment);
@@ -105,8 +118,14 @@ final class PrepareToolsPhase {
             return;
         }
         RunAccounting accounting = segment.budgetTracker.snapshot(segment.currentActiveDuration());
-        boolean suspending = prepared.requiresSuspension();
-        SuspensionBatch batch = suspending ? prepared.suspensionBatch().orElseThrow() : null;
+        Instant now = deps.clock().instant();
+        SuspensionBatch batch = attachExternalCallItems(
+                segment,
+                prepared,
+                turnCatalog.toolCatalog(),
+                segment.resolvedProfile.effectiveApprovalPolicy(),
+                now);
+        boolean suspending = batch != null;
         RunState targetState = suspending ? RunState.SUSPENDED : segment.run.state();
         RunCheckpoint nextCheckpoint = new RunCheckpoint(
                 segment.runKey,
@@ -196,6 +215,16 @@ final class PrepareToolsPhase {
                 checked.add(intent);
                 continue;
             }
+            if (tool.flags().executionTarget() == ToolExecutionTarget.EXTERNAL) {
+                // External tools must settle via EXTERNAL_CALL suspension and never dispatch on host.
+                ToolResult guardError = ToolResult.error(RunSupport.safeError(
+                        "External tool '" + intent.toolName()
+                                + "' cannot be executed on the host runtime"));
+                ToolIntent rejected = RunCommitSupport.persistAndEmitToolClosed(
+                        segment, intent, ToolIntentState.REJECTED, guardError, now);
+                checked.add(rejected);
+                continue;
+            }
             String currentFingerprint = ToolBatchPreflight.computeToolFingerprint(
                     tool, effectiveApprovalPolicy);
             if (!effectiveApprovalPolicy.requiresApproval(tool)) {
@@ -242,9 +271,28 @@ final class PrepareToolsPhase {
         return checked;
     }
 
+    /** Result of applying a {@code READY} suspension batch onto its linked tool intents. */
+    record SuspensionResolutionOutcome(
+            List<ToolIntent> intents, List<SuspensionItem> pendingExternalItems) {
+    }
+
     /** Translates resolved {@link SuspensionItem} payloads onto their linked {@link ToolIntent}s. */
     List<ToolIntent> applySuspensionAnswers(
             RunSegmentContext segment, List<ToolIntent> intents, SuspensionBatch batch) {
+        return resolveSuspensionAnswers(
+                segment, intents, batch, segment.ensureTurnCatalog().toolCatalog()).intents();
+    }
+
+    /**
+     * Translates resolved suspension answers onto their linked tool intents while deferring
+     * approved {@link ToolExecutionTarget#EXTERNAL} calls into follow-up {@code EXTERNAL_CALL}
+     * suspension items so approval always completes before external execution begins.
+     */
+    SuspensionResolutionOutcome resolveSuspensionAnswers(
+            RunSegmentContext segment,
+            List<ToolIntent> intents,
+            SuspensionBatch batch,
+            ToolCatalog toolCatalog) {
         Map<String, SuspensionItem> itemsByIntentId = new LinkedHashMap<>();
         for (SuspensionItem item : batch.items()) {
             if (item.intentId() != null) {
@@ -252,6 +300,9 @@ final class PrepareToolsPhase {
             }
         }
         List<ToolIntent> updated = new ArrayList<>(intents.size());
+        List<SuspensionItem> pendingExternalItems = new ArrayList<>();
+        ApprovalPolicy effectiveApprovalPolicy = segment.resolvedProfile.effectiveApprovalPolicy();
+        String followUpBatchId = RunSupport.externalBatchId(segment.checkpoint.batchId());
         Instant now = deps.clock().instant();
         for (ToolIntent intent : intents) {
             SuspensionItem item = itemsByIntentId.get(intent.intentId());
@@ -270,7 +321,10 @@ final class PrepareToolsPhase {
                 continue;
             }
             if (item.state() == ItemState.EXPIRED) {
-                ToolResult expiredResult = ToolResult.error("Suspension expired before resolution");
+                String expiredMessage = item.request() instanceof ExternalCallRequest
+                        ? "External tool call expired before resolution"
+                        : "Suspension expired before resolution";
+                ToolResult expiredResult = ToolResult.error(expiredMessage);
                 ToolIntent rejected = RunCommitSupport.persistAndEmitToolClosed(
                         segment, intent, ToolIntentState.REJECTED, expiredResult, now);
                 updated.add(rejected);
@@ -283,6 +337,13 @@ final class PrepareToolsPhase {
                 updated.add(cancelled);
                 continue;
             }
+            if (item.answer() instanceof ExternalCallAnswer externalAnswer) {
+                AgentTool tool = toolCatalog == null ? null : toolCatalog.find(intent.toolName()).orElse(null);
+                ToolIntent settled = persistExternalCallResolution(
+                        segment, intent, tool, externalAnswer.result(), now);
+                updated.add(settled);
+                continue;
+            }
             if (item.answer() instanceof ApprovalAnswer approval) {
                 if (!approval.approved() || item.state() == ItemState.DENIED) {
                     String reason = approval.reason().isBlank()
@@ -293,6 +354,32 @@ final class PrepareToolsPhase {
                             segment, intent, ToolIntentState.REJECTED, denied, now);
                     updated.add(rejected);
                 } else {
+                    AgentTool tool = toolCatalog == null
+                            ? null
+                            : toolCatalog.find(intent.toolName()).orElse(null);
+                    if (tool != null && tool.flags().executionTarget() == ToolExecutionTarget.EXTERNAL) {
+                        Instant expiresAt = now.plus(
+                                effectiveApprovalPolicy.timeoutFor(tool.definition().name()));
+                        ExternalCallRequest extRequest = new ExternalCallRequest(
+                                intent.toolCallId(),
+                                intent.toolName(),
+                                intent.arguments(),
+                                targetHintFor(tool),
+                                intent.executionKey(),
+                                expiresAt);
+                        int ordinal = pendingExternalItems.size();
+                        pendingExternalItems.add(new SuspensionItem(
+                                followUpBatchId + ":s" + ordinal,
+                                ordinal,
+                                intent.intentId(),
+                                extRequest,
+                                expiresAt,
+                                ItemState.PENDING,
+                                null,
+                                null,
+                                null,
+                                null));
+                    }
                     updated.add(intent);
                 }
                 continue;
@@ -309,6 +396,151 @@ final class PrepareToolsPhase {
             }
             updated.add(intent);
         }
+        return new SuspensionResolutionOutcome(updated, pendingExternalItems);
+    }
+
+    /**
+     * Appends {@link ExternalCallRequest} items for {@link ToolExecutionTarget#EXTERNAL} tools
+     * that are not already gated by an earlier {@code APPROVAL} or {@code USER_INPUT} item.
+     *
+     * <p>Enforces the approval-first invariant: external tools requiring approval never open an
+     * {@code EXTERNAL_CALL} suspension until their {@code APPROVAL} item settles as approved.
+     */
+    private static SuspensionBatch attachExternalCallItems(
+            RunSegmentContext segment,
+            PreparedToolBatch prepared,
+            ToolCatalog toolCatalog,
+            ApprovalPolicy approvalPolicy,
+            Instant now) {
+        List<SuspensionItem> items = new ArrayList<>();
+        Set<String> coveredIntentIds = new HashSet<>();
+        if (prepared.suspensionBatch().isPresent()) {
+            for (SuspensionItem existing : prepared.suspensionBatch().get().items()) {
+                items.add(existing);
+                if (existing.intentId() != null) {
+                    coveredIntentIds.add(existing.intentId());
+                }
+            }
+        }
+        for (ToolIntent intent : prepared.intents()) {
+            if (intent.state() != ToolIntentState.PREPARED
+                    || coveredIntentIds.contains(intent.intentId())) {
+                continue;
+            }
+            AgentTool tool = toolCatalog.find(intent.toolName()).orElse(null);
+            if (tool == null || tool.flags().executionTarget() != ToolExecutionTarget.EXTERNAL) {
+                continue;
+            }
+            Instant expiresAt = now.plus(approvalPolicy.timeoutFor(tool.definition().name()));
+            ExternalCallRequest request = new ExternalCallRequest(
+                    intent.toolCallId(),
+                    intent.toolName(),
+                    intent.arguments(),
+                    targetHintFor(tool),
+                    intent.executionKey(),
+                    expiresAt);
+            int ordinal = items.size();
+            items.add(new SuspensionItem(
+                    prepared.batchId() + ":s" + ordinal,
+                    ordinal,
+                    intent.intentId(),
+                    request,
+                    expiresAt,
+                    ItemState.PENDING,
+                    null,
+                    null,
+                    null,
+                    null));
+        }
+        if (items.isEmpty()) {
+            return null;
+        }
+        return new SuspensionBatch(
+                prepared.batchId(),
+                segment.runKey,
+                0L,
+                SuspensionState.OPEN,
+                items,
+                now,
+                null);
+    }
+
+    /** Computes a bounded routing hint for an external tool declaration. */
+    private static String targetHintFor(AgentTool tool) {
+        ToolOrigin origin = tool.origin();
+        if (origin instanceof ToolOrigin.Local) {
+            return "external";
+        }
+        return origin.canonicalKey();
+    }
+
+    /**
+     * Projects an externally executed tool result through {@link RunEngine.Dependencies#outputProjector()},
+     * persists {@code PREPARED -> RUNNING} charging {@code maxToolCalls}, and commits the terminal
+     * intent state while preserving the raw receipt separately from the projected view.
+     */
+    private ToolIntent persistExternalCallResolution(
+            RunSegmentContext segment,
+            ToolIntent intent,
+            AgentTool tool,
+            ToolResult rawResult,
+            Instant now) {
+        ToolResult projected = rawResult;
+        if (tool != null) {
+            ToolCallContext callContext = new ToolCallContext(
+                    segment.runKey.sessionKey(),
+                    segment.runKey,
+                    intent.toolCallId(),
+                    intent.executionKey(),
+                    intent.attempt() + 1,
+                    segment.cancelToken,
+                    ToolUpdateSink.noop());
+            ToolResult candidate = deps.outputProjector().project(callContext, tool, rawResult);
+            if (candidate != null) {
+                projected = candidate;
+            }
+        }
+        if (intent.state() == ToolIntentState.PREPARED) {
+            synchronized (segment.commitLock) {
+                segment.commit(new RunCommit.RecordToolIntentRunning(
+                        segment.runKey,
+                        segment.run.revision(),
+                        segment.session.tipEntryId(),
+                        segment.lease.currentFence(),
+                        intent.batchId(),
+                        intent.callIndex(),
+                        intent.attempt() + 1,
+                        List.of(),
+                        true));
+            }
+            segment.budgetTracker.settle(null, null, Usage.ZERO, 0, 1);
+            intent = RunCommitSupport.copyIntent(
+                    intent, ToolIntentState.RUNNING, intent.attempt() + 1, null, now);
+        }
+        ToolIntentState targetState = projected.isError()
+                ? ToolIntentState.FAILED
+                : ToolIntentState.SUCCEEDED;
+        JournalEventDraft endDraft = RunCommitSupport.milestoneDraft(
+                "tool.execution_end",
+                null,
+                io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec
+                        .encodeToolExecutionEndPayload(
+                                intent.toolCallId(),
+                                intent.toolName(),
+                                intent.executionKey(),
+                                projected));
+        CommitResult committed = RunCommitSupport.commitIntentResult(
+                segment, intent, targetState, rawResult, projected, List.of(endDraft));
+        ToolIntent updated = RunCommitSupport.copyIntent(
+                intent, targetState, intent.attempt(), rawResult, projected, now);
+        segment.handle.emit(
+                new AgentEvent.ToolExecutionEnd(
+                        segment.runKey,
+                        updated.toolCallId(),
+                        updated.toolName(),
+                        updated.executionKey(),
+                        projected),
+                RunCommitSupport.cursorForEvent(committed, "tool.execution_end"));
         return updated;
     }
 

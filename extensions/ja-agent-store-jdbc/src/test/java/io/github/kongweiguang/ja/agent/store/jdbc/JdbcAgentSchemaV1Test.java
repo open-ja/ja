@@ -152,7 +152,10 @@ class JdbcAgentSchemaV1Test {
         String pgRun = JdbcAgentSchema.createTableSql(
                 JdbcDialect.POSTGRESQL, false, JdbcAgentSchema.RUN_TABLE);
         assertTrue(pgSession.contains("metadata_json TEXT NOT NULL"));
-        assertTrue(pgAttachment.contains("content_data BYTEA NOT NULL"));
+        assertTrue(pgAttachment.contains("content_data BYTEA\n")
+                || pgAttachment.contains("content_data BYTEA,"));
+        assertFalse(pgAttachment.contains("content_data BYTEA NOT NULL"));
+        assertTrue(pgAttachment.contains("storage_key VARCHAR(512)"));
         assertTrue(pgRun.contains("terminal_result_json TEXT"));
         assertTrue(pgRun.contains("error_message TEXT"));
 
@@ -163,7 +166,9 @@ class JdbcAgentSchemaV1Test {
         String mysqlEvent = JdbcAgentSchema.createTableSql(
                 JdbcDialect.MYSQL, false, JdbcAgentSchema.RUN_EVENT_TABLE);
         assertTrue(mysqlSession.contains("metadata_json LONGTEXT NOT NULL"));
-        assertTrue(mysqlAttachment.contains("content_data LONGBLOB NOT NULL"));
+        assertTrue(mysqlAttachment.contains("content_data LONGBLOB,"));
+        assertFalse(mysqlAttachment.contains("content_data LONGBLOB NOT NULL"));
+        assertTrue(mysqlAttachment.contains("storage_key VARCHAR(512)"));
         assertTrue(mysqlEvent.contains("payload_json LONGTEXT NOT NULL"));
         assertTrue(mysqlSession.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
         assertFalse(mysqlSession.contains("COLLATE=utf8mb4_bin"));
@@ -172,8 +177,12 @@ class JdbcAgentSchemaV1Test {
                 JdbcDialect.H2, false, JdbcAgentSchema.ATTACHMENT_TABLE);
         String h2Pg = JdbcAgentSchema.createTableSql(
                 JdbcDialect.H2, true, JdbcAgentSchema.ATTACHMENT_TABLE);
-        assertTrue(h2Default.contains("content_data BLOB NOT NULL"));
-        assertTrue(h2Pg.contains("content_data BINARY LARGE OBJECT NOT NULL"));
+        assertTrue(h2Default.contains("content_data BLOB,"));
+        assertFalse(h2Default.contains("content_data BLOB NOT NULL"));
+        assertTrue(h2Default.contains("storage_key VARCHAR(512)"));
+        assertTrue(h2Pg.contains("content_data BINARY LARGE OBJECT,"));
+        assertFalse(h2Pg.contains("content_data BINARY LARGE OBJECT NOT NULL"));
+        assertTrue(h2Pg.contains("storage_key VARCHAR(512)"));
     }
 
     /** Legacy 0.3.x schemas are strictly rejected by both install and verify. */

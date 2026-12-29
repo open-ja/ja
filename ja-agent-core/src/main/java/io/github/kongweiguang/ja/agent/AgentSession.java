@@ -27,6 +27,7 @@ import io.github.kongweiguang.ja.agent.internal.FollowUpQueue;
 import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
 import io.github.kongweiguang.ja.agent.internal.SteeringQueue;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.profile.ProfileCeiling;
 import io.github.kongweiguang.ja.agent.profile.RunProfile;
@@ -45,6 +46,7 @@ import io.github.kongweiguang.ja.agent.session.SessionTree;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
 import io.github.kongweiguang.ja.agent.store.RunEventJournal;
 import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.SessionStore;
@@ -219,7 +221,8 @@ public final class AgentSession implements AutoCloseable {
             ToLongFunction<RunKey> liveSequenceAllocator,
             Consumer<RunKey> liveSequenceReleaser,
             DefaultAgentRun.LiveEventPublisher liveEnvelopePublisher,
-            Consumer<RunKey> cancelScheduledDeadlines) {
+            Consumer<RunKey> cancelScheduledDeadlines,
+            List<InputGuardrail> inputGuardrails) {
         /** Validates required collaborators and snapshots the middleware list defensively. */
         SessionDependencies {
             Objects.requireNonNull(sessionStore, "sessionStore");
@@ -299,6 +302,7 @@ public final class AgentSession implements AutoCloseable {
                         // Optional HITL deadline cancellation omitted.
                     }
                     : cancelScheduledDeadlines;
+            inputGuardrails = inputGuardrails == null ? List.of() : List.copyOf(inputGuardrails);
         }
     }
 
@@ -380,6 +384,26 @@ public final class AgentSession implements AutoCloseable {
 
     public CancelResult cancelChild(String parentRunId, String childRunId, CancelRequest request) {
         return commandCoordinator.cancelChild(parentRunId, childRunId, request);
+    }
+
+    /** Requests an active safe-boundary pause for {@code runId} using the default actor. */
+    public RunCommandAck pause(String runId) {
+        return commandCoordinator.pause(runId, "session", null);
+    }
+
+    /** Requests an active safe-boundary pause for {@code runId} persisted in the durable command log. */
+    public RunCommandAck pause(String runId, String actor, String reason) {
+        return commandCoordinator.pause(runId, actor, reason);
+    }
+
+    /** Resumes a paused run (or records a pending resume intent) using the default actor. */
+    public RunCommandAck resume(String runId) {
+        return commandCoordinator.resume(runId, "session", null);
+    }
+
+    /** Resumes a paused run (or records a pending resume intent) persisted in the durable command log. */
+    public RunCommandAck resume(String runId, String actor, String reason) {
+        return commandCoordinator.resume(runId, actor, reason);
     }
 
     public CommitResult resolveUnknownOutcome(OutcomeResolutionRequest request) {

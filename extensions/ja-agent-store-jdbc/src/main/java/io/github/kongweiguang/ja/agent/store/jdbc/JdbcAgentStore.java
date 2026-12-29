@@ -14,6 +14,8 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.SessionTree;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
@@ -61,6 +63,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -82,6 +85,8 @@ import javax.sql.DataSource;
  * @author kongweiguang
  */
 public final class JdbcAgentStore implements AgentStore {
+    private static final System.Logger LOGGER =
+            System.getLogger(JdbcAgentStore.class.getName());
     private static final Comparator<SessionKey> SESSION_KEY_ORDER = Comparator
             .comparing(SessionKey::tenantId)
             .thenComparing(SessionKey::userId)
@@ -89,6 +94,7 @@ public final class JdbcAgentStore implements AgentStore {
 
     private final DataSource dataSource;
     private final Clock clock;
+    private final AttachmentBlobStore blobStore;
     private final JdbcSessionDao sessionDao;
     private final JdbcEntryDao entryDao;
     private final JdbcAttachmentDao attachmentDao;
@@ -103,22 +109,36 @@ public final class JdbcAgentStore implements AgentStore {
 
     /** Creates a JDBC store using the default Jackson JSON codec and UTC system clock. */
     public JdbcAgentStore(DataSource dataSource) {
-        this(dataSource, new JacksonJsonCodec(), Clock.systemUTC());
+        this(dataSource, new JacksonJsonCodec(), Clock.systemUTC(), InlineAttachmentBlobStore.instance());
     }
 
     /** Creates a JDBC store using a caller-configured JSON codec and UTC system clock. */
     public JdbcAgentStore(DataSource dataSource, JsonCodec jsonCodec) {
-        this(dataSource, jsonCodec, Clock.systemUTC());
+        this(dataSource, jsonCodec, Clock.systemUTC(), InlineAttachmentBlobStore.instance());
     }
 
     /** Creates a JDBC store using caller-supplied data source, JSON codec, and clock. */
     public JdbcAgentStore(DataSource dataSource, JsonCodec jsonCodec, Clock clock) {
+        this(dataSource, jsonCodec, clock, InlineAttachmentBlobStore.instance());
+    }
+
+    /**
+     * Creates a JDBC store using caller-supplied data source, JSON codec, clock, and optional
+     * external attachment blob store. Passing {@code null} for {@code blobStore} keeps payloads
+     * inline via {@link InlineAttachmentBlobStore#instance()}.
+     */
+    public JdbcAgentStore(
+            DataSource dataSource,
+            JsonCodec jsonCodec,
+            Clock clock,
+            AttachmentBlobStore blobStore) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         JdbcCodec codec = new JdbcCodec(Objects.requireNonNull(jsonCodec, "jsonCodec"));
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.blobStore = blobStore == null ? InlineAttachmentBlobStore.instance() : blobStore;
         this.sessionDao = new JdbcSessionDao(codec);
         this.entryDao = new JdbcEntryDao(codec);
-        this.attachmentDao = new JdbcAttachmentDao();
+        this.attachmentDao = new JdbcAttachmentDao(this.blobStore);
         this.runDao = new JdbcRunDao(codec);
         this.checkpointDao = new JdbcCheckpointDao(codec);
         this.intentDao = new JdbcToolIntentDao(codec);
@@ -227,16 +247,19 @@ public final class JdbcAgentStore implements AgentStore {
     @Override
     public void delete(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        JdbcTransactions.execute(dataSource, "delete session", connection -> {
+        boolean deleted = Boolean.TRUE.equals(JdbcTransactions.execute(dataSource, "delete session", connection -> {
             boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
             Optional<SessionSnapshot> existing = sessionDao.lock(connection, key, forUpdate);
             if (existing.isEmpty()) {
-                return null;
+                return false;
             }
             ensureIdleForMaintenance(connection, existing.get());
             sessionDao.delete(connection, key);
-            return null;
-        });
+            return true;
+        }));
+        if (deleted && !blobStore.isInline()) {
+            deleteSessionBlobsBestEffort(key);
+        }
     }
 
     /** Atomically creates a child session populated with a frozen context seed and attachments. */
@@ -254,18 +277,19 @@ public final class JdbcAgentStore implements AgentStore {
         seed.validateTargetSession(childKey);
         Instant now = JdbcTransactions.nowMillis(clock);
         JdbcEntryDao.SeededData seeded = JdbcEntryDao.buildSeededData(childKey, seed, attachments);
-        return JdbcTransactions.execute(dataSource, "create seeded session", connection -> {
-            SessionSnapshot initial = sessionDao.create(connection, childKey, title, metadata, now);
-            entryDao.insertEntries(connection, childKey, seeded.entries());
-            attachmentDao.validateAndInsert(
-                    connection, childKey, seeded.entries(), seeded.attachments(), now);
-            SessionSnapshot updated = JdbcSessionDao.applyEntriesAndSlot(
-                    initial, seeded.entries(), null, now);
-            if (!updated.equals(initial)) {
-                sessionDao.updateHeader(connection, updated);
-            }
-            return updated;
-        });
+        return attachmentDao.runWithCompensation(() ->
+                JdbcTransactions.execute(dataSource, "create seeded session", connection -> {
+                    SessionSnapshot initial = sessionDao.create(connection, childKey, title, metadata, now);
+                    entryDao.insertEntries(connection, childKey, seeded.entries());
+                    attachmentDao.validateAndInsert(
+                            connection, childKey, seeded.entries(), seeded.attachments(), now);
+                    SessionSnapshot updated = JdbcSessionDao.applyEntriesAndSlot(
+                            initial, seeded.entries(), null, now);
+                    if (!updated.equals(initial)) {
+                        sessionDao.updateHeader(connection, updated);
+                    }
+                    return updated;
+                }));
     }
 
     /** Atomically starts a new run or replays an already-bound idempotent operation. */
@@ -273,7 +297,8 @@ public final class JdbcAgentStore implements AgentStore {
     public CommitResult start(StartRunCommand command) {
         Objects.requireNonNull(command, "command");
         OperationKeys.requireValidOperationKey(command.operationKey());
-        return JdbcTransactions.execute(dataSource, "start run", connection -> {
+        return attachmentDao.runWithCompensation(() ->
+                JdbcTransactions.execute(dataSource, "start run", connection -> {
             boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
             SessionKey sessionKey = command.sessionKey();
             SessionSnapshot session = sessionDao.requireSession(connection, sessionKey, forUpdate);
@@ -342,7 +367,7 @@ public final class JdbcAgentStore implements AgentStore {
                     journal.highWatermark(),
                     journal.appendedEvents(),
                     false);
-        });
+        }));
     }
 
     /** Attempts to claim execution ownership of a recoverable run with a strictly higher generation. */
@@ -372,7 +397,7 @@ public final class JdbcAgentStore implements AgentStore {
             long nextGeneration = Math.addExact(record.rawGeneration(), 1L);
             ExecutionFence newFence = new ExecutionFence(ownerId, nextGeneration, leaseUntil);
             RunState nextState = switch (run.state()) {
-                case ACCEPTED, SUSPENDED, RUNNING -> RunState.RUNNING;
+                case ACCEPTED, SUSPENDED, PAUSED, RUNNING -> RunState.RUNNING;
                 case CANCEL_REQUESTED -> RunState.CANCEL_REQUESTED;
                 default -> throw JaException.internalError(
                         "Unexpected claimable run state: " + run.state(), null);
@@ -506,16 +531,17 @@ public final class JdbcAgentStore implements AgentStore {
     @Override
     public CommitResult commit(RunCommit commit) {
         Objects.requireNonNull(commit, "commit");
-        return JdbcTransactions.execute(dataSource, "commit run transition", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
-            RunKey runKey = commit.runKey();
-            SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
-            JdbcRunDao.RunRecord record = runDao.lockRun(connection, runKey, forUpdate)
-                    .orElseThrow(() -> new SessionConflictException(
-                            session.sessionId(), "Unknown run: " + runKey.runId()));
-            return commitExecutor.execute(
-                    connection, session, record, commit, JdbcTransactions.nowMillis(clock), forUpdate);
-        });
+        return attachmentDao.runWithCompensation(() ->
+                JdbcTransactions.execute(dataSource, "commit run transition", connection -> {
+                    boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+                    RunKey runKey = commit.runKey();
+                    SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
+                    JdbcRunDao.RunRecord record = runDao.lockRun(connection, runKey, forUpdate)
+                            .orElseThrow(() -> new SessionConflictException(
+                                    session.sessionId(), "Unknown run: " + runKey.runId()));
+                    return commitExecutor.execute(
+                            connection, session, record, commit, JdbcTransactions.nowMillis(clock), forUpdate);
+                }));
     }
 
     /** Finds one durable run record by full tenant-scoped run identity. */
@@ -605,7 +631,8 @@ public final class JdbcAgentStore implements AgentStore {
     @Override
     public Optional<CommitResult> admitChildRun(ChildRunAdmission admission) {
         Objects.requireNonNull(admission, "admission");
-        return JdbcTransactions.execute(dataSource, "admit child run", connection -> {
+        return attachmentDao.runWithCompensation(() ->
+                JdbcTransactions.execute(dataSource, "admit child run", connection -> {
             boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
             SessionKey parentKey = admission.parentKey();
             SessionKey childKey = admission.childKey();
@@ -694,7 +721,7 @@ public final class JdbcAgentStore implements AgentStore {
                     journal.highWatermark(),
                     journal.appendedEvents(),
                     false));
-        });
+        }));
     }
 
     /** Finds the run's currently open ({@code OPEN} or {@code READY}) suspension batch, if any. */
@@ -928,16 +955,56 @@ public final class JdbcAgentStore implements AgentStore {
         if (batchSize == 0) {
             return RetentionBatchResult.EMPTY;
         }
-        return JdbcTransactions.execute(dataSource, "purge archived sessions", connection ->
-                maintenanceDao.purgeArchivedSessionsBefore(
-                        connection,
-                        cutoff,
-                        batchSize,
-                        JdbcTransactions.supportsForUpdate(connection),
-                        SESSION_KEY_ORDER,
-                        runDao,
-                        suspensionDao,
-                        intentDao));
+        if (blobStore.isInline()) {
+            return JdbcTransactions.execute(dataSource, "purge archived sessions", connection ->
+                    maintenanceDao.purgeArchivedSessionsBefore(
+                            connection,
+                            cutoff,
+                            batchSize,
+                            JdbcTransactions.supportsForUpdate(connection),
+                            SESSION_KEY_ORDER,
+                            runDao,
+                            suspensionDao,
+                            intentDao));
+        }
+        List<SessionKey> purgedBlobSessions = new ArrayList<>();
+        RetentionBatchResult result = JdbcTransactions.execute(dataSource, "purge archived sessions", connection -> {
+            List<SessionKey> candidates = attachmentDao.findArchivedSessionsWithExternalBlobs(
+                    connection, cutoff);
+            RetentionBatchResult batchResult = maintenanceDao.purgeArchivedSessionsBefore(
+                    connection,
+                    cutoff,
+                    batchSize,
+                    JdbcTransactions.supportsForUpdate(connection),
+                    SESSION_KEY_ORDER,
+                    runDao,
+                    suspensionDao,
+                    intentDao);
+            if (batchResult.purged() > 0 && !candidates.isEmpty()) {
+                for (SessionKey candidate : candidates) {
+                    if (sessionDao.find(connection, candidate).isEmpty()) {
+                        purgedBlobSessions.add(candidate);
+                    }
+                }
+            }
+            return batchResult;
+        });
+        for (SessionKey purgedKey : purgedBlobSessions) {
+            deleteSessionBlobsBestEffort(purgedKey);
+        }
+        return result;
+    }
+
+    /** Deletes external blobs for a session strictly after its DB deletion has committed. */
+    private void deleteSessionBlobsBestEffort(SessionKey key) {
+        try {
+            blobStore.deleteSession(key);
+        } catch (RuntimeException cleanupError) {
+            LOGGER.log(
+                    System.Logger.Level.WARNING,
+                    "Failed to delete external attachment blobs after session purge ("
+                            + cleanupError.getClass().getSimpleName() + ")");
+        }
     }
 
     private SessionSnapshot lockParentAndChild(

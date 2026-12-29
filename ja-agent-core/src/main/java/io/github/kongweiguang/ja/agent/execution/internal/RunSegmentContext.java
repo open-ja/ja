@@ -24,6 +24,8 @@ import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -178,6 +180,10 @@ final class RunSegmentContext {
             handle.transitionState(RunState.OUTCOME_UNKNOWN);
             return null;
         }
+        if (storedRun.state() == RunState.PAUSED) {
+            handle.transitionState(RunState.PAUSED);
+            return null;
+        }
         if (storedRun.state() == RunState.SUSPENDED) {
             RunCheckpoint suspendedCheckpoint =
                     deps.runExecutionStore().findCheckpoint(runKey).orElse(null);
@@ -224,6 +230,14 @@ final class RunSegmentContext {
         boolean resuming = lease.currentFence().generation() > 1L
                 || checkpoint.phase() != ExecutionPhase.PREPARE_TURN
                 || checkpoint.turnIndex() > 0;
+        List<RunCommand> pendingResumes = deps.runExecutionStore()
+                .pollPendingCommands(runKey, RunCommandKind.RESUME, 16);
+        if (!pendingResumes.isEmpty()) {
+            List<String> resumeIds = pendingResumes.stream().map(RunCommand::commandId).toList();
+            deps.runExecutionStore().markCommandsConsumed(
+                    runKey, activeFence, resumeIds, deps.clock().instant());
+            resuming = true;
+        }
         if (!storedRun.isCancelRequested() && handle.stopCause() == RunEngine.StopCause.RUNTIME_SHUTDOWN) {
             LOGGER.info(
                     "Skipping run segment {} start during runtime shutdown; checkpoint preserved",

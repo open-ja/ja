@@ -12,5 +12,7 @@ public enum SuspensionKind {
     /** Structured interactive input requested from the user. */
     USER_INPUT,
     /** System-managed wait until one or more child runs reach a terminal state or timeout. */
-    CHILD_WAIT
+    CHILD_WAIT,
+    /** Tool call delegated to an external client or remote worker awaiting result submission. */
+    EXTERNAL_CALL
 }

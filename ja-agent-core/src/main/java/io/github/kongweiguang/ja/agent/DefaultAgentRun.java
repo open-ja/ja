@@ -762,7 +762,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             if (current == RunState.CANCEL_REQUESTED) {
                 break;
             }
-            if (current == RunState.SUSPENDED) {
+            if (current == RunState.SUSPENDED || current == RunState.PAUSED) {
                 if (state.compareAndSet(current, RunState.CANCEL_REQUESTED)) {
                     pendingCancelWhileParking.set(true);
                     break;
@@ -806,8 +806,10 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 return;
             }
             if (current == RunState.CANCEL_REQUESTED
-                    && (target == RunState.RUNNING || target == RunState.SUSPENDED)) {
-                if (target == RunState.SUSPENDED) {
+                    && (target == RunState.RUNNING
+                            || target == RunState.SUSPENDED
+                            || target == RunState.PAUSED)) {
+                if (target == RunState.SUSPENDED || target == RunState.PAUSED) {
                     // Preserve the race signal so onSegmentExited/dispatchSegment converges the
                     // durably parked batch instead of leaving it silently suspended and cancelled.
                     pendingCancelWhileParking.set(true);
@@ -817,7 +819,9 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             RunState next = current.transitionTo(target);
             if (state.compareAndSet(current, next)) {
                 if (parkCallback != null
-                        && (next == RunState.SUSPENDED || next == RunState.OUTCOME_UNKNOWN)) {
+                        && (next == RunState.SUSPENDED
+                                || next == RunState.PAUSED
+                                || next == RunState.OUTCOME_UNKNOWN)) {
                     try {
                         parkCallback.accept(this);
                     } catch (RuntimeException error) {
@@ -844,6 +848,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 if ("run.started".equals(type)
                         || "suspension.opened".equals(type)
                         || "run.suspended".equals(type)
+                        || "run.paused".equals(type)
                         || "run.completed".equals(type)
                         || "run.cancelled".equals(type)
                         || "run.failed".equals(type)

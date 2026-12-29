@@ -47,7 +47,7 @@ public interface AgentStore extends
             for (SessionSnapshot session : sessions) {
                 for (StoredRun run : listRuns(session.key())) {
                     RunState state = run.effectiveState();
-                    if (state == RunState.SUSPENDED) {
+                    if (state == RunState.SUSPENDED || state == RunState.PAUSED) {
                         waiting++;
                     } else if (state == RunState.OUTCOME_UNKNOWN) {
                         unknown++;

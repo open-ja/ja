@@ -417,6 +417,7 @@ public final class EventDelivery implements AutoCloseable {
     private static RunState waitStateForEventType(String eventType) {
         return switch (eventType) {
             case "run.suspended" -> RunState.SUSPENDED;
+            case "run.paused" -> RunState.PAUSED;
             case "run.outcome_unknown" -> RunState.OUTCOME_UNKNOWN;
             default -> null;
         };

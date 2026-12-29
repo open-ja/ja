@@ -23,10 +23,10 @@ import org.junit.jupiter.api.Test;
  * @author kongweiguang
  */
 class RunStateAndExecutionPhaseTest {
-    /** Verifies every pair of the 8 RunState values matches the exact legal transition table. */
+    /** Verifies every pair of the 9 RunState values matches the exact legal transition table. */
     @Test
     void verifiesExhaustiveRunStateTransitionMatrix() {
-        assertEquals(8, RunState.values().length);
+        assertEquals(9, RunState.values().length);
         Map<RunState, Set<RunState>> expected = new EnumMap<>(RunState.class);
         expected.put(
                 RunState.ACCEPTED,
@@ -41,9 +41,18 @@ class RunStateAndExecutionPhaseTest {
                 EnumSet.of(
                         RunState.RUNNING,
                         RunState.SUSPENDED,
+                        RunState.PAUSED,
                         RunState.OUTCOME_UNKNOWN,
                         RunState.CANCEL_REQUESTED,
                         RunState.COMPLETED,
+                        RunState.FAILED));
+        expected.put(
+                RunState.PAUSED,
+                EnumSet.of(
+                        RunState.PAUSED,
+                        RunState.RUNNING,
+                        RunState.CANCEL_REQUESTED,
+                        RunState.CANCELLED,
                         RunState.FAILED));
         expected.put(
                 RunState.SUSPENDED,
@@ -90,11 +99,11 @@ class RunStateAndExecutionPhaseTest {
         }
     }
 
-    /** Verifies terminal and blocked invariants across all 8 RunState values. */
+    /** Verifies terminal and blocked invariants across all 9 RunState values. */
     @Test
     void verifiesRunStateTerminalAndBlockedInvariants() {
         Set<RunState> terminal = EnumSet.of(RunState.COMPLETED, RunState.CANCELLED, RunState.FAILED);
-        Set<RunState> blocked = EnumSet.of(RunState.SUSPENDED, RunState.OUTCOME_UNKNOWN);
+        Set<RunState> blocked = EnumSet.of(RunState.SUSPENDED, RunState.PAUSED, RunState.OUTCOME_UNKNOWN);
 
         for (RunState state : RunState.values()) {
             assertEquals(terminal.contains(state), state.isTerminal(), "isTerminal mismatch for " + state);

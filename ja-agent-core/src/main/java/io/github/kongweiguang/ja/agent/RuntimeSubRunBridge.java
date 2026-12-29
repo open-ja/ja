@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent;
 
+import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
+import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.internal.StoredRunResultResolver;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.profile.ProfileCeiling;
@@ -15,6 +17,7 @@ import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.subrun.ChildRunResult;
 import io.github.kongweiguang.ja.agent.subrun.DefaultSubRunExecutor;
+import io.github.kongweiguang.ja.agent.subrun.SubRunEventRelay;
 import io.github.kongweiguang.ja.agent.subrun.SubRunParentScope;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -40,6 +43,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 /**
  * Bridges {@link DefaultSubRunExecutor} and scoped {@code wait_subtasks} tool preflight back to
@@ -62,6 +66,8 @@ final class RuntimeSubRunBridge {
     private final StoredRunResultResolver resultResolver;
     private final ChildEndSink childEndSink;
     private final ProfileResolverFacade profiles;
+    private final LiveEventChannel liveEventChannel;
+    private final BiConsumer<RunKey, AgentEvent> parentLiveSink;
 
     /** Callback notified when a child run reaches a terminal state. */
     @FunctionalInterface
@@ -79,7 +85,7 @@ final class RuntimeSubRunBridge {
                 SessionKey sessionKey, String profileId, String version, String expectedFingerprint);
     }
 
-    /** Creates the sub-run runtime bridge. */
+    /** Creates the sub-run runtime bridge with optional transient child live-event relaying. */
     RuntimeSubRunBridge(
             AgentStore store,
             Clock clock,
@@ -88,7 +94,9 @@ final class RuntimeSubRunBridge {
             ProfileCeiling profileCeiling,
             StoredRunResultResolver resultResolver,
             ChildEndSink childEndSink,
-            ProfileResolverFacade profiles) {
+            ProfileResolverFacade profiles,
+            LiveEventChannel liveEventChannel,
+            BiConsumer<RunKey, AgentEvent> parentLiveSink) {
         this.store = store;
         this.clock = clock;
         this.lifecycle = lifecycle;
@@ -97,6 +105,8 @@ final class RuntimeSubRunBridge {
         this.resultResolver = resultResolver;
         this.childEndSink = childEndSink;
         this.profiles = profiles;
+        this.liveEventChannel = liveEventChannel;
+        this.parentLiveSink = parentLiveSink;
     }
 
     /** Resolves parent profile and depth for built-in delegation tools. */
@@ -218,6 +228,17 @@ final class RuntimeSubRunBridge {
             public void onChildRunEnded(
                     RunKey parentRun, RunKey childRun, RunState terminalState, String errorCode) {
                 childEndSink.onChildRunEnded(parentRun, childRun, terminalState, errorCode);
+            }
+
+            @Override
+            public AutoCloseable attachChildEventRelay(RunKey parentRun, RunKey childRun) {
+                if (liveEventChannel == null || parentLiveSink == null) {
+                    return () -> {
+                        // Live channel unavailable; skip relay attachment.
+                    };
+                }
+                return SubRunEventRelay.attach(
+                        liveEventChannel, parentRun, childRun, clock, parentLiveSink);
             }
 
             @Override

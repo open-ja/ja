@@ -448,6 +448,7 @@ public final class LowCardinalityTags {
             case APPROVAL -> "approval";
             case USER_INPUT -> "user_input";
             case CHILD_WAIT -> "child_wait";
+            case EXTERNAL_CALL -> "external_call";
             default -> OTHER;
         };
     }

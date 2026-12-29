@@ -15,6 +15,9 @@ import io.github.kongweiguang.ja.agent.execution.TurnSnapshot;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.governance.BudgetReservation;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
+import io.github.kongweiguang.ja.agent.middleware.ContentGuardDecision;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardContext;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.output.OutputAttempt;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.output.OutputStrategyMode;
@@ -44,6 +47,7 @@ import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.model.Usage;
+import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.spi.FallbackModelRouter;
 import io.github.kongweiguang.ja.ai.spi.ModelProvider;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
@@ -108,6 +112,9 @@ final class CallModelPhase {
 
         String previousAttemptId = null;
         JaException lastError = null;
+        int attemptIndex = 0;
+        int outputGuardRetries = 0;
+        List<Message> retryFeedbackMessages = new ArrayList<>();
         for (int index = 0; index < candidates.size(); index++) {
             ModelRef candidate = candidates.get(index);
             boolean hasMoreCandidates = index + 1 < candidates.size();
@@ -122,6 +129,7 @@ final class CallModelPhase {
                     finalizeRunPhase.transitionToFinalizeCancelled(segment);
                     return;
                 }
+                int currentAttemptIndex = attemptIndex++;
                 String attemptId = "att-" + UUID.randomUUID();
                 if (previousAttemptId != null) {
                     segment.handle.emit(new AgentEvent.DraftReset(
@@ -139,7 +147,7 @@ final class CallModelPhase {
                         provider.capabilities(candidate).intersect(candidate.capabilities());
                 segment.budgetTracker.checkDeadline(segment.currentActiveDuration());
                 CompletionRequest outbound = buildOutboundRequest(
-                        segment, planned, candidate, candidateCaps, contract);
+                        segment, planned, candidate, candidateCaps, contract, retryFeedbackMessages);
                 if (segment.lease.isFenceLost()
                         || segment.lease.currentFence().isExpiredAt(deps.clock().instant())) {
                     LOGGER.warn(
@@ -270,6 +278,47 @@ final class CallModelPhase {
                 RunAccounting accounting = segment.budgetTracker.settle(
                         reservation, candidate, assistant.usage(), 1, 0);
                 recordProviderAnchor(segment, planned, candidate, assistant);
+                OutputGuardOutcome guardOutcome = evaluateOutputGuardrails(
+                        segment, assistant, currentAttemptIndex, outputGuardRetries);
+                if (guardOutcome instanceof OutputGuardOutcome.Retry retryOutcome) {
+                    outputGuardRetries++;
+                    retryFeedbackMessages.add(UserMessage.text(
+                            "[Guardrail feedback] " + retryOutcome.correctiveFeedback()));
+                    segment.handle.emit(new AgentEvent.ModelCallEnded(
+                            segment.runKey,
+                            segment.checkpoint.turnIndex(),
+                            attemptId,
+                            candidate,
+                            MODEL_PURPOSE_TURN,
+                            assistant.usage(),
+                            duration,
+                            assistant.stopReason().name(),
+                            null));
+                    segment.handle.emit(new AgentEvent.BudgetUpdated(
+                            segment.runKey, accounting, profile.budget()));
+                    previousAttemptId = attemptId;
+                    lastError = JaException.executionRejected(
+                            RunSupport.safeError(retryOutcome.reason()));
+                    retrySameCandidate = true;
+                    continue;
+                }
+                if (guardOutcome instanceof OutputGuardOutcome.Rejected rejectedOutcome) {
+                    JaException rejectedError = rejectedOutcome.toException();
+                    segment.handle.emit(new AgentEvent.ModelCallEnded(
+                            segment.runKey,
+                            segment.checkpoint.turnIndex(),
+                            attemptId,
+                            candidate,
+                            MODEL_PURPOSE_TURN,
+                            assistant.usage(),
+                            duration,
+                            assistant.stopReason().name(),
+                            rejectedError));
+                    segment.handle.emit(new AgentEvent.BudgetUpdated(
+                            segment.runKey, accounting, profile.budget()));
+                    throw rejectedError;
+                }
+                assistant = ((OutputGuardOutcome.Accepted) guardOutcome).message();
                 ModelResponseCommit responseCommit =
                         commitSuccessfulModelResponse(segment, assistant, candidate, attemptId, accounting);
                 // Emit MessageEnd before synthetic ToolExecutionEnd closes so live listeners receive
@@ -391,10 +440,18 @@ final class CallModelPhase {
             PlannedRequest planned,
             ModelRef candidate,
             ModelCapabilities candidateCaps,
-            OutputContract<?> contract) {
+            OutputContract<?> contract,
+            List<Message> retryFeedbackMessages) {
         CompletionRequest base = planned.request().model().equals(candidate)
                 ? planned.request()
                 : CompletionRequest.Builder.from(planned.request()).model(candidate).build();
+        if (!retryFeedbackMessages.isEmpty()) {
+            CompletionRequest.Builder retryBuilder = CompletionRequest.Builder.from(base);
+            for (Message feedback : retryFeedbackMessages) {
+                retryBuilder.addMessage(feedback);
+            }
+            base = retryBuilder.build();
+        }
         segment.plannedOutputStrategy = null;
         if (contract != null) {
             OutputContract<?> effectiveContract = segment.nativeFallbackUsed
@@ -723,6 +780,118 @@ final class CallModelPhase {
                         error.httpStatus(), error.code(), null, error.getMessage(), error)
                 .filter(classified -> classified.errorCode() == JaErrorCode.CONTEXT_LENGTH_EXCEEDED)
                 .isPresent();
+    }
+
+    /** Evaluates ordered output guardrails before an assistant response commits or emits {@code MessageEnd}. */
+    private OutputGuardOutcome evaluateOutputGuardrails(
+            RunSegmentContext segment,
+            AssistantMessage assistant,
+            int attemptIndex,
+            int outputGuardRetries) {
+        List<OutputGuardrail> guardrails = deps.outputGuardrails();
+        if (guardrails.isEmpty()) {
+            return new OutputGuardOutcome.Accepted(assistant);
+        }
+        AssistantMessage current = assistant;
+        OutputGuardContext context = new OutputGuardContext(
+                segment.runKey.sessionKey(),
+                segment.runKey.runId(),
+                segment.checkpoint.turnIndex(),
+                attemptIndex);
+        Instant now = deps.clock().instant();
+        for (OutputGuardrail guardrail : guardrails) {
+            ContentGuardDecision decision = guardrail.evaluate(context, current);
+            if (decision == null || decision instanceof ContentGuardDecision.Allow) {
+                continue;
+            }
+            switch (decision) {
+                case ContentGuardDecision.Transform transform -> {
+                    if (!(transform.transformed() instanceof AssistantMessage replacement)) {
+                        JaException error = JaException.internalError(
+                                "Output guardrail '" + guardrail.name()
+                                        + "' transformed response to non-assistant message",
+                                null);
+                        segment.handle.emit(new AgentEvent.GuardrailTriggered(
+                                segment.runKey,
+                                "output",
+                                guardrail.name(),
+                                "REJECT",
+                                RunSupport.safeError(error.getMessage()),
+                                now));
+                        return new OutputGuardOutcome.Rejected(
+                                JaErrorCode.INTERNAL_ERROR,
+                                "Output guardrail '" + guardrail.name()
+                                        + "' transformed response to non-assistant message");
+                    }
+                    current = replacement;
+                    segment.handle.emit(new AgentEvent.GuardrailTriggered(
+                            segment.runKey,
+                            "output",
+                            guardrail.name(),
+                            "TRANSFORM",
+                            RunSupport.safeError(transform.reason()),
+                            now));
+                }
+                case ContentGuardDecision.Reject reject -> {
+                    segment.handle.emit(new AgentEvent.GuardrailTriggered(
+                            segment.runKey,
+                            "output",
+                            guardrail.name(),
+                            "REJECT",
+                            RunSupport.safeError(reject.reason()),
+                            now));
+                    return new OutputGuardOutcome.Rejected(
+                            reject.errorCode(), reject.safeMessage());
+                }
+                case ContentGuardDecision.Retry retry -> {
+                    if (outputGuardRetries < deps.maxOutputGuardRetries()) {
+                        segment.handle.emit(new AgentEvent.GuardrailTriggered(
+                                segment.runKey,
+                                "output",
+                                guardrail.name(),
+                                "RETRY",
+                                RunSupport.safeError(retry.reason()),
+                                now));
+                        return new OutputGuardOutcome.Retry(
+                                retry.correctiveFeedback(), retry.reason());
+                    }
+                    String exhaustedReason = RunSupport.safeError(
+                            "Output guardrail retry budget exhausted ("
+                                    + deps.maxOutputGuardRetries() + "): " + retry.reason());
+                    segment.handle.emit(new AgentEvent.GuardrailTriggered(
+                            segment.runKey,
+                            "output",
+                            guardrail.name(),
+                            "REJECT",
+                            exhaustedReason,
+                            now));
+                    return new OutputGuardOutcome.Rejected(
+                            JaErrorCode.EXECUTION_REJECTED, exhaustedReason);
+                }
+                default -> throw JaException.internalError(
+                        "Unsupported ContentGuardDecision: " + decision.getClass().getName(), null);
+            }
+        }
+        return new OutputGuardOutcome.Accepted(current);
+    }
+
+    /** Result of running the ordered output guardrail chain on one model response. */
+    private sealed interface OutputGuardOutcome
+            permits OutputGuardOutcome.Accepted,
+                    OutputGuardOutcome.Retry,
+                    OutputGuardOutcome.Rejected {
+        record Accepted(AssistantMessage message) implements OutputGuardOutcome {
+        }
+
+        record Retry(String correctiveFeedback, String reason) implements OutputGuardOutcome {
+        }
+
+        record Rejected(JaErrorCode errorCode, String safeMessage) implements OutputGuardOutcome {
+            /** Materializes the rejection as a non-retryable {@link JaException} at the throw site. */
+            JaException toException() {
+                return JaException.of(errorCode, false, null, null, safeMessage, null);
+            }
+        }
     }
 
     /** Pairs a committed model-response result with unexecuted tool intents awaiting live close. */

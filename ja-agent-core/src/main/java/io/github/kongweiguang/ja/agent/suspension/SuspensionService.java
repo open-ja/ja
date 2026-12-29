@@ -7,6 +7,7 @@ import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.SuspensionStore;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
@@ -367,6 +368,8 @@ public final class SuspensionService {
                         ? evaluated
                         : new ChildWaitResult(evaluated.outcomes(), true);
             }
+            case ExternalCallRequest ignored -> new ExternalCallAnswer(
+                    ToolResult.error("External tool call expired before resolution"));
             default -> throw JaException.internalError(
                     "Unsupported suspension request type: " + item.request().getClass().getName(),
                     null);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.execution.internal;
 
+import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
@@ -16,20 +17,32 @@ import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
+import io.github.kongweiguang.ja.agent.store.command.CommitResult;
+import io.github.kongweiguang.ja.agent.store.command.RunCommit;
+import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
+import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.spi.ModelProvider;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -420,7 +433,12 @@ final class RunSupport {
             target.cancel("Run budget deadline exceeded");
             throw JaException.budgetExceeded("Run budget deadline exceeded before outbound call");
         }
-        long delayNanos = Math.max(1L, remaining.toNanos());
+        long delayNanos;
+        try {
+            delayNanos = Math.max(1L, remaining.toNanos());
+        } catch (ArithmeticException overflow) {
+            delayNanos = Long.MAX_VALUE;
+        }
         ScheduledFuture<?> future = DEADLINE_SCHEDULER.schedule(() -> {
             deadlineExceeded.set(true);
             target.cancel("Run budget deadline exceeded");
@@ -504,6 +522,72 @@ final class RunSupport {
             closeable.close();
         } catch (Exception error) {
             LOGGER.warn("Failed to close {}: {}", label, safeError(error.getMessage()));
+        }
+    }
+
+    /**
+     * Checks for pending durable {@code PAUSE} commands at a safe phase boundary. When present,
+     * marks them consumed durably (so JSONL replays match JDBC/Memory), commits
+     * {@link RunCommit.PauseRun} releasing the lease fence, emits {@link AgentEvent.RunPaused},
+     * and parks the segment cleanly.
+     *
+     * @return {@code true} when the segment paused and must return immediately
+     */
+    static boolean pauseIfRequested(RunEngine.Dependencies deps, RunSegmentContext segment) {
+        if (segment.isCancelled() || segment.lease.isFenceLost() || segment.run.state() != RunState.RUNNING) {
+            return false;
+        }
+        List<RunCommand> pauses = deps.runExecutionStore()
+                .pollPendingCommands(segment.runKey, RunCommandKind.PAUSE, 16);
+        if (pauses.isEmpty()) {
+            return false;
+        }
+        List<String> commandIds = pauses.stream().map(RunCommand::commandId).toList();
+        RunCommand last = pauses.getLast();
+        String actor = last.actor() == null || last.actor().isBlank() ? "session" : last.actor();
+        String reason = last.reason() == null ? "" : safeError(last.reason());
+        Instant pausedAt = deps.clock().instant();
+        // Persist consumption before releasing the fence so JSONL stores write run-command-consumed.
+        deps.runExecutionStore().markCommandsConsumed(
+                segment.runKey, segment.lease.currentFence(), commandIds, pausedAt);
+        RunCheckpoint pauseCheckpoint = advanceCheckpoint(
+                segment, segment.checkpoint.phase(), segment.checkpoint.batchId());
+        JournalEventDraft pauseDraft = RunCommitSupport.milestoneDraft(
+                RunTransitionRules.EVENT_RUN_PAUSED,
+                null,
+                JsonObject.builder()
+                        .put("actor", actor)
+                        .put("reason", reason)
+                        .put("pausedAt", pausedAt.toString())
+                        .build());
+        CommitResult committed = segment.commit(new RunCommit.PauseRun(
+                segment.runKey,
+                segment.run.revision(),
+                segment.session.tipEntryId(),
+                segment.lease.currentFence(),
+                commandIds,
+                pauseCheckpoint,
+                List.of(pauseDraft)));
+        segment.handle.emit(
+                new AgentEvent.RunPaused(segment.runKey, actor, reason, pausedAt),
+                RunCommitSupport.cursorForEvent(committed, RunTransitionRules.EVENT_RUN_PAUSED));
+        segment.handle.transitionState(RunState.PAUSED);
+        segment.finished = true;
+        return true;
+    }
+
+    /** Derives a deterministic bounded batch id for a follow-up {@code EXTERNAL_CALL} suspension. */
+    static String externalBatchId(String batchId) {
+        String candidate = batchId + ":ext";
+        if (candidate.length() <= 128) {
+            return candidate;
+        }
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return "ext-" + HexFormat.of().formatHex(
+                    digest.digest(batchId.getBytes(StandardCharsets.UTF_8))).substring(0, 32);
+        } catch (NoSuchAlgorithmException error) {
+            throw JaException.internalError("SHA-256 is unavailable", error);
         }
     }
 

@@ -40,4 +40,7 @@ public @interface JaTool {
 
     /** Returns the automatic replay policy. */
     ReplayPolicy replayPolicy() default ReplayPolicy.NEVER;
+
+    /** Returns where the tool executes ({@link ToolExecutionTarget#HOST} by default). */
+    ToolExecutionTarget target() default ToolExecutionTarget.HOST;
 }

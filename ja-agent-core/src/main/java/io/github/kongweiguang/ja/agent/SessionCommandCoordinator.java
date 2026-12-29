@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent;
 
+import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.PendingQueues;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardContext;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
 import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
@@ -9,6 +12,7 @@ import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
 import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
 import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -100,10 +104,70 @@ final class SessionCommandCoordinator {
         return session.deps.subRunExecutor().cancelChild(RunKey.of(session.key, parentRunId), request);
     }
 
+    /**
+     * Persists a durable {@link RunCommandKind#PAUSE} command for {@code runId}. The active
+     * execution segment honors the pause at its next safe phase boundary, releases its lease and
+     * thread, and emits {@code AgentEvent.RunPaused}.
+     */
+    public RunCommandAck pause(String runId, String actor, String reason) {
+        if (runId == null || runId.isBlank()) {
+            throw JaException.invalidArgument("runId cannot be blank");
+        }
+        RunKey runKey = RunKey.of(session.key, runId);
+        String effectiveActor = actor == null || actor.isBlank() ? "session" : actor;
+        String safeReason = reason == null
+                ? ""
+                : SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String commandId = UUID.randomUUID().toString();
+        RunCommand command = new RunCommand(
+                commandId,
+                runKey,
+                RunCommandKind.PAUSE,
+                commandId,
+                null,
+                effectiveActor,
+                safeReason,
+                session.deps.clock().instant(),
+                null);
+        return session.deps.runStore().enqueueCommand(command);
+    }
+
+    /**
+     * Persists a durable {@link RunCommandKind#RESUME} command for {@code runId} and immediately
+     * wakes execution if the run is already parked in {@link RunState#PAUSED}.
+     */
+    public RunCommandAck resume(String runId, String actor, String reason) {
+        if (runId == null || runId.isBlank()) {
+            throw JaException.invalidArgument("runId cannot be blank");
+        }
+        RunKey runKey = RunKey.of(session.key, runId);
+        String effectiveActor = actor == null || actor.isBlank() ? "session" : actor;
+        String safeReason = reason == null
+                ? ""
+                : SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String commandId = UUID.randomUUID().toString();
+        RunCommand command = new RunCommand(
+                commandId,
+                runKey,
+                RunCommandKind.RESUME,
+                commandId,
+                null,
+                effectiveActor,
+                safeReason,
+                session.deps.clock().instant(),
+                null);
+        RunCommandAck ack = session.deps.runStore().enqueueCommand(command);
+        if (ack.currentState() == RunState.PAUSED) {
+            session.resumeCoordinator.resumePausedRun(runKey);
+        }
+        return ack;
+    }
+
     /** Enqueues one inner-loop steering message; rejected while a suspension owns the session. */
     public void steer(UserMessage message) {
         Objects.requireNonNull(message, "message");
-        session.runStarter.validateAndDecodeAttachments(List.of(message), session.profileSupport.sessionOperationModel());
+        UserMessage effectiveMessage = applyInputGuardrails(null, InputGuardContext.SOURCE_STEER, message);
+        session.runStarter.validateAndDecodeAttachments(List.of(effectiveMessage), session.profileSupport.sessionOperationModel());
         if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
             throw JaException.invalidArgument("Session is closed: " + session.sessionId());
         }
@@ -114,21 +178,21 @@ final class SessionCommandCoordinator {
                 throw JaException.invalidArgument("Session is closed: " + session.sessionId());
             }
             if (acceptsRunCommandsLocked(state.activeRun)) {
-                session.steeringQueue.enqueue(message);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, message);
+                session.steeringQueue.enqueue(effectiveMessage);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, effectiveMessage);
             } else if (state.activeRun != null
                     || !state.suspendedRunsById.isEmpty()
                     || !state.reconcilableRunsById.isEmpty()) {
-                session.deferredSteeringQueue.enqueue(message);
+                session.deferredSteeringQueue.enqueue(effectiveMessage);
             } else {
                 transferQueueLocked(
                         session.deferredSteeringQueue::peek,
                         session.steeringQueue::enqueue,
                         () -> session.deferredSteeringQueue.drain(QueueDrainMode.ONE_AT_A_TIME));
                 if (session.deferredSteeringQueue.size() > 0) {
-                    session.deferredSteeringQueue.enqueue(message);
+                    session.deferredSteeringQueue.enqueue(effectiveMessage);
                 } else {
-                    session.steeringQueue.enqueue(message);
+                    session.steeringQueue.enqueue(effectiveMessage);
                 }
             }
         }
@@ -137,7 +201,8 @@ final class SessionCommandCoordinator {
     /** Enqueues one outer-loop follow-up message; rejected while a suspension owns the session. */
     public void followUp(UserMessage message) {
         Objects.requireNonNull(message, "message");
-        session.runStarter.validateAndDecodeAttachments(List.of(message), session.profileSupport.sessionOperationModel());
+        UserMessage effectiveMessage = applyInputGuardrails(null, InputGuardContext.SOURCE_FOLLOW_UP, message);
+        session.runStarter.validateAndDecodeAttachments(List.of(effectiveMessage), session.profileSupport.sessionOperationModel());
         if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
             throw JaException.invalidArgument("Session is closed: " + session.sessionId());
         }
@@ -148,21 +213,21 @@ final class SessionCommandCoordinator {
                 throw JaException.invalidArgument("Session is closed: " + session.sessionId());
             }
             if (acceptsRunCommandsLocked(state.activeRun)) {
-                session.followUpQueue.enqueue(message);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, message);
+                session.followUpQueue.enqueue(effectiveMessage);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, effectiveMessage);
             } else if (state.activeRun != null
                     || !state.suspendedRunsById.isEmpty()
                     || !state.reconcilableRunsById.isEmpty()) {
-                session.deferredFollowUpQueue.enqueue(message);
+                session.deferredFollowUpQueue.enqueue(effectiveMessage);
             } else {
                 transferQueueLocked(
                         session.deferredFollowUpQueue::peek,
                         session.followUpQueue::enqueue,
                         () -> session.deferredFollowUpQueue.drain(QueueDrainMode.ONE_AT_A_TIME));
                 if (session.deferredFollowUpQueue.size() > 0) {
-                    session.deferredFollowUpQueue.enqueue(message);
+                    session.deferredFollowUpQueue.enqueue(effectiveMessage);
                 } else {
-                    session.followUpQueue.enqueue(message);
+                    session.followUpQueue.enqueue(effectiveMessage);
                 }
             }
         }
@@ -188,7 +253,9 @@ final class SessionCommandCoordinator {
     void enqueueForRun(String runId, UserMessage message, boolean steering) {
         Objects.requireNonNull(runId, "runId");
         Objects.requireNonNull(message, "message");
-        session.runStarter.validateAndDecodeAttachments(List.of(message), session.profileSupport.sessionOperationModel(runId));
+        String source = steering ? InputGuardContext.SOURCE_STEER : InputGuardContext.SOURCE_FOLLOW_UP;
+        UserMessage effectiveMessage = applyInputGuardrails(runId, source, message);
+        session.runStarter.validateAndDecodeAttachments(List.of(effectiveMessage), session.profileSupport.sessionOperationModel(runId));
         if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
             throw new SessionConflictException(session.sessionId(), "Session is closed: " + session.sessionId());
         }
@@ -206,13 +273,49 @@ final class SessionCommandCoordinator {
                         "Run '" + runId + "' is no longer accepting steering or follow-up messages");
             }
             if (steering) {
-                session.steeringQueue.enqueue(message);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, message);
+                session.steeringQueue.enqueue(effectiveMessage);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.STEER, effectiveMessage);
             } else {
-                session.followUpQueue.enqueue(message);
-                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, message);
+                session.followUpQueue.enqueue(effectiveMessage);
+                persistAndTrackCommandLocked(state.activeRun.runKey(), RunCommandKind.FOLLOW_UP, effectiveMessage);
             }
         }
+    }
+
+    /** Evaluates configured input guardrails before taking {@code stateLock} or queuing commands. */
+    private UserMessage applyInputGuardrails(String runIdHint, String source, UserMessage message) {
+        List<InputGuardrail> guardrails = session.deps.inputGuardrails();
+        if (guardrails.isEmpty()) {
+            return message;
+        }
+        DefaultAgentRun<?> active;
+        RunKey targetRunKey;
+        synchronized (state.stateLock) {
+            active = state.activeRun;
+            if (runIdHint != null) {
+                targetRunKey = RunKey.of(session.key, runIdHint);
+            } else if (active != null) {
+                targetRunKey = active.runKey();
+            } else {
+                targetRunKey = RunKey.of(session.key, "pre-cmd-" + UUID.randomUUID());
+            }
+        }
+        return SessionRunStarter.evaluateInputGuardrails(
+                guardrails,
+                new InputGuardContext(session.key, targetRunKey.runId(), source),
+                message,
+                session.deps.clock(),
+                event -> emitInputGuardrailEvent(targetRunKey, active, event));
+    }
+
+    /** Emits guardrail audit events onto the matching active run handle or live channel. */
+    private void emitInputGuardrailEvent(
+            RunKey targetRunKey, DefaultAgentRun<?> active, AgentEvent.GuardrailTriggered event) {
+        if (active != null && targetRunKey.equals(active.runKey()) && !active.state().isTerminal()) {
+            active.emit(event);
+            return;
+        }
+        session.publishRunEvent(targetRunKey, event);
     }
 
     /**

@@ -24,6 +24,8 @@ import io.github.kongweiguang.ja.agent.governance.PendingQueuePolicy;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.ToolGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.TurnPlanner;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
@@ -41,6 +43,7 @@ import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
@@ -78,6 +81,8 @@ import java.util.Set;
  */
 public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     static final Duration DEFAULT_JOURNAL_POLL_INTERVAL = Duration.ofSeconds(1L);
+    static final int DEFAULT_MAX_OUTPUT_GUARD_RETRIES = 2;
+    static final int MAX_OUTPUT_GUARD_RETRIES_LIMIT = 5;
 
     RuntimeSettings settings;
     ModelRef model;
@@ -93,6 +98,9 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     final ToolCatalog tools = new ToolCatalog();
     final List<AgentMiddleware> middlewares = new ArrayList<>();
     final List<ToolGuardrail> guardrails = new ArrayList<>();
+    final List<InputGuardrail> inputGuardrails = new ArrayList<>();
+    final List<OutputGuardrail> outputGuardrails = new ArrayList<>();
+    int maxOutputGuardRetries = DEFAULT_MAX_OUTPUT_GUARD_RETRIES;
     final List<ContextContributor> contextContributors = new ArrayList<>();
     TurnPlanner turnPlanner;
     ModelRouter modelRouter;
@@ -127,6 +135,9 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     QueueDrainMode followUpMode = QueueDrainMode.ONE_AT_A_TIME;
     int maxTurns = Integer.MAX_VALUE;
     ToolOutputProjector toolOutputProjector = new DefaultToolOutputProjector();
+    boolean customToolOutputProjector;
+    ToolOutputStore toolOutputStore;
+    boolean toolOutputOffloadEnabled;
     ThinkingLevel thinkingLevel = ThinkingLevel.OFF;
     JsonSchemaValidator schemaValidator = new NetworkntJsonSchemaValidator();
     Duration shutdownTimeout = Duration.ofSeconds(5L);
@@ -296,6 +307,50 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     /** Adds one preflight guardrail. */
     public B guardrail(ToolGuardrail value) {
         guardrails.add(Objects.requireNonNull(value, "guardrail"));
+        return self();
+    }
+
+    /** Appends one input content guardrail evaluated before user content enters model context. */
+    public B inputGuardrail(InputGuardrail value) {
+        inputGuardrails.add(Objects.requireNonNull(value, "inputGuardrail"));
+        return self();
+    }
+
+    /** Appends multiple input content guardrails in declaration order. */
+    public B inputGuardrails(List<InputGuardrail> values) {
+        Objects.requireNonNull(values, "inputGuardrails");
+        for (InputGuardrail value : values) {
+            inputGuardrail(value);
+        }
+        return self();
+    }
+
+    /** Appends one output content guardrail evaluated before assistant output commits. */
+    public B outputGuardrail(OutputGuardrail value) {
+        outputGuardrails.add(Objects.requireNonNull(value, "outputGuardrail"));
+        return self();
+    }
+
+    /** Appends multiple output content guardrails in declaration order. */
+    public B outputGuardrails(List<OutputGuardrail> values) {
+        Objects.requireNonNull(values, "outputGuardrails");
+        for (OutputGuardrail value : values) {
+            outputGuardrail(value);
+        }
+        return self();
+    }
+
+    /**
+     * Sets the bounded retry ceiling for {@link OutputGuardrail} {@code Retry} decisions.
+     *
+     * @param value retry limit in {@code [0, 5]}
+     */
+    public B maxOutputGuardRetries(int value) {
+        if (value < 0 || value > MAX_OUTPUT_GUARD_RETRIES_LIMIT) {
+            throw JaException.invalidArgument(
+                    "maxOutputGuardRetries must be between 0 and " + MAX_OUTPUT_GUARD_RETRIES_LIMIT);
+        }
+        maxOutputGuardRetries = value;
         return self();
     }
 
@@ -596,6 +651,25 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     /** Sets the tool output projection strategy. */
     public B toolOutputProjector(ToolOutputProjector value) {
         toolOutputProjector = Objects.requireNonNull(value, "toolOutputProjector");
+        customToolOutputProjector = true;
+        return self();
+    }
+
+    /**
+     * Configures a {@link ToolOutputStore} for offloading oversized tool outputs and automatically
+     * registers {@code read_tool_output} in the base tool catalog.
+     */
+    public B toolOutputStore(ToolOutputStore value) {
+        toolOutputStore = Objects.requireNonNull(value, "toolOutputStore");
+        return self();
+    }
+
+    /**
+     * Enables or disables automatic tool-output offloading. When enabled without an explicit
+     * {@link #toolOutputStore(ToolOutputStore)}, an {@code InMemoryToolOutputStore} is created.
+     */
+    public B toolOutputOffloadEnabled(boolean enabled) {
+        toolOutputOffloadEnabled = enabled;
         return self();
     }
 

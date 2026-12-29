@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent;
 
+import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.OutputProgress;
 import io.github.kongweiguang.ja.agent.execution.PendingQueues;
@@ -11,6 +12,9 @@ import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionController;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
+import io.github.kongweiguang.ja.agent.middleware.ContentGuardDecision;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardContext;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.profile.AccessScope;
 import io.github.kongweiguang.ja.agent.profile.ProfileCeiling;
@@ -44,6 +48,7 @@ import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.media.ValidatedAttachment;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
@@ -61,6 +66,7 @@ import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -71,6 +77,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handles {@code start} and {@code startWithProfileDefaults} idempotent operationKey validation, profile freezing, attachment decoding, permit reservation, and initial commit.
@@ -78,6 +87,7 @@ import java.util.UUID;
  * @author kongweiguang
  */
 final class SessionRunStarter {
+    private static final Logger LOGGER = LoggerFactory.getLogger(SessionRunStarter.class);
     private final AgentSession session;
     private final SessionObserverRegistry state;
 
@@ -215,8 +225,24 @@ final class SessionRunStarter {
                         "Agent runtime is not accepting new runs (draining or closing)");
             }
 
+            String runId = UUID.randomUUID().toString();
+            RunKey plannedRunKey = RunKey.of(session.key, runId);
+            List<AgentEvent.GuardrailTriggered> deferredGuardEvents = new ArrayList<>();
+            UserMessage effectiveMessage;
+            try {
+                effectiveMessage = evaluateInputGuardrails(
+                        session.deps.inputGuardrails(),
+                        new InputGuardContext(session.key, runId, InputGuardContext.SOURCE_START),
+                        message,
+                        session.deps.clock(),
+                        deferredGuardEvents::add);
+            } catch (JaException rejected) {
+                publishRejectedInputGuardEvents(plannedRunKey, deferredGuardEvents);
+                throw rejected;
+            }
+
             Map<AttachmentContent, ValidatedAttachment> validatedBytes =
-                    validateAndDecodeAttachments(List.of(message), profileSnapshot.defaultModel());
+                    validateAndDecodeAttachments(List.of(effectiveMessage), profileSnapshot.defaultModel());
 
             // Reconcile any stale locally pinned handles before checking session occupancy.
             session.profileSupport.reconcileLocalHandles();
@@ -238,14 +264,13 @@ final class SessionRunStarter {
                 Instant now = session.deps.clock().instant();
                 SessionSnapshot snapshot = session.profileSupport.snapshot();
                 EntryBatch initialBatch = encodeMessages(
-                        List.of(message),
+                        List.of(effectiveMessage),
                         snapshot.tipEntryId(),
                         snapshot.version(),
                         now,
                         validatedBytes);
                 String firstEntryId = initialBatch.entries().getFirst().id();
-                String runId = UUID.randomUUID().toString();
-                RunKey runKey = RunKey.of(session.key, runId);
+                RunKey runKey = plannedRunKey;
                 ExecutionFence fence = new ExecutionFence(
                         session.deps.instanceId(), 0L, now.plus(session.deps.leaseDuration()));
 
@@ -323,6 +348,9 @@ final class SessionRunStarter {
                 createdRun.fence(committed.run().fence());
                 createdRun.onCommittedEvents(committed.appendedEvents());
                 createdRun.registerObservers();
+                for (AgentEvent.GuardrailTriggered guardEvent : deferredGuardEvents) {
+                    createdRun.emit(guardEvent);
+                }
                 ExecutionFence effectiveFence = committed.run().fence();
                 ExecutionSegment segment = new ExecutionSegment(
                         createdRun, effectiveFence, permit, runPermit, traceContext);
@@ -622,6 +650,139 @@ final class SessionRunStarter {
         } catch (IllegalArgumentException error) {
             throw JaException.invalidAttachment("Attachment base64Data is not valid strict base64");
         }
+    }
+
+    /**
+     * Evaluates ordered {@link InputGuardrail}s against a user message before it enters model
+     * context or durable queues.
+     *
+     * <p>Unexpected {@link ContentGuardDecision.Retry} results on input fail closed with
+     * {@code REJECT} because user prompts cannot be regenerated by the model.
+     */
+    static UserMessage evaluateInputGuardrails(
+            List<InputGuardrail> guardrails,
+            InputGuardContext context,
+            UserMessage message,
+            Clock clock,
+            Consumer<AgentEvent.GuardrailTriggered> eventSink) {
+        if (guardrails == null || guardrails.isEmpty()) {
+            return message;
+        }
+        RunKey runKey = RunKey.of(context.sessionKey(), context.runId());
+        UserMessage current = message;
+        Instant now = clock.instant();
+        for (InputGuardrail guardrail : guardrails) {
+            ContentGuardDecision decision = guardrail.evaluate(context, current);
+            if (decision == null || decision instanceof ContentGuardDecision.Allow) {
+                continue;
+            }
+            switch (decision) {
+                case ContentGuardDecision.Transform transform -> {
+                    if (!(transform.transformed() instanceof UserMessage replacement)) {
+                        JaException error = JaException.executionRejected(
+                                "Input guardrail '" + guardrail.name()
+                                        + "' transformed prompt to non-user message");
+                        emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
+                                runKey,
+                                "input",
+                                guardrail.name(),
+                                "REJECT",
+                                sanitizeGuardReason(error.getMessage()),
+                                now));
+                        throw error;
+                    }
+                    current = replacement;
+                    emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
+                            runKey,
+                            "input",
+                            guardrail.name(),
+                            "TRANSFORM",
+                            sanitizeGuardReason(transform.reason()),
+                            now));
+                }
+                case ContentGuardDecision.Reject reject -> {
+                    emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
+                            runKey,
+                            "input",
+                            guardrail.name(),
+                            "REJECT",
+                            sanitizeGuardReason(reject.reason()),
+                            now));
+                    throw JaException.of(
+                            reject.errorCode(),
+                            false,
+                            null,
+                            null,
+                            reject.safeMessage(),
+                            null);
+                }
+                case ContentGuardDecision.Retry retry -> {
+                    String safeReason = sanitizeGuardReason(
+                            "Retry decision is not supported for input guardrails: " + retry.reason());
+                    LOGGER.warn(
+                            "Input guardrail '{}' returned unsupported Retry decision; rejecting safely",
+                            guardrail.name());
+                    emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
+                            runKey,
+                            "input",
+                            guardrail.name(),
+                            "REJECT",
+                            safeReason,
+                            now));
+                    throw JaException.executionRejected(safeReason);
+                }
+                default -> throw JaException.internalError(
+                        "Unsupported ContentGuardDecision: " + decision.getClass().getName(), null);
+            }
+        }
+        return current;
+    }
+
+    /** Publishes pre-start guardrail audit events onto the live channel when a prompt is rejected. */
+    private void publishRejectedInputGuardEvents(
+            RunKey runKey, List<AgentEvent.GuardrailTriggered> events) {
+        if (events.isEmpty()) {
+            return;
+        }
+        DefaultAgentRun.LiveEventPublisher publisher = session.deps.liveEnvelopePublisher();
+        if (publisher == null) {
+            return;
+        }
+        for (AgentEvent.GuardrailTriggered event : events) {
+            try {
+                publisher.publish(runKey, null, event);
+            } catch (Throwable error) {
+                LOGGER.debug(
+                        "Failed publishing pre-start guardrail event for {}: {}",
+                        runKey.runId(),
+                        sanitizeGuardReason(error.getMessage()));
+            }
+        }
+    }
+
+    /** Invokes an optional guardrail event sink without letting observer faults mask decisions. */
+    private static void emitSafely(
+            Consumer<AgentEvent.GuardrailTriggered> eventSink,
+            AgentEvent.GuardrailTriggered event) {
+        if (eventSink == null) {
+            return;
+        }
+        try {
+            eventSink.accept(event);
+        } catch (Throwable error) {
+            LOGGER.debug(
+                    "Failed delivering guardrail event for {}: {}",
+                    event.runKey().runId(),
+                    sanitizeGuardReason(error.getMessage()));
+        }
+    }
+
+    /** Redacts and bounds guardrail reason text before publishing audit events or logs. */
+    private static String sanitizeGuardReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return "";
+        }
+        return SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
     }
 
     /** Computes a lowercase hexadecimal SHA-256 digest. */

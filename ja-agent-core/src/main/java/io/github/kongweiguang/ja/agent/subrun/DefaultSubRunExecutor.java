@@ -182,6 +182,17 @@ public final class DefaultSubRunExecutor implements SubRunExecutor {
             // Optional hook implemented by AgentRuntime.
         }
 
+        /**
+         * Attaches an optional live-event relay forwarding child progress events to the parent's
+         * transient live channel. Callers must close the returned handle when the child completes
+         * or fails to start.
+         */
+        default AutoCloseable attachChildEventRelay(RunKey parentRun, RunKey childRun) {
+            return () -> {
+                // Optional live-event relay implemented by AgentRuntime.
+            };
+        }
+
         /** Requests cooperative cancellation of a run with a safe diagnostic reason. */
         void abortRun(RunKey runKey, String reason);
 
@@ -538,6 +549,9 @@ public final class DefaultSubRunExecutor implements SubRunExecutor {
 
         ChildWaitCoordinator.ActiveChild active = waitCoordinator.register(
                 childRunKey, parentRun, childCancellation, explicitCancelReg, liveCancelReg);
+        AutoCloseable relayHandle = policy.forwardChildLiveEvents()
+                ? adapter.attachChildEventRelay(parentRun, childRunKey)
+                : null;
 
         CompletionStage<ChildRunResult<T>> rawStage;
         try {
@@ -546,6 +560,7 @@ public final class DefaultSubRunExecutor implements SubRunExecutor {
                             admission, taskMessage, effectiveProfile, request.output(), childCancellation),
                     "startChildSessionRun returned null");
         } catch (RuntimeException error) {
+            ChildWaitCoordinator.closeRegistration(relayHandle);
             waitCoordinator.cleanupChild(childRunKey, active);
             if (error instanceof JaException ja
                     && ja.errorCode() == JaErrorCode.RUN_ADMISSION_OUTCOME_UNKNOWN) {
@@ -588,6 +603,8 @@ public final class DefaultSubRunExecutor implements SubRunExecutor {
             } catch (Throwable unexpected) {
                 waitCoordinator.cleanupChild(childRunKey, active);
                 managedStage.completeExceptionally(unexpected);
+            } finally {
+                ChildWaitCoordinator.closeRegistration(relayHandle);
             }
         });
 
