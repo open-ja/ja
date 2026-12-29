@@ -9,9 +9,11 @@ import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.AgentSession;
 import io.github.kongweiguang.ja.agent.delivery.LiveRunEvent;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
+import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.phase9.Phase9TestFixtures;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.agent.run.AgentRun;
+import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.subrun.ChildRunHandle;
@@ -25,6 +27,7 @@ import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -42,13 +45,15 @@ class SubRunEventRelayIntegrationTest {
 
     /**
      * Verifies enabled forwarding delivers child progress wrapped in {@code SubRunEventForwarded}
-     * ({@code isMilestone() == false}) to the parent's live channel while keeping the parent DB
-     * journal free of forwarded events.
+     * ({@code isMilestone() == false}) to both the parent's live channel and
+     * {@link AgentMiddleware#observeRun(RunKey)} observers while keeping the parent DB journal free
+     * of forwarded events.
      */
     @Test
     void forwardsChildLiveEventsWithoutBloatingParentJournal() throws Exception {
         SubRunPolicy policy = new SubRunPolicy(2, 4, false, Set.of(), true);
-        List<AgentEvent.SubRunEventForwarded> forwarded = runParentChildScenario(policy);
+        RelayCapture capture = runParentChildScenario(policy);
+        List<AgentEvent.SubRunEventForwarded> forwarded = capture.liveChannel();
 
         assertFalse(forwarded.isEmpty());
         for (AgentEvent.SubRunEventForwarded event : forwarded) {
@@ -58,19 +63,29 @@ class SubRunEventRelayIntegrationTest {
         assertTrue(forwarded.stream().anyMatch(e -> "tool.execution_start".equals(e.childEventType())));
         assertTrue(forwarded.stream().anyMatch(e -> "tool.execution_end".equals(e.childEventType())));
         assertTrue(forwarded.stream().anyMatch(e -> "run.completed".equals(e.childEventType())));
+        assertFalse(capture.middlewareObserved().isEmpty());
+        assertTrue(capture.middlewareObserved().stream()
+                .anyMatch(e -> "run.completed".equals(e.childEventType())));
     }
 
     /** Verifies disabling forwarding suppresses all {@code SubRunEventForwarded} live envelopes. */
     @Test
     void disabledForwardingEmitsNoSubRunEventForwarded() throws Exception {
         SubRunPolicy policy = new SubRunPolicy(2, 4, false, Set.of(), false);
-        List<AgentEvent.SubRunEventForwarded> forwarded = runParentChildScenario(policy);
+        RelayCapture capture = runParentChildScenario(policy);
 
-        assertTrue(forwarded.isEmpty());
+        assertTrue(capture.liveChannel().isEmpty());
+        assertTrue(capture.middlewareObserved().isEmpty());
+    }
+
+    /** Captured forwarded envelopes observed via live channel and parent middleware observers. */
+    private record RelayCapture(
+            List<AgentEvent.SubRunEventForwarded> liveChannel,
+            List<AgentEvent.SubRunEventForwarded> middlewareObserved) {
     }
 
     /** Executes one parent-child pair and returns all forwarded live envelopes seen by parent. */
-    private static List<AgentEvent.SubRunEventForwarded> runParentChildScenario(SubRunPolicy policy)
+    private static RelayCapture runParentChildScenario(SubRunPolicy policy)
             throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
         provider.enqueueToolCall("parent-hold", "parent_hold", JsonObject.empty());
@@ -98,8 +113,21 @@ class SubRunEventRelayIntegrationTest {
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text("pong")));
 
         CopyOnWriteArrayList<AgentEvent.SubRunEventForwarded> forwarded = new CopyOnWriteArrayList<>();
+        CopyOnWriteArrayList<AgentEvent.SubRunEventForwarded> observed = new CopyOnWriteArrayList<>();
+        AgentMiddleware observerMiddleware = new AgentMiddleware() {
+            @Override
+            public Optional<EventSubscriber<AgentEvent>> observeRun(RunKey runKey) {
+                return Optional.of(sequenced -> {
+                    if (sequenced != null
+                            && sequenced.event() instanceof AgentEvent.SubRunEventForwarded fwd) {
+                        observed.add(fwd);
+                    }
+                });
+            }
+        };
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .subRunPolicy(policy)
+                .middleware(observerMiddleware)
                 .tool(parentHold)
                 .tool(childPing)
                 .build()) {
@@ -144,6 +172,6 @@ class SubRunEventRelayIntegrationTest {
                         .noneMatch(e -> "sub_run.event_forwarded".equals(e.eventType())));
             }
         }
-        return forwarded;
+        return new RelayCapture(forwarded, observed);
     }
 }

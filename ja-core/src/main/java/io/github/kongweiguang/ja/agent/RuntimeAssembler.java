@@ -529,7 +529,7 @@ final class RuntimeAssembler {
                     (parentRunKey, event) -> {
                         AssembledRuntime rt = assembledRef.get();
                         if (rt != null) {
-                            rt.publishLiveEnvelope(parentRunKey, null, event);
+                            rt.publishRunEvent(parentRunKey, event);
                         }
                     });
             DefaultSubRunExecutor subRunExecutor = new DefaultSubRunExecutor(

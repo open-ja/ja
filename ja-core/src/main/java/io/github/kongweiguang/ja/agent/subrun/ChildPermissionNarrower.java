@@ -14,15 +14,13 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
  * Computes monotonically narrowed v3 {@link RunProfileSnapshot}s for child runs by intersecting
  * parent profile, requested child profile, {@link SubRunPolicy}, and runtime {@link ProfileCeiling}.
  *
- * <p>Explicit {@link AccessScope#none()} never falls back to legacy allow-all projections, and
- * legacy inherited parents are upgraded only when the pinned definition can be verified.
+ * <p>Explicit {@link AccessScope#none()} never falls back to legacy allow-all projections.
  *
  * @author kongweiguang
  */
@@ -127,33 +125,11 @@ final class ChildPermissionNarrower {
                 : childProfile.thinkingLevel();
         String outputContractId = requestedOutput != null ? requestedOutput.id() : null;
         // Keep the registered definition fingerprint: recovery separately verifies that the
-        // narrowed snapshot remains within that definition and the currently active scope. When
-        // inheriting a legacy parent, upgrade its fingerprint only if the scoped resolver can
-        // supply the pinned definition; otherwise fail closed rather than emitting an
-        // unverifiable v3 fingerprint or silently downgrading the child to v2.
+        // narrowed snapshot remains within that definition and the currently active scope.
         String fingerprint = childProfile == null
                 ? parentProfile.fingerprint()
                 : adapter.profileFingerprint(childProfile);
         String fingerprintVersion = "v3";
-        if (childProfile == null && !"v3".equals(parentProfile.fingerprintVersion())) {
-            Optional<RunProfile> pinnedParent = adapter.resolveProfileForRecovery(
-                    parentProfile.sessionKey(),
-                    parentProfile.profileId(),
-                    parentProfile.version(),
-                    parentProfile.fingerprint());
-            if (pinnedParent.isPresent()) {
-                if (!RunFingerprints.matches(pinnedParent.get(), parentProfile)) {
-                    throw JaException.executionRejected(
-                            "Legacy parent snapshot does not preserve the pinned dynamic policy fields");
-                }
-                fingerprint = adapter.profileFingerprint(pinnedParent.get());
-            } else {
-                throw JaException.executionRejected(
-                        "Pinned parent profile '" + parentProfile.profileId()
-                                + "' version '" + parentProfile.version()
-                                + "' is unavailable for a v3 child snapshot");
-            }
-        }
 
         return new RunProfileSnapshot(
                 profileId,

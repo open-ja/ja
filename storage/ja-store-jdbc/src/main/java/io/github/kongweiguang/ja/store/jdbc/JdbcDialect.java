@@ -88,16 +88,6 @@ public enum JdbcDialect {
         return this == MYSQL ? " DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin" : "";
     }
 
-    /** Returns the binary attachment column type, accounting for H2 PostgreSQL compatibility mode. */
-    String binaryType(boolean h2PostgresMode) {
-        return switch (this) {
-            case H2 -> h2PostgresMode ? "BINARY LARGE OBJECT" : "BLOB";
-            case POSTGRESQL -> "BYTEA";
-            case MYSQL -> "LONGBLOB";
-            default -> throw new IllegalStateException("Unexpected JDBC dialect: " + this);
-        };
-    }
-
     /** Detects whether an H2 connection runs in PostgreSQL compatibility mode. */
     static boolean h2PostgresMode(Connection connection) throws SQLException {
         if (detect(connection) != H2) {
