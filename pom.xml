@@ -145,67 +145,72 @@
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-core</artifactId>
+                <artifactId>ja-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-mcp</artifactId>
+                <artifactId>ja-store-local</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-store-jdbc</artifactId>
+                <artifactId>ja-mcp</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-skills</artifactId>
+                <artifactId>ja-store-jdbc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-skills-jdbc</artifactId>
+                <artifactId>ja-skills</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-workspace</artifactId>
+                <artifactId>ja-skills-jdbc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-sandbox-docker</artifactId>
+                <artifactId>ja-sandbox-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-sandbox-k8s</artifactId>
+                <artifactId>ja-sandbox-docker</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-blob-s3</artifactId>
+                <artifactId>ja-sandbox-k8s</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-observability</artifactId>
+                <artifactId>ja-blob-s3</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-spring-boot-starter</artifactId>
+                <artifactId>ja-observability</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-solon-starter</artifactId>
+                <artifactId>ja-spring-boot-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-agent-testkit</artifactId>
+                <artifactId>ja-solon-starter</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.kongweiguang</groupId>
+                <artifactId>ja-testkit</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -434,19 +439,20 @@
     <modules>
         <module>ja-bom</module>
         <module>ja-ai</module>
-        <module>ja-agent-core</module>
-        <module>extensions/ja-agent-mcp</module>
-        <module>extensions/ja-agent-store-jdbc</module>
-        <module>extensions/ja-agent-skills</module>
-        <module>extensions/ja-agent-skills-jdbc</module>
-        <module>extensions/ja-agent-observability</module>
-        <module>extensions/ja-agent-workspace</module>
-        <module>extensions/ja-agent-sandbox-docker</module>
-        <module>extensions/ja-agent-sandbox-k8s</module>
-        <module>extensions/ja-agent-blob-s3</module>
-        <module>starters/ja-agent-spring-boot-starter</module>
-        <module>starters/ja-agent-solon-starter</module>
-        <module>ja-agent-testkit</module>
+        <module>ja-core</module>
+        <module>storage/ja-store-local</module>
+        <module>storage/ja-store-jdbc</module>
+        <module>storage/ja-blob-s3</module>
+        <module>sandbox/ja-sandbox-core</module>
+        <module>sandbox/ja-sandbox-docker</module>
+        <module>sandbox/ja-sandbox-k8s</module>
+        <module>capabilities/ja-skills</module>
+        <module>capabilities/ja-skills-jdbc</module>
+        <module>capabilities/ja-mcp</module>
+        <module>capabilities/ja-observability</module>
+        <module>starters/ja-spring-boot-starter</module>
+        <module>starters/ja-solon-starter</module>
+        <module>ja-testkit</module>
     </modules>
 
     <profiles>

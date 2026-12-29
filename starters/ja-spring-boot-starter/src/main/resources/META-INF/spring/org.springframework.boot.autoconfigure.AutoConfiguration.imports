@@ -1,0 +1,8 @@
+io.github.kongweiguang.ja.spring.autoconfigure.JaObservabilityAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaTracingAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaS3BlobAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaJdbcStoreAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaLocalStoreAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaAutoConfiguration
+io.github.kongweiguang.ja.spring.web.JaWebAutoConfiguration
+io.github.kongweiguang.ja.spring.actuator.JaActuatorAutoConfiguration
