@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.solon.autoconfigure;
 
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcAgentSchema;
@@ -34,6 +36,26 @@ public final class JaAgentJdbcStoreAutoConfiguration {
      * @return durable JDBC store
      */
     public static AgentStore create(AppContext context, JaAgentProperties properties, Clock clock) {
+        AttachmentBlobStore blobStore = context.getBean(AttachmentBlobStore.class);
+        return create(context, properties, clock, blobStore);
+    }
+
+    /**
+     * Resolves the container {@link DataSource}, installs or verifies the Ja schema according to
+     * {@code autoInstallSchema}, and returns a new {@link JdbcAgentStore} wired with
+     * {@code blobStore} (defaulting to {@link InlineAttachmentBlobStore#instance()}).
+     *
+     * @param context Solon application context
+     * @param properties bound Ja agent properties
+     * @param clock clock backing store timestamps and leases
+     * @param blobStore attachment blob store port; {@code null} keeps payloads inline
+     * @return durable JDBC store
+     */
+    public static AgentStore create(
+            AppContext context,
+            JaAgentProperties properties,
+            Clock clock,
+            AttachmentBlobStore blobStore) {
         DataSource dataSource = context.getBean(DataSource.class);
         if (dataSource == null) {
             throw new IllegalStateException(
@@ -44,6 +66,9 @@ public final class JaAgentJdbcStoreAutoConfiguration {
         } else {
             JdbcAgentSchema.verify(dataSource);
         }
-        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock);
+        AttachmentBlobStore resolvedBlobStore = blobStore != null
+                ? blobStore
+                : InlineAttachmentBlobStore.instance();
+        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock, resolvedBlobStore);
     }
 }

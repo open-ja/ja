@@ -528,7 +528,16 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.journalEvents(),
                         delta.resolutionOperationKey(),
                         delta.resolutionFingerprint());
-                writeLog(path, append(log.lines(), line));
+                List<String> updatedLines = append(log.lines(), line);
+                if (commit instanceof RunCommit.PauseRun pause && !pause.commandIds().isEmpty()) {
+                    updatedLines = append(
+                            updatedLines,
+                            SessionStoreJson.runCommandsConsumedLine(
+                                    pause.runKey().runId(),
+                                    pause.commandIds(),
+                                    delta.result().run().updatedAt()));
+                }
+                writeLog(path, updatedLines);
             } catch (RuntimeException error) {
                 rollbackAttachments(written, error);
                 throw error;

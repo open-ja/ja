@@ -14,28 +14,46 @@ import io.github.kongweiguang.ja.agent.context.TokenEstimator;
 import io.github.kongweiguang.ja.agent.delivery.RuntimeSettings;
 import io.github.kongweiguang.ja.agent.extension.AgentExtension;
 import io.github.kongweiguang.ja.agent.governance.CostEstimator;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPort;
+import io.github.kongweiguang.ja.agent.governance.guardrail.ContentLengthGuardrail;
+import io.github.kongweiguang.ja.agent.governance.guardrail.PiiRedactionGuardrail;
+import io.github.kongweiguang.ja.agent.governance.guardrail.PromptInjectionGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
+import io.github.kongweiguang.ja.agent.middleware.ContentGuardDecision;
 import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardContext;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardContext;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.ToolGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.TurnPlanner;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.profile.RunProfile;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
 import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.DefaultApprovalArgumentProjector;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.store.local.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
+import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
+import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.spi.CredentialResolver;
 import io.github.kongweiguang.ja.ai.spi.Credentials;
 import io.github.kongweiguang.ja.ai.spi.HttpTransport;
@@ -46,7 +64,9 @@ import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.agent.spring.properties.GuardrailProperties;
 import io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties;
+import io.github.kongweiguang.ja.agent.spring.properties.ToolOutputProperties;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -69,8 +89,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
 
 /**
@@ -204,6 +230,19 @@ public class JaAgentAutoConfiguration {
     }
 
     /**
+     * Defaults attachment binary storage to inline database/memory payloads when no external
+     * {@link AttachmentBlobStore} (such as {@code S3AttachmentBlobStore}) is configured.
+     *
+     * <p>Clears {@code destroyMethod} so Spring never invokes {@code close()} on the shared
+     * singleton instance.
+     */
+    @Bean(destroyMethod = "")
+    @ConditionalOnMissingBean(AttachmentBlobStore.class)
+    public AttachmentBlobStore attachmentBlobStore() {
+        return InlineAttachmentBlobStore.instance();
+    }
+
+    /**
      * Builds one shared runtime from {@link RuntimeSettings} and all discovered Spring SPI beans.
      *
      * <p>Customizers run last so hosts can adjust policies before the runtime graph freezes.
@@ -216,6 +255,7 @@ public class JaAgentAutoConfiguration {
             ProviderRegistry providerRegistry,
             ObjectProvider<AgentStore> agentStore,
             ObjectProvider<LiveEventChannel> liveEventChannel,
+            ObjectProvider<ExecutionAdmissionPort> admissionPort,
             ObjectProvider<RunProfile> profiles,
             ObjectProvider<ContextContributor> contextContributors,
             ObjectProvider<TurnPlanner> turnPlanner,
@@ -231,6 +271,10 @@ public class JaAgentAutoConfiguration {
             ObjectProvider<AgentTool> agentTools,
             ObjectProvider<AgentMiddleware> middlewares,
             ObjectProvider<ToolGuardrail> guardrails,
+            ObjectProvider<InputGuardrail> inputGuardrails,
+            ObjectProvider<OutputGuardrail> outputGuardrails,
+            ObjectProvider<ToolOutputStore> toolOutputStore,
+            ObjectProvider<ToolOutputProjector> toolOutputProjector,
             ObjectProvider<AgentExtension> extensions,
             ObjectProvider<PromptSection> promptSections,
             ObjectProvider<OutputContract<?>> outputContracts,
@@ -285,6 +329,7 @@ public class JaAgentAutoConfiguration {
                         AttachmentLimits.defaults().allowedMimeTypes()));
 
         liveEventChannel.ifAvailable(builder::liveEventChannel);
+        admissionPort.ifAvailable(builder::admissionPort);
         turnPlanner.ifAvailable(builder::turnPlanner);
         modelRouter.ifAvailable(builder::modelRouter);
         costEstimator.ifAvailable(builder::costEstimator);
@@ -302,6 +347,10 @@ public class JaAgentAutoConfiguration {
         toolScanner.tools().forEach(builder::tool);
         middlewares.orderedStream().forEach(builder::middleware);
         guardrails.orderedStream().forEach(builder::guardrail);
+        inputGuardrails.orderedStream().forEach(builder::inputGuardrail);
+        outputGuardrails.orderedStream().forEach(builder::outputGuardrail);
+        builder.maxOutputGuardRetries(properties.getGuardrail().getMaxOutputGuardRetries());
+        configureToolOutputOffload(properties, toolOutputStore, toolOutputProjector, builder);
         contextContributors.orderedStream().forEach(builder::contextContributor);
         extensions.orderedStream().forEach(builder::extension);
         promptSections.orderedStream().forEach(builder::promptSection);
@@ -516,5 +565,172 @@ public class JaAgentAutoConfiguration {
 
     /** Pairs an optional resource bean with its cached zero-argument count accessor. */
     private record MethodCountSource(Object target, Method method) {
+    }
+
+    /** Wires optional tool-output offloading store and projector while preserving custom overrides. */
+    private static void configureToolOutputOffload(
+            JaAgentProperties properties,
+            ObjectProvider<ToolOutputStore> toolOutputStoreProvider,
+            ObjectProvider<ToolOutputProjector> toolOutputProjectorProvider,
+            AgentRuntime.Builder builder) {
+        ToolOutputProperties.OffloadProperties offload = properties.getToolOutput().getOffload();
+        ToolOutputStore resolvedStore = toolOutputStoreProvider.getIfAvailable();
+        if (resolvedStore != null) {
+            builder.toolOutputStore(resolvedStore);
+        }
+        ToolOutputProjector customProjector = toolOutputProjectorProvider.getIfAvailable();
+        if (offload.isEnabled()) {
+            builder.toolOutputOffloadEnabled(true);
+            if (customProjector != null) {
+                builder.toolOutputProjector(customProjector);
+            } else if (resolvedStore != null) {
+                builder.toolOutputProjector(new OffloadingToolOutputProjector(
+                        resolvedStore,
+                        offload.getMaxBytes(),
+                        offload.getMaxLines(),
+                        offload.getPreviewLines(),
+                        offload.getPreviewLines(),
+                        offload.getPreviewBytes(),
+                        offload.getPreviewBytes(),
+                        new DefaultToolOutputProjector(offload.getMaxBytes(), offload.getMaxLines())));
+            }
+        } else if (customProjector != null) {
+            builder.toolOutputProjector(customProjector);
+        }
+    }
+
+    /**
+     * Opt-in built-in content guardrail registration activated when
+     * {@code ja.agent.guardrail.enabled=true}.
+     *
+     * @author kongweiguang
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "ja.agent.guardrail", name = "enabled", havingValue = "true")
+    static class BuiltInGuardrailConfiguration {
+        /** Registers the default heuristic prompt-injection guardrail unless customized. */
+        @Bean
+        @ConditionalOnMissingBean(PromptInjectionGuardrail.class)
+        @ConditionalOnProperty(
+                prefix = "ja.agent.guardrail",
+                name = "prompt-injection-enabled",
+                havingValue = "true",
+                matchIfMissing = true)
+        PromptInjectionGuardrail jaPromptInjectionGuardrail(JaAgentProperties properties) {
+            return PromptInjectionGuardrail.builder()
+                    .mode(properties.getGuardrail().getPromptInjectionMode())
+                    .build();
+        }
+
+        /** Registers bidirectional credential and PII redaction once for both input and output chains. */
+        @Bean
+        @ConditionalOnMissingBean(PiiRedactionGuardrail.class)
+        @ConditionalOnProperty(
+                prefix = "ja.agent.guardrail",
+                name = "pii-redaction-enabled",
+                havingValue = "true",
+                matchIfMissing = true)
+        PiiRedactionGuardrail jaPiiRedactionGuardrail() {
+            return PiiRedactionGuardrail.defaults();
+        }
+
+        /**
+         * Registers an input-only length cap wrapper so distinct input and output character limits
+         * never cross-register into the opposite guardrail chain.
+         */
+        @Bean
+        @ConditionalOnMissingBean(name = "jaInputLengthGuardrail")
+        @Conditional(MaxInputCharsCondition.class)
+        InputGuardrail jaInputLengthGuardrail(JaAgentProperties properties) {
+            GuardrailProperties guardrail = properties.getGuardrail();
+            ContentLengthGuardrail delegate = ContentLengthGuardrail.builder()
+                    .maxChars(guardrail.getMaxInputChars())
+                    .action(ContentLengthGuardrail.Action.REJECT)
+                    .build();
+            return new InputGuardrail() {
+                @Override
+                public ContentGuardDecision evaluate(InputGuardContext context, UserMessage input) {
+                    return delegate.evaluate(context, input);
+                }
+
+                @Override
+                public String name() {
+                    return delegate.name();
+                }
+            };
+        }
+
+        /**
+         * Registers an output-only length cap wrapper so distinct input and output character limits
+         * never cross-register into the opposite guardrail chain.
+         */
+        @Bean
+        @ConditionalOnMissingBean(name = "jaOutputLengthGuardrail")
+        @Conditional(MaxOutputCharsCondition.class)
+        OutputGuardrail jaOutputLengthGuardrail(JaAgentProperties properties) {
+            GuardrailProperties guardrail = properties.getGuardrail();
+            ContentLengthGuardrail delegate = ContentLengthGuardrail.builder()
+                    .maxChars(guardrail.getMaxOutputChars())
+                    .action(ContentLengthGuardrail.Action.REJECT)
+                    .build();
+            return new OutputGuardrail() {
+                @Override
+                public ContentGuardDecision evaluate(
+                        OutputGuardContext context, AssistantMessage output) {
+                    return delegate.evaluate(context, output);
+                }
+
+                @Override
+                public String name() {
+                    return delegate.name();
+                }
+            };
+        }
+    }
+
+    /**
+     * Opt-in bounded in-memory {@link ToolOutputStore} activated when
+     * {@code ja.agent.tool-output.offload.enabled=true}.
+     *
+     * @author kongweiguang
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(
+            prefix = "ja.agent.tool-output.offload",
+            name = "enabled",
+            havingValue = "true")
+    static class ToolOutputOffloadConfiguration {
+        /** Creates the default bounded in-memory store unless the host supplies one. */
+        @Bean
+        @ConditionalOnMissingBean(ToolOutputStore.class)
+        ToolOutputStore jaToolOutputStore(
+                JaAgentProperties properties, ObjectProvider<Clock> clockProvider) {
+            ToolOutputProperties.OffloadProperties offload =
+                    properties.getToolOutput().getOffload();
+            return new InMemoryToolOutputStore(
+                    offload.getMaxEntries(),
+                    offload.getMaxTotalBytes(),
+                    clockProvider.getIfAvailable(Clock::systemUTC));
+        }
+    }
+
+    /** Matches when {@code ja.agent.guardrail.max-input-chars} is bound in any relaxed spelling. */
+    static final class MaxInputCharsCondition implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return Binder.get(context.getEnvironment())
+                    .bind("ja.agent.guardrail.max-input-chars", Integer.class)
+                    .isBound();
+        }
+    }
+
+    /** Matches when {@code ja.agent.guardrail.max-output-chars} is bound in any relaxed spelling. */
+    static final class MaxOutputCharsCondition implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return Binder.get(context.getEnvironment())
+                    .bind("ja.agent.guardrail.max-output-chars", Integer.class)
+                    .isBound();
+        }
     }
 }

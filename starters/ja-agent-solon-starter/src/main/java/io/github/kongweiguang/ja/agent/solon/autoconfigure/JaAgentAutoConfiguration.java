@@ -15,18 +15,31 @@ import io.github.kongweiguang.ja.agent.context.TokenEstimator;
 import io.github.kongweiguang.ja.agent.delivery.RuntimeSettings;
 import io.github.kongweiguang.ja.agent.extension.AgentExtension;
 import io.github.kongweiguang.ja.agent.governance.CostEstimator;
+import io.github.kongweiguang.ja.agent.governance.ExecutionAdmissionPort;
+import io.github.kongweiguang.ja.agent.governance.guardrail.ContentLengthGuardrail;
+import io.github.kongweiguang.ja.agent.governance.guardrail.PiiRedactionGuardrail;
+import io.github.kongweiguang.ja.agent.governance.guardrail.PromptInjectionGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.middleware.InputGuardrail;
+import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.ToolGuardrail;
 import io.github.kongweiguang.ja.agent.middleware.TurnPlanner;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.profile.RunProfile;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
 import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.DefaultApprovalArgumentProjector;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.store.local.InMemoryAgentStore;
@@ -93,6 +106,10 @@ public final class JaAgentAutoConfiguration {
             "io.github.kongweiguang.ja.agent.store.jdbc.JdbcAgentStore";
     private static final String JDBC_SCHEMA_CLASS =
             "io.github.kongweiguang.ja.agent.store.jdbc.JdbcAgentSchema";
+    private static final String S3_BLOB_STORE_CLASS =
+            "io.github.kongweiguang.ja.agent.blob.s3.S3AttachmentBlobStore";
+    private static final String S3_OPTIONS_CLASS =
+            "io.github.kongweiguang.ja.agent.blob.s3.S3BlobStoreOptions";
     private static final String MCP_EXTENSION_CLASS =
             "io.github.kongweiguang.ja.agent.mcp.McpExtension";
     private static final String DOCKER_WORKSPACE_PROVIDER_CLASS =
@@ -149,13 +166,20 @@ public final class JaAgentAutoConfiguration {
             context.wrapAndPut(ProviderRegistry.class, providerRegistry);
         }
 
+        AttachmentBlobStore blobStore = context.getBean(AttachmentBlobStore.class);
+        if (blobStore == null) {
+            blobStore = createAttachmentBlobStore(context, properties, ownedCloseables);
+            context.wrapAndPut(AttachmentBlobStore.class, blobStore);
+        }
+
         AgentStore agentStore = context.getBean(AgentStore.class);
         if (agentStore == null) {
             Clock storeClock = context.getBean(Clock.class);
             agentStore = createAgentStore(
                     context,
                     properties,
-                    storeClock != null ? storeClock : Clock.systemUTC());
+                    storeClock != null ? storeClock : Clock.systemUTC(),
+                    blobStore);
             context.wrapAndPut(AgentStore.class, agentStore);
         }
 
@@ -241,9 +265,31 @@ public final class JaAgentAutoConfiguration {
         return registry;
     }
 
+    /**
+     * Resolves the attachment blob store, guarding optional S3 linkage behind class checks and
+     * defaulting to {@link InlineAttachmentBlobStore#instance()} when S3 is disabled.
+     */
+    private static AttachmentBlobStore createAttachmentBlobStore(
+            AppContext context, JaAgentProperties properties, Deque<AutoCloseable> ownedCloseables) {
+        if (!properties.getBlob().getS3().isEnabled()) {
+            return InlineAttachmentBlobStore.instance();
+        }
+        ClassLoader loader = context.getClassLoader();
+        if (ClassUtil.loadClass(loader, S3_BLOB_STORE_CLASS) == null
+                || ClassUtil.loadClass(loader, S3_OPTIONS_CLASS) == null) {
+            throw new IllegalStateException(
+                    "ja.agent.blob.s3.enabled=true requires ja-agent-blob-s3 on the classpath "
+                            + "(or a custom AttachmentBlobStore bean)");
+        }
+        return JaAgentBlobS3AutoConfiguration.create(context, properties, ownedCloseables);
+    }
+
     /** Creates the configured default store; any host {@link AgentStore} bean takes precedence. */
     private static AgentStore createAgentStore(
-            AppContext context, JaAgentProperties properties, Clock clock) {
+            AppContext context,
+            JaAgentProperties properties,
+            Clock clock,
+            AttachmentBlobStore blobStore) {
         JaAgentProperties.StoreProperties store = properties.getStore();
         if (store.getType() == JaAgentProperties.StoreType.JDBC) {
             ClassLoader loader = context.getClassLoader();
@@ -254,7 +300,7 @@ public final class JaAgentAutoConfiguration {
                         "ja.agent.store.type=jdbc requires ja-agent-store-jdbc on the classpath "
                                 + "(or a custom AgentStore bean)");
             }
-            return JaAgentJdbcStoreAutoConfiguration.create(context, properties, clock);
+            return JaAgentJdbcStoreAutoConfiguration.create(context, properties, clock, blobStore);
         }
         if (store.getType() == JaAgentProperties.StoreType.JSONL) {
             return new JsonlAgentStore(jsonlDirectory(store.getDirectory()), clock);
@@ -383,12 +429,19 @@ public final class JaAgentAutoConfiguration {
         orderedBeansOfType(context, ContextContributor.class).forEach(builder::contextContributor);
         orderedBeansOfType(context, AgentMiddleware.class).forEach(builder::middleware);
         orderedBeansOfType(context, ToolGuardrail.class).forEach(builder::guardrail);
+        configureContentGuardrails(context, properties, builder);
         orderedBeansOfType(context, AgentExtension.class).forEach(builder::extension);
         orderedBeansOfType(context, PromptSection.class).forEach(builder::promptSection);
         for (OutputContract contract : orderedBeansOfType(context, OutputContract.class)) {
             builder.outputContract(contract);
         }
 
+        ExecutionAdmissionPort admissionPort = context.getBean(ExecutionAdmissionPort.class);
+        if (admissionPort != null) {
+            builder.admissionPort(admissionPort);
+        }
+        Clock clock = context.getBean(Clock.class);
+        configureToolOutputOffload(context, properties, clock, builder);
         TurnPlanner turnPlanner = context.getBean(TurnPlanner.class);
         if (turnPlanner != null) {
             builder.turnPlanner(turnPlanner);
@@ -410,12 +463,88 @@ public final class JaAgentAutoConfiguration {
             bindOptionalResourceGauges(context, operationalMetrics);
             builder.operationalMetrics(operationalMetrics);
         }
-        Clock clock = context.getBean(Clock.class);
         if (clock != null) {
             builder.clock(clock);
         }
         orderedCustomizers(context).forEach(customizer -> customizer.customize(builder));
         return builder.build();
+    }
+
+    /**
+     * Registers opt-in built-in input/output guardrails followed by all custom guardrail beans,
+     * preserving declaration order and bounded output-guard retry settings.
+     */
+    private static void configureContentGuardrails(
+            AppContext context, JaAgentProperties properties, AgentRuntime.Builder builder) {
+        JaAgentProperties.GuardrailProperties guardrail = properties.getGuardrail();
+        builder.maxOutputGuardRetries(guardrail.getMaxOutputGuardRetries());
+        if (guardrail.isEnabled()) {
+            if (guardrail.isPromptInjectionEnabled()) {
+                PromptInjectionGuardrail injectionGuardrail = PromptInjectionGuardrail.builder()
+                        .mode(guardrail.getPromptInjectionMode())
+                        .build();
+                builder.inputGuardrail(injectionGuardrail);
+            }
+            if (guardrail.isPiiRedactionEnabled()) {
+                PiiRedactionGuardrail piiGuardrail = PiiRedactionGuardrail.defaults();
+                builder.inputGuardrail(piiGuardrail);
+                builder.outputGuardrail(piiGuardrail);
+            }
+            if (guardrail.getMaxInputChars() != null) {
+                builder.inputGuardrail(ContentLengthGuardrail.builder()
+                        .maxChars(guardrail.getMaxInputChars())
+                        .action(ContentLengthGuardrail.Action.REJECT)
+                        .build());
+            }
+            if (guardrail.getMaxOutputChars() != null) {
+                builder.outputGuardrail(ContentLengthGuardrail.builder()
+                        .maxChars(guardrail.getMaxOutputChars())
+                        .action(ContentLengthGuardrail.Action.REJECT)
+                        .build());
+            }
+        }
+        orderedBeansOfType(context, InputGuardrail.class).forEach(builder::inputGuardrail);
+        orderedBeansOfType(context, OutputGuardrail.class).forEach(builder::outputGuardrail);
+    }
+
+    /**
+     * Wires custom or auto-created {@link ToolOutputStore} and {@link ToolOutputProjector} beans,
+     * activating {@code InMemoryToolOutputStore} with configured offload thresholds when enabled.
+     */
+    private static void configureToolOutputOffload(
+            AppContext context,
+            JaAgentProperties properties,
+            Clock clock,
+            AgentRuntime.Builder builder) {
+        JaAgentProperties.ToolOutputProperties.OffloadProperties offload =
+                properties.getToolOutput().getOffload();
+        ToolOutputStore toolOutputStore = context.getBean(ToolOutputStore.class);
+        if (toolOutputStore == null && offload.isEnabled()) {
+            Clock storeClock = clock != null ? clock : Clock.systemUTC();
+            toolOutputStore = new InMemoryToolOutputStore(
+                    offload.getMaxEntries(), offload.getMaxTotalBytes(), storeClock);
+            context.wrapAndPut(ToolOutputStore.class, toolOutputStore);
+        }
+        if (toolOutputStore != null) {
+            builder.toolOutputStore(toolOutputStore);
+        }
+        if (offload.isEnabled()) {
+            builder.toolOutputOffloadEnabled(true);
+        }
+        ToolOutputProjector projector = context.getBean(ToolOutputProjector.class);
+        if (projector != null) {
+            builder.toolOutputProjector(projector);
+        } else if (offload.isEnabled() && toolOutputStore != null) {
+            builder.toolOutputProjector(new OffloadingToolOutputProjector(
+                    toolOutputStore,
+                    offload.getMaxBytes(),
+                    offload.getMaxLines(),
+                    offload.getPreviewLines(),
+                    offload.getPreviewLines(),
+                    offload.getPreviewBytes(),
+                    offload.getPreviewBytes(),
+                    new DefaultToolOutputProjector(offload.getMaxBytes(), offload.getMaxLines())));
+        }
     }
 
     /** Returns distinct beans assignable to {@code type}, sorted by Solon {@link BeanWrap#index()}. */

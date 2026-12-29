@@ -20,4 +20,10 @@ final class JsonlStoreContractTest extends StoreContract {
     protected AgentStore createStore() {
         return new JsonlAgentStore(tempDirectory.resolve("store"));
     }
+
+    /** Reopens a fresh {@link JsonlAgentStore} over the same directory to verify disk durability. */
+    @Override
+    protected AgentStore reopenStore(AgentStore current) {
+        return new JsonlAgentStore(tempDirectory.resolve("store"));
+    }
 }

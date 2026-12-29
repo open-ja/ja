@@ -103,6 +103,14 @@ public abstract class StoreContract {
         // Default no-op for in-memory adapters.
     }
 
+    /**
+     * Optional reopen hook allowing durable adapters (such as JSONL or JDBC) to verify persisted
+     * state survives a fresh store instance without relying on in-process caches.
+     */
+    protected AgentStore reopenStore(AgentStore current) {
+        return current;
+    }
+
     /** Creates a fresh store instance before each contract test. */
     @BeforeEach
     void setUpContractStore() {
@@ -2366,6 +2374,24 @@ public abstract class StoreContract {
         Assertions.assertEquals(committedEntry.id(), singleLoaded.firstEntryId());
         Assertions.assertEquals(committedEntry.id(), singleLoaded.finalEntryId());
         Assertions.assertEquals(settledAccounting, singleLoaded.accounting());
+    }
+
+    /** Verifies {@code findOpenByKind} pagination, filtering, and tenant isolation (Phase 11). */
+    @Test
+    void findOpenByKindPaginatesFiltersAndIsolatesTenants() {
+        Phase11StoreContractTests.verifyFindOpenByKind(store);
+    }
+
+    /** Verifies durable {@code RunCommand} FIFO, idempotency, fenced consumption, and reopen (Phase 11). */
+    @Test
+    void runCommandsPersistFifoIdempotencyAndFencedConsumption() {
+        Phase11StoreContractTests.verifyRunCommandPersistence(store, this::reopenStore);
+    }
+
+    /** Verifies {@code EXTERNAL_CALL} suspensions and {@code PAUSED} run lifecycle (Phase 11). */
+    @Test
+    void externalCallLifecycleAndPausedRunStateTransitions() {
+        Phase11StoreContractTests.verifyExternalCallAndPausedLifecycle(store, this::reopenStore);
     }
 
     /** Starts a run using the contract's canonical profile and initial checkpoint fixtures. */

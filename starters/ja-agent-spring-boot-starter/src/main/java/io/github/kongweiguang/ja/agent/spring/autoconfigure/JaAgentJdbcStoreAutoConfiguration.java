@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.spring.autoconfigure;
 
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcAgentSchema;
@@ -48,7 +50,8 @@ public class JaAgentJdbcStoreAutoConfiguration {
     public AgentStore jdbcAgentStore(
             ObjectProvider<DataSource> dataSourceProvider,
             JaAgentProperties properties,
-            ObjectProvider<Clock> clockProvider) {
+            ObjectProvider<Clock> clockProvider,
+            ObjectProvider<AttachmentBlobStore> blobStoreProvider) {
         DataSource dataSource = dataSourceProvider.getIfAvailable();
         if (dataSource == null) {
             throw new IllegalStateException(
@@ -60,7 +63,9 @@ public class JaAgentJdbcStoreAutoConfiguration {
             JdbcAgentSchema.verify(dataSource);
         }
         Clock effectiveClock = clockProvider.getIfAvailable(Clock::systemUTC);
-        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock);
+        AttachmentBlobStore blobStore =
+                blobStoreProvider.getIfAvailable(InlineAttachmentBlobStore::instance);
+        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock, blobStore);
     }
 
     /**

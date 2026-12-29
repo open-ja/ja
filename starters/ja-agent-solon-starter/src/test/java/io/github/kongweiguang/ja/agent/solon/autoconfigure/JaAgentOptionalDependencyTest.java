@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.solon.JaAgentSolonPlugin;
 import io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties;
 import java.util.List;
@@ -29,6 +31,8 @@ class JaAgentOptionalDependencyTest {
                 List.of(
                         "io.github.kongweiguang.ja.agent.observability.",
                         "io.github.kongweiguang.ja.agent.store.jdbc.",
+                        "io.github.kongweiguang.ja.agent.blob.s3.",
+                        "software.amazon.awssdk.",
                         "io.opentelemetry.",
                         "io.micrometer.",
                         "org.noear.solon.web.sse."));
@@ -42,9 +46,12 @@ class JaAgentOptionalDependencyTest {
             assertThat(ctx.getBean(EventDelivery.class)).isNotNull();
             assertThat(ctx.getBean(AgentEventWireCodec.class)).isNotNull();
             assertThat(ctx.getBean(JaAgentProperties.class)).isNotNull();
+            assertThat(ctx.getBean(AttachmentBlobStore.class))
+                    .isInstanceOf(InlineAttachmentBlobStore.class);
             assertThat(ctx.getBean(AgentRuntime.class).middlewares()).isEmpty();
             ctx.beanForeach((name, wrap) -> assertThat(wrap.clz().getName())
                     .doesNotContain("ObservabilityMiddleware")
+                    .doesNotContain("S3AttachmentBlobStore")
                     .doesNotContain("AgentSseBridge"));
         } finally {
             ctx.stop();

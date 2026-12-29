@@ -12,6 +12,10 @@ import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
+import io.github.kongweiguang.ja.agent.store.RunStateSummary;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -29,6 +33,7 @@ import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import java.time.Instant;
 import java.util.Collection;
@@ -61,6 +66,10 @@ public final class FaultInjectingStore implements AgentStore {
     private final CopyOnWriteArrayList<FaultRule<RunCommit>> beforeCommitFaults =
             new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<FaultRule<RunCommit>> afterCommitFaults =
+            new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<FaultRule<RunCommand>> beforeEnqueueCommandFaults =
+            new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<FaultRule<RunCommand>> afterEnqueueCommandFaults =
             new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<FaultRule<SessionKey>> readActiveFaults =
             new CopyOnWriteArrayList<>();
@@ -158,12 +167,45 @@ public final class FaultInjectingStore implements AgentStore {
         return this;
     }
 
-    /** Removes all registered start, commit, and readActive fault rules. */
+    /** Registers a fault thrown before {@link #enqueueCommand(RunCommand)} delegates when {@code predicate} matches. */
+    public FaultInjectingStore failBeforeEnqueueCommand(
+            Predicate<RunCommand> predicate, Supplier<RuntimeException> exceptionSupplier) {
+        beforeEnqueueCommandFaults.add(new FaultRule<>(predicate, exceptionSupplier, false));
+        return this;
+    }
+
+    /** Registers a one-shot fault thrown before the first matching {@link #enqueueCommand(RunCommand)}. */
+    public FaultInjectingStore failOnceBeforeEnqueueCommand(
+            Predicate<RunCommand> predicate, Supplier<RuntimeException> exceptionSupplier) {
+        beforeEnqueueCommandFaults.add(new FaultRule<>(predicate, exceptionSupplier, true));
+        return this;
+    }
+
+    /**
+     * Registers a fault thrown after {@link #enqueueCommand(RunCommand)} has already persisted
+     * inside the delegate, simulating a lost acknowledgement.
+     */
+    public FaultInjectingStore failAfterEnqueueCommand(
+            Predicate<RunCommand> predicate, Supplier<RuntimeException> exceptionSupplier) {
+        afterEnqueueCommandFaults.add(new FaultRule<>(predicate, exceptionSupplier, false));
+        return this;
+    }
+
+    /** Registers a one-shot fault thrown after the first matching {@link #enqueueCommand(RunCommand)} persists. */
+    public FaultInjectingStore failOnceAfterEnqueueCommand(
+            Predicate<RunCommand> predicate, Supplier<RuntimeException> exceptionSupplier) {
+        afterEnqueueCommandFaults.add(new FaultRule<>(predicate, exceptionSupplier, true));
+        return this;
+    }
+
+    /** Removes all registered start, commit, command, and readActive fault rules. */
     public void clearFaults() {
         beforeStartFaults.clear();
         afterStartFaults.clear();
         beforeCommitFaults.clear();
         afterCommitFaults.clear();
+        beforeEnqueueCommandFaults.clear();
+        afterEnqueueCommandFaults.clear();
         readActiveFaults.clear();
     }
 
@@ -325,6 +367,28 @@ public final class FaultInjectingStore implements AgentStore {
         return delegate.admitChildRun(admission);
     }
 
+    /** Fires matching before-enqueue faults, persists through delegate, then fires after-enqueue faults. */
+    @Override
+    public RunCommandAck enqueueCommand(RunCommand command) {
+        triggerFault(beforeEnqueueCommandFaults, command);
+        RunCommandAck ack = delegate.enqueueCommand(command);
+        triggerFault(afterEnqueueCommandFaults, command);
+        return ack;
+    }
+
+    /** Delegates pending run-command polling so tests never fall back to the empty interface default. */
+    @Override
+    public List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
+        return delegate.pollPendingCommands(runKey, kind, limit);
+    }
+
+    /** Delegates fenced command consumption so tests never fall back to the no-op interface default. */
+    @Override
+    public void markCommandsConsumed(
+            RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
+        delegate.markCommandsConsumed(runKey, fence, commandIds, now);
+    }
+
     /** Delegates open suspension lookup. */
     @Override
     public Optional<SuspensionBatch> findOpen(RunKey runKey) {
@@ -355,6 +419,13 @@ public final class FaultInjectingStore implements AgentStore {
     @Override
     public List<DueSuspension> findDue(Instant now, int limit, DueSuspensionCursor after) {
         return delegate.findDue(now, limit, after);
+    }
+
+    /** Delegates open suspension scanning by kind so tests never fall back to the empty interface default. */
+    @Override
+    public List<DueSuspension> findOpenByKind(
+            SuspensionKind kind, int limit, DueSuspensionCursor after) {
+        return delegate.findOpenByKind(kind, limit, after);
     }
 
     /** Delegates milestone journal cursor reads. */
@@ -403,6 +474,12 @@ public final class FaultInjectingStore implements AgentStore {
     @Override
     public RetentionBatchResult purgeArchivedSessionsBefore(Instant cutoff, int batchSize) {
         return delegate.purgeArchivedSessionsBefore(cutoff, batchSize);
+    }
+
+    /** Delegates aggregated run-state summarization so SQL-backed delegates keep their single-query path. */
+    @Override
+    public RunStateSummary summarizeRunStates() {
+        return delegate.summarizeRunStates();
     }
 
     /** Evaluates matching fault rules in registration order and throws the first triggered fault. */

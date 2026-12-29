@@ -23,8 +23,16 @@ import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandAck;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
+import io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest;
+import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.store.local.InMemoryAgentStore;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
@@ -311,6 +319,96 @@ final class ApprovalScenarioAndFaultInjectionTest {
                 ignored -> true, () -> new IllegalStateException("ack lost after start"));
         Assertions.assertThrows(IllegalStateException.class, () -> faultStore.start(command));
         Assertions.assertTrue(delegate.findRun(runKey).isPresent());
+
+        faultStore.clearFaults();
+    }
+
+    /**
+     * Verifies {@link FaultInjectingStore} explicitly delegates Phase 11 store methods rather than
+     * falling back to interface defaults, and injects before/after faults on {@code enqueueCommand}.
+     */
+    @Test
+    void faultInjectingStoreDelegatesPhase11PortsAndInjectsCommandFaults() {
+        InMemoryAgentStore delegate = new InMemoryAgentStore();
+        FaultInjectingStore faultStore = new FaultInjectingStore(delegate);
+        Instant now = Instant.now();
+        SessionKey key = SessionKey.of("s-p11-fault");
+        faultStore.create(key, "Phase 11 Faults", Map.of());
+        RunKey runKey = RunKey.of(key, "r-p11-fault");
+        ExecutionFence fence = new ExecutionFence("owner-1", 1L, now.plusSeconds(300L));
+        SessionEntry entry = SessionEntry.message(
+                "e-1", key.sessionId(), null, 1L, new UserMessage(List.of(TextContent.of("go")), now), now);
+        RunProfileSnapshot profile = RunProfileSnapshot.fromProfile(
+                RunProfile.defaults("p11-fault", MOCK_MODEL), "1.0", "fp", key);
+        StoredRun initialRun = new StoredRun(
+                runKey, RunState.ACCEPTED, ExecutionPhase.PREPARE_TURN, 0L, fence,
+                "e-1", null, profile, RunAccounting.ZERO,
+                null, null, null, null, 0, null, null, null, now, now, null);
+        RunCheckpoint cp0 = new RunCheckpoint(
+                runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, "e-1", null, null,
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
+                OutputProgress.none(), PendingQueues.empty());
+        CommitResult started = faultStore.start(new StartRunCommand(
+                key, 0L, null, EntryBatch.single(entry), initialRun, cp0,
+                "op-p11-start", "fp-p11-start", fence, List.of()));
+
+        RunCommand command = new RunCommand(
+                "cmd-1", runKey, RunCommandKind.PAUSE, "op-p11-cmd", null, "ops", "hold", now, null);
+        faultStore.failOnceBeforeEnqueueCommand(
+                ignored -> true, () -> new IllegalStateException("before enqueue"));
+        Assertions.assertThrows(IllegalStateException.class, () -> faultStore.enqueueCommand(command));
+        Assertions.assertTrue(delegate.pollPendingCommands(runKey, null, 10).isEmpty());
+
+        faultStore.failOnceAfterEnqueueCommand(
+                ignored -> true, () -> new IllegalStateException("after enqueue"));
+        Assertions.assertThrows(IllegalStateException.class, () -> faultStore.enqueueCommand(command));
+        Assertions.assertEquals(1, faultStore.pollPendingCommands(runKey, RunCommandKind.PAUSE, 10).size());
+
+        RunCommandAck replay = faultStore.enqueueCommand(command);
+        Assertions.assertTrue(replay.duplicate());
+
+        faultStore.markCommandsConsumed(runKey, fence, List.of("cmd-1"), now.plusSeconds(1L));
+        Assertions.assertTrue(faultStore.pollPendingCommands(runKey, null, 10).isEmpty());
+        Assertions.assertTrue(delegate.pollPendingCommands(runKey, null, 10).isEmpty());
+
+        SuspensionBatch batch = new SuspensionBatch(
+                "b-ext",
+                runKey,
+                0L,
+                SuspensionState.OPEN,
+                List.of(new SuspensionItem(
+                        "ext-1",
+                        0,
+                        null,
+                        new ExternalCallRequest(
+                                "tc-1", "ext_fn", JsonObject.empty(), "remote", "ek-1", now.plusSeconds(60L)),
+                        now.plusSeconds(60L),
+                        ItemState.PENDING,
+                        null,
+                        null,
+                        null,
+                        null)),
+                now,
+                null);
+        CommitResult running = faultStore.commit(new RunCommit.AdvancePhase(
+                runKey, started.run().revision(), "e-1", fence,
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING,
+                new RunCheckpoint(
+                        runKey, 1L, ExecutionPhase.CALL_MODEL, 0, "e-1", null, null,
+                        profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
+                        OutputProgress.none(), PendingQueues.empty()),
+                List.of()));
+        faultStore.commit(new RunCommit.PrepareToolBatch(
+                runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
+                List.of(), batch, RunState.SUSPENDED, ExecutionPhase.PREPARE_TOOLS,
+                new RunCheckpoint(
+                        runKey, 2L, ExecutionPhase.PREPARE_TOOLS, 0, "e-1", null, "b-ext",
+                        profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
+                        OutputProgress.none(), PendingQueues.empty()),
+                List.of()));
+        Assertions.assertEquals(
+                1, faultStore.findOpenByKind(SuspensionKind.EXTERNAL_CALL, 10, null).size());
+        Assertions.assertEquals(1, faultStore.summarizeRunStates().waitingRuns());
 
         faultStore.clearFaults();
     }

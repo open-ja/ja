@@ -192,38 +192,38 @@
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$CompactionProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaCompactionProperties"/>
         <Field name="pruning"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$CompactionProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaCompactionProperties"/>
         <Field name="summary"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$CompactionProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaCompactionProperties"/>
         <Field name="overflowRecovery"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <!-- These property setters enforce Set.copyOf, so the exposed sets are immutable snapshots. -->
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$ObservabilityProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaObservabilityProperties"/>
         <Field name="allowedModels"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$ObservabilityProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaObservabilityProperties"/>
         <Field name="allowedProviders"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$ObservabilityProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaObservabilityProperties"/>
         <Field name="allowedToolNames"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$SubrunProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaSubrunProperties"/>
         <Field name="allowedTools"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
@@ -524,12 +524,12 @@
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$ApprovalProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaApprovalProperties"/>
         <Field name="requiredTools"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>
-        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties$LoopGuardProperties"/>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaLoopGuardProperties"/>
         <Field name="exemptTools"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
@@ -686,6 +686,57 @@
     <Match>
         <Class name="io.github.kongweiguang.ja.agent.sandbox.k8s.KubernetesSandboxSession"/>
         <Field name="files"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <!-- Phase 11 Spring Boot & Solon @ConfigurationProperties/@Props nested beans require live refs. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties"/>
+        <Field name="guardrail"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties"/>
+        <Field name="toolOutput"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties"/>
+        <Field name="blob"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.ToolOutputProperties"/>
+        <Field name="offload"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.spring.properties.BlobProperties"/>
+        <Field name="s3"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties"/>
+        <Field name="guardrail"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties"/>
+        <Field name="toolOutput"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties"/>
+        <Field name="blob"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties$ToolOutputProperties"/>
+        <Field name="offload"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.solon.properties.JaAgentProperties$BlobProperties"/>
+        <Field name="s3"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
 </FindBugsFilter>

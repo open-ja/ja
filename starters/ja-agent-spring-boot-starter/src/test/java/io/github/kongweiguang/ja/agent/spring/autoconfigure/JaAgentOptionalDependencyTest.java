@@ -7,6 +7,8 @@ import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.agent.observability.JaObservability;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.InlineAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.spring.actuator.JaAgentActuatorAutoConfiguration;
 import io.github.kongweiguang.ja.agent.spring.actuator.JaAgentHealthIndicator;
 import io.github.kongweiguang.ja.agent.spring.properties.JaAgentProperties;
@@ -31,17 +33,21 @@ class JaAgentOptionalDependencyTest {
                     JaAgentAutoConfiguration.class,
                     JaAgentObservabilityAutoConfiguration.class,
                     JaAgentTracingAutoConfiguration.class,
+                    JaAgentS3BlobStoreAutoConfiguration.class,
                     JaAgentJdbcStoreAutoConfiguration.class,
                     JaAgentWebAutoConfiguration.class,
                     JaAgentActuatorAutoConfiguration.class));
 
-    /** Loads the runtime and shared delivery beans without observability, OTel, JDBC, MVC, or Actuator. */
+    /** Loads the runtime and shared delivery beans without observability, OTel, JDBC, S3, MVC, or Actuator. */
     @Test
     void runtimeLoadsWithoutObservabilityMicrometerOrMvc() {
         contextRunner
+                .withPropertyValues("ja.agent.blob.s3.enabled=true", "ja.agent.blob.s3.bucket=test-bucket")
                 .withClassLoader(new FilteredClassLoader(
                         "io.github.kongweiguang.ja.agent.observability.",
                         "io.github.kongweiguang.ja.agent.store.jdbc.",
+                        "io.github.kongweiguang.ja.agent.blob.s3.",
+                        "software.amazon.awssdk.",
                         "io.opentelemetry.",
                         "org.springframework.boot.actuate.",
                         JaObservability.class.getName(),
@@ -53,8 +59,12 @@ class JaAgentOptionalDependencyTest {
                     assertThat(context).hasSingleBean(JaAgentProperties.class);
                     assertThat(context).hasSingleBean(EventDelivery.class);
                     assertThat(context).hasSingleBean(AgentEventWireCodec.class);
+                    assertThat(context).hasSingleBean(AttachmentBlobStore.class);
+                    assertThat(context.getBean(AttachmentBlobStore.class))
+                            .isInstanceOf(InlineAttachmentBlobStore.class);
                     assertThat(context.containsBean("jaObservabilityMiddleware")).isFalse();
                     assertThat(context.containsBean("otelExecutionTraceBridge")).isFalse();
+                    assertThat(context.containsBean("s3AttachmentBlobStore")).isFalse();
                     assertThat(context.containsBean("jdbcAgentStore")).isFalse();
                     assertThat(context.containsBean("agentSseBridge")).isFalse();
                     assertThat(context).doesNotHaveBean(AgentSseBridge.class);
