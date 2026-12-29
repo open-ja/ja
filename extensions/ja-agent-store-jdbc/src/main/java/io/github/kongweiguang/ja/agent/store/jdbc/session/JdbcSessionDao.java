@@ -2,7 +2,9 @@
 package io.github.kongweiguang.ja.agent.store.jdbc.session;
 
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
+import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.session.SessionNotFoundException;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcValues;
@@ -11,6 +13,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -112,6 +116,71 @@ public final class JdbcSessionDao {
         return select(connection, key, forUpdate);
     }
 
+    /** Loads and optionally row-locks a session header, throwing when absent. */
+    public SessionSnapshot requireSession(
+            Connection connection, SessionKey key, boolean forUpdate) throws SQLException {
+        return lock(connection, key, forUpdate)
+                .orElseThrow(() -> new SessionNotFoundException(key.sessionId()));
+    }
+
+    /**
+     * Releases {@code active_run_id} and increments version when the slot still points at
+     * {@code runId}; otherwise leaves the header untouched.
+     */
+    public SessionSnapshot releaseActiveRunIfMatches(
+            Connection connection, SessionSnapshot session, String runId, Instant now)
+            throws SQLException {
+        Objects.requireNonNull(session, "session");
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(now, "now");
+        if (!runId.equals(session.activeRunId())) {
+            return session;
+        }
+        SessionSnapshot released = new SessionSnapshot(
+                session.key(),
+                Math.addExact(session.version(), 1L),
+                session.tipEntryId(),
+                null,
+                session.title(),
+                session.metadata(),
+                session.createdAt(),
+                now,
+                session.archivedAt());
+        updateHeader(connection, released);
+        return released;
+    }
+
+    /**
+     * Computes the updated session header after appending {@code entries} and switching
+     * {@code activeRunId}; bumps version by one when only the active slot changes.
+     */
+    public static SessionSnapshot applyEntriesAndSlot(
+            SessionSnapshot session,
+            List<SessionEntry> entries,
+            String nextActiveRunId,
+            Instant updatedAt) {
+        boolean slotChanged = !Objects.equals(session.activeRunId(), nextActiveRunId);
+        if (entries.isEmpty() && !slotChanged) {
+            return session;
+        }
+        long nextVersion = entries.isEmpty()
+                ? Math.addExact(session.version(), 1L)
+                : entries.getLast().revision();
+        String nextTip = entries.isEmpty()
+                ? session.tipEntryId()
+                : entries.getLast().id();
+        return new SessionSnapshot(
+                session.key(),
+                nextVersion,
+                nextTip,
+                nextActiveRunId,
+                session.title(),
+                session.metadata(),
+                session.createdAt(),
+                updatedAt.truncatedTo(ChronoUnit.MILLIS),
+                session.archivedAt());
+    }
+
     /** Updates mutable header columns inside the caller's transaction after acquiring the row lock. */
     public void updateHeader(Connection connection, SessionSnapshot snapshot) throws SQLException {
         Objects.requireNonNull(snapshot, "snapshot");
@@ -130,6 +199,69 @@ public final class JdbcSessionDao {
                         "Session row disappeared during header update: " + snapshot.sessionId());
             }
         }
+    }
+
+    /** Updates the session header to point at {@code targetEntryId} when different from current tip. */
+    public SessionSnapshot updateTip(
+            Connection connection, SessionSnapshot session, String targetEntryId, Instant now)
+            throws SQLException {
+        if (targetEntryId.equals(session.tipEntryId())) {
+            return session;
+        }
+        SessionSnapshot updated = new SessionSnapshot(
+                session.key(),
+                Math.addExact(session.version(), 1L),
+                targetEntryId,
+                session.activeRunId(),
+                session.title(),
+                session.metadata(),
+                session.createdAt(),
+                now,
+                session.archivedAt());
+        updateHeader(connection, updated);
+        return updated;
+    }
+
+    /** Updates title and metadata, bumping version by one. */
+    public SessionSnapshot updateMetadata(
+            Connection connection,
+            SessionSnapshot session,
+            String title,
+            Map<String, String> metadata,
+            Instant now) throws SQLException {
+        SessionSnapshot updated = new SessionSnapshot(
+                session.key(),
+                Math.addExact(session.version(), 1L),
+                session.tipEntryId(),
+                session.activeRunId(),
+                title,
+                metadata,
+                session.createdAt(),
+                now,
+                session.archivedAt());
+        updateHeader(connection, updated);
+        return updated;
+    }
+
+    /** Marks an idle session archived at {@code now}, returning current header when already archived. */
+    public SessionSnapshot archiveHeader(
+            Connection connection, SessionSnapshot session, Instant now) throws SQLException {
+        if (session.archivedAt() != null) {
+            return session;
+        }
+        Instant timestamp = now.truncatedTo(ChronoUnit.MILLIS);
+        SessionSnapshot archived = new SessionSnapshot(
+                session.key(),
+                Math.addExact(session.version(), 1L),
+                session.tipEntryId(),
+                null,
+                session.title(),
+                session.metadata(),
+                session.createdAt(),
+                timestamp,
+                timestamp);
+        updateHeader(connection, archived);
+        return archived;
     }
 
     /** Deletes a session row; composite {@code ON DELETE CASCADE} FKs remove all dependent rows. */

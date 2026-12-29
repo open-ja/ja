@@ -4108,13 +4108,17 @@ class RuntimeLifecycleHardeningTest {
                     null, null, io.github.kongweiguang.ja.agent.tool.ToolCatalog::new,
                     "", List::of, null, null, null, null,
                     mode -> List.of(), mode -> List.of(), null, null, null, List.of());
-            java.lang.reflect.Method method = AgentSession.class.getDeclaredMethod(
+            java.lang.reflect.Field abortField =
+                    AgentSession.class.getDeclaredField("abortCoordinator");
+            abortField.setAccessible(true);
+            Object abortCoordinator = abortField.get(session);
+            java.lang.reflect.Method method = abortCoordinator.getClass().getDeclaredMethod(
                     "completeFromCompensationCommit",
                     DefaultAgentRun.class,
                     CommitResult.class,
                     Throwable.class);
             method.setAccessible(true);
-            method.invoke(session, obs, committed, new RejectedExecutionException("executor saturated"));
+            method.invoke(abortCoordinator, obs, committed, new RejectedExecutionException("executor saturated"));
             AgentResult<String> obsResult =
                     obs.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(RunState.FAILED, obsResult.state());
@@ -4293,10 +4297,14 @@ class RuntimeLifecycleHardeningTest {
                 () -> handle.result().toCompletableFuture().get(5, TimeUnit.SECONDS));
         assertInstanceOf(IllegalStateException.class, thrown.getCause());
         assertEquals("resolver exploded", thrown.getCause().getMessage());
+        java.lang.reflect.Field waitCoordField =
+                DefaultSubRunExecutor.class.getDeclaredField("waitCoordinator");
+        waitCoordField.setAccessible(true);
+        Object waitCoordinator = waitCoordField.get(throwingExecutor);
         java.lang.reflect.Field activeField =
-                DefaultSubRunExecutor.class.getDeclaredField("activeChildren");
+                waitCoordinator.getClass().getDeclaredField("activeChildren");
         activeField.setAccessible(true);
-        assertTrue(((Map<?, ?>) activeField.get(throwingExecutor)).isEmpty());
+        assertTrue(((Map<?, ?>) activeField.get(waitCoordinator)).isEmpty());
 
         // Part B: unclaimed-child & queued-shutdown recovery restore explicit unregistered OutputContract<OrderSummary>.
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
@@ -4389,8 +4397,15 @@ class RuntimeLifecycleHardeningTest {
             assertEquals(RunState.COMPLETED, unclaimedResult.terminalState());
             assertEquals(new OrderSummary("ORD-77", 1234), unclaimedResult.value());
 
-            // Queued-shutdown recovery via AgentRuntime.completePendingChildOnShutdown.
-            java.lang.reflect.Method enqueueMethod = AgentRuntime.class.getDeclaredMethod(
+            // Queued-shutdown recovery via RuntimeReconciliationService.completePendingChildOnShutdown.
+            java.lang.reflect.Field rtField = AgentRuntime.class.getDeclaredField("rt");
+            rtField.setAccessible(true);
+            Object assembled = rtField.get(runtime);
+            java.lang.reflect.Method reconAccessor =
+                    assembled.getClass().getDeclaredMethod("reconciliationService");
+            reconAccessor.setAccessible(true);
+            Object reconciliation = reconAccessor.invoke(assembled);
+            java.lang.reflect.Method enqueueMethod = reconciliation.getClass().getDeclaredMethod(
                     "enqueuePendingChild",
                     ChildRunAdmission.class,
                     RunProfileSnapshot.class,
@@ -4403,7 +4418,7 @@ class RuntimeLifecycleHardeningTest {
                 @SuppressWarnings("unchecked")
                 CompletionStage<ChildRunResult<OrderSummary>> queuedStage =
                         (CompletionStage<ChildRunResult<OrderSummary>>) enqueueMethod.invoke(
-                                runtime, admission, childSnap, orderContract, new CancellationTokenSource());
+                                reconciliation, admission, childSnap, orderContract, new CancellationTokenSource());
                 runtime.close(Duration.ZERO);
                 ChildRunResult<OrderSummary> shutdownResult =
                         queuedStage.toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -4686,7 +4701,14 @@ class RuntimeLifecycleHardeningTest {
                     ChildRunAdmission::decodeBase64);
             store.admitChildRun(admission);
 
-            java.lang.reflect.Method enqueueMethod = AgentRuntime.class.getDeclaredMethod(
+            java.lang.reflect.Field rtField = AgentRuntime.class.getDeclaredField("rt");
+            rtField.setAccessible(true);
+            Object assembled = rtField.get(rt);
+            java.lang.reflect.Method reconAccessor =
+                    assembled.getClass().getDeclaredMethod("reconciliationService");
+            reconAccessor.setAccessible(true);
+            Object reconciliation = reconAccessor.invoke(assembled);
+            java.lang.reflect.Method enqueueMethod = reconciliation.getClass().getDeclaredMethod(
                     "enqueuePendingChild",
                     ChildRunAdmission.class,
                     RunProfileSnapshot.class,
@@ -4694,7 +4716,7 @@ class RuntimeLifecycleHardeningTest {
                     CancellationTokenSource.class);
             enqueueMethod.setAccessible(true);
             java.lang.reflect.Method drainMethod =
-                    AgentRuntime.class.getDeclaredMethod("drainPendingChildDispatchesOnce");
+                    reconciliation.getClass().getDeclaredMethod("drainPendingChildDispatchesOnce");
             drainMethod.setAccessible(true);
 
             try (ExecutionAdmissionController.AdmissionPermit blocker =
@@ -4702,10 +4724,10 @@ class RuntimeLifecycleHardeningTest {
                 @SuppressWarnings("unchecked")
                 CompletionStage<ChildRunResult<String>> stage =
                         (CompletionStage<ChildRunResult<String>>) enqueueMethod.invoke(
-                                rt, admission, childSnap, null, new CancellationTokenSource());
+                                reconciliation, admission, childSnap, null, new CancellationTokenSource());
                 // Close runtime immediately while child has no free permit; drain must settle with C0409.
                 rt.close(Duration.ZERO);
-                drainMethod.invoke(rt);
+                drainMethod.invoke(reconciliation);
                 assertFailsWithCode(stage, JaErrorCode.RUN_ADMISSION_OUTCOME_UNKNOWN);
             }
         }
@@ -5115,7 +5137,14 @@ class RuntimeLifecycleHardeningTest {
                     ChildRunAdmission::decodeBase64);
             store.admitChildRun(admission);
 
-            java.lang.reflect.Method enqueueMethod = AgentRuntime.class.getDeclaredMethod(
+            java.lang.reflect.Field rtField = AgentRuntime.class.getDeclaredField("rt");
+            rtField.setAccessible(true);
+            Object assembled = rtField.get(rt);
+            java.lang.reflect.Method reconAccessor =
+                    assembled.getClass().getDeclaredMethod("reconciliationService");
+            reconAccessor.setAccessible(true);
+            Object reconciliation = reconAccessor.invoke(assembled);
+            java.lang.reflect.Method enqueueMethod = reconciliation.getClass().getDeclaredMethod(
                     "enqueuePendingChild",
                     ChildRunAdmission.class,
                     RunProfileSnapshot.class,
@@ -5126,7 +5155,7 @@ class RuntimeLifecycleHardeningTest {
             AtomicBoolean hookFired = new AtomicBoolean();
             CountDownLatch enteredHook = new CountDownLatch(1);
             CountDownLatch releaseHook = new CountDownLatch(1);
-            rt.pendingChildPollHook = () -> {
+            rt.pendingChildPollHook(() -> {
                 if (hookFired.compareAndSet(false, true)) {
                     enteredHook.countDown();
                     try {
@@ -5135,7 +5164,7 @@ class RuntimeLifecycleHardeningTest {
                         Thread.currentThread().interrupt();
                     }
                 }
-            };
+            });
             ExecutionAdmissionController.AdmissionPermit blocker =
                     rt.admissionController().tryAcquireRun("t1").orElseThrow();
             try {
@@ -5146,7 +5175,7 @@ class RuntimeLifecycleHardeningTest {
                                 CompletionStage<ChildRunResult<String>> stage =
                                         (CompletionStage<ChildRunResult<String>>)
                                                 enqueueMethod.invoke(
-                                                        rt,
+                                                        reconciliation,
                                                         admission,
                                                         childSnap,
                                                         null,
@@ -5173,7 +5202,7 @@ class RuntimeLifecycleHardeningTest {
                 assertEquals(RunState.COMPLETED, childResult.terminalState());
                 assertTrue(rt.drain(Duration.ofSeconds(5)).drained());
             } finally {
-                rt.pendingChildPollHook = null;
+                rt.pendingChildPollHook(null);
                 releaseHook.countDown();
                 if (blocker != null) {
                     blocker.close();
@@ -5477,11 +5506,15 @@ class RuntimeLifecycleHardeningTest {
             assertEquals(JaErrorCode.INTERNAL_ERROR, cause.errorCode());
             assertEquals(RunState.COMPLETED, baseStore.findRun(childKey).orElseThrow().state());
 
+            java.lang.reflect.Field waitCoordField =
+                    DefaultSubRunExecutor.class.getDeclaredField("waitCoordinator");
+            waitCoordField.setAccessible(true);
+            Object waitCoordinator = waitCoordField.get(rtA.subRunExecutor());
             java.lang.reflect.Field activeField =
-                    DefaultSubRunExecutor.class.getDeclaredField("activeChildren");
+                    waitCoordinator.getClass().getDeclaredField("activeChildren");
             activeField.setAccessible(true);
             @SuppressWarnings("unchecked")
-            Map<RunKey, ?> activeChildren = (Map<RunKey, ?>) activeField.get(rtA.subRunExecutor());
+            Map<RunKey, ?> activeChildren = (Map<RunKey, ?>) activeField.get(waitCoordinator);
             assertFalse(activeChildren.containsKey(childKey));
         }
     }

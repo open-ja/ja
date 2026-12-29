@@ -712,6 +712,72 @@ public final class JdbcRunDao {
                 JdbcValues.getNullableInstantMs(row, "completed_at_ms"));
     }
 
+    /** Copies a {@link StoredRun} replacing only the mutable transition fields. */
+    public static StoredRun copyRun(
+            StoredRun base,
+            RunState state,
+            ExecutionPhase phase,
+            long revision,
+            ExecutionFence fence,
+            String firstEntryId,
+            String finalEntryId,
+            RunAccounting accounting,
+            String errorCode,
+            String errorMessage,
+            JsonObject terminalResultJson,
+            Instant updatedAt,
+            Instant completedAt) {
+        return new StoredRun(
+                base.key(),
+                state,
+                phase,
+                revision,
+                fence,
+                firstEntryId,
+                finalEntryId,
+                base.profile(),
+                accounting,
+                base.outputContractId(),
+                base.outputContractFingerprint(),
+                base.parentSessionId(),
+                base.parentRunId(),
+                base.subrunDepth(),
+                errorCode,
+                errorMessage,
+                terminalResultJson,
+                base.createdAt(),
+                updatedAt,
+                completedAt,
+                base.cancellation());
+    }
+
+    /** Builds the initial persisted {@link StoredRun} binding the start fence and first entry id. */
+    public static StoredRun withStartBinding(
+            StoredRun incoming, ExecutionFence fence, String firstEntryId, Instant now) {
+        return new StoredRun(
+                incoming.key(),
+                incoming.state(),
+                incoming.phase(),
+                incoming.revision(),
+                fence,
+                firstEntryId,
+                incoming.finalEntryId(),
+                incoming.profile(),
+                incoming.accounting(),
+                incoming.outputContractId(),
+                incoming.outputContractFingerprint(),
+                incoming.parentSessionId(),
+                incoming.parentRunId(),
+                incoming.subrunDepth(),
+                incoming.errorCode(),
+                incoming.errorMessage(),
+                incoming.terminalResultJson(),
+                incoming.createdAt(),
+                now,
+                incoming.completedAt(),
+                incoming.cancellation());
+    }
+
     /** Stored idempotency binding pairing a request fingerprint with its run id. */
     public record OperationBinding(String requestFingerprint, String runId) {
     }

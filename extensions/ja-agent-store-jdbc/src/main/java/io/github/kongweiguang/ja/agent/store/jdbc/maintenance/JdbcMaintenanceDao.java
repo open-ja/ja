@@ -3,8 +3,12 @@ package io.github.kongweiguang.ja.agent.store.jdbc.maintenance;
 
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
+import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcValues;
+import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcRunDao;
+import io.github.kongweiguang.ja.agent.store.jdbc.execution.JdbcToolIntentDao;
 import io.github.kongweiguang.ja.agent.store.jdbc.session.JdbcSessionDao;
+import io.github.kongweiguang.ja.agent.store.jdbc.suspension.JdbcSuspensionDao;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -12,8 +16,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * JDBC DAO for paginated administrative session listing across single or all tenant partitions.
@@ -26,6 +32,8 @@ import java.util.Objects;
  * @author kongweiguang
  */
 public final class JdbcMaintenanceDao {
+    private static final int MAX_RETENTION_PAGE_SIZE = 256;
+
     private static final String SELECT_COLUMNS =
             "tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, "
                     + "title, metadata_json, created_at_ms, updated_at_ms, archived_at_ms";
@@ -172,6 +180,69 @@ public final class JdbcMaintenanceDao {
             }
         }
         return List.copyOf(page);
+    }
+
+    /**
+     * Purges up to {@code batchSize} archived sessions strictly older than {@code cutoff}, locking
+     * candidates in canonical {@code keyOrder} to prevent deadlocks with child admission.
+     */
+    public RetentionBatchResult purgeArchivedSessionsBefore(
+            Connection connection,
+            Instant cutoff,
+            int batchSize,
+            boolean forUpdate,
+            Comparator<SessionKey> keyOrder,
+            JdbcRunDao runDao,
+            JdbcSuspensionDao suspensionDao,
+            JdbcToolIntentDao intentDao) throws SQLException {
+        int inspected = 0;
+        int purged = 0;
+        int skipped = 0;
+        ArchivedSessionCursor cursor = null;
+        while (purged < batchSize) {
+            int remaining = batchSize - purged;
+            int pageSize = Math.min(remaining, MAX_RETENTION_PAGE_SIZE);
+            List<ArchivedSessionCursor> page =
+                    findArchivedSessionsPage(connection, cutoff, cursor, pageSize);
+            if (page.isEmpty()) {
+                break;
+            }
+            ArchivedSessionCursor pageEnd = page.getLast();
+            if (cursor != null && cursor.equals(pageEnd)) {
+                break;
+            }
+            List<SessionKey> candidates = new ArrayList<>(page.size());
+            for (ArchivedSessionCursor entry : page) {
+                candidates.add(entry.sessionKey());
+            }
+            candidates.sort(keyOrder);
+            for (SessionKey candidate : candidates) {
+                inspected++;
+                Optional<SessionSnapshot> locked = sessionDao.lock(connection, candidate, forUpdate);
+                if (locked.isEmpty()) {
+                    skipped++;
+                    continue;
+                }
+                SessionSnapshot session = locked.get();
+                if (session.archivedAt() == null
+                        || !session.archivedAt().isBefore(cutoff)
+                        || session.activeRunId() != null
+                        || runDao.hasNonTerminalRun(connection, candidate)
+                        || suspensionDao.hasNonTerminalSuspension(connection, candidate)
+                        || intentDao.hasOutcomeUnknownForSession(connection, candidate)
+                        || runDao.hasBlockedChildOutsideSession(connection, candidate, cutoff)) {
+                    skipped++;
+                    continue;
+                }
+                sessionDao.delete(connection, candidate);
+                purged++;
+            }
+            if (page.size() < pageSize) {
+                break;
+            }
+            cursor = pageEnd;
+        }
+        return new RetentionBatchResult(inspected, purged, skipped);
     }
 
     /**

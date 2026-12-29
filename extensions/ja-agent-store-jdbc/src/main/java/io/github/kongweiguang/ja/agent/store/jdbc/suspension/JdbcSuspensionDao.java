@@ -4,20 +4,26 @@ package io.github.kongweiguang.ja.agent.store.jdbc.suspension;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
+import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcValues;
+import io.github.kongweiguang.ja.agent.suspension.ApprovalAnswer;
+import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
+import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionAnswer;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -32,6 +38,9 @@ import java.util.Optional;
  * @author kongweiguang
  */
 public final class JdbcSuspensionDao {
+    /** Reserved actor identity accepted for trusted clock-driven suspension expirations. */
+    public static final String SYSTEM_EXPIRY_ACTOR = "system:expiry";
+
     private static final String SELECT_BATCH_COLUMNS =
             "tenant_id, user_id, session_id, run_id, batch_id, revision, suspension_state, "
                     + "created_at_ms, ready_at_ms";
@@ -440,6 +449,198 @@ public final class JdbcSuspensionDao {
                 row.getString("actor"),
                 row.getString("operation_key"),
                 JdbcValues.getNullableInstantMs(row, "decided_at_ms"));
+    }
+
+    /**
+     * Validates and applies one suspension submission or clock-driven expiry under the caller's
+     * {@code ja_session -> ja_run} row lock.
+     */
+    public SuspensionSubmitResult submit(
+            Connection connection,
+            RunKey runKey,
+            String batchId,
+            SuspensionSubmission submission,
+            Instant now,
+            boolean forUpdate) throws SQLException {
+        SuspensionBatch batch = findBatch(connection, runKey, batchId, forUpdate)
+                .orElseThrow(() -> JaException.suspensionConflict(
+                        "Unknown suspension batch: " + batchId));
+
+        for (SuspensionItem existing : batch.items()) {
+            if (submission.operationKey().equals(existing.operationKey())) {
+                if (existing.itemId().equals(submission.itemId())
+                        && Objects.equals(existing.answer(), submission.answer())
+                        && Objects.equals(existing.actor(), submission.actor())) {
+                    return new SuspensionSubmitResult(batch, existing, true, false);
+                }
+                throw JaException.suspensionConflict(
+                        "Operation key '" + submission.operationKey()
+                                + "' was already used with different submission payload");
+            }
+        }
+
+        if (batch.state() != SuspensionState.OPEN) {
+            throw JaException.suspensionConflict(
+                    "Suspension batch '" + batchId
+                            + "' is not accepting submissions in state " + batch.state());
+        }
+        if (submission.expectedRevision() != batch.revision()) {
+            throw JaException.suspensionConflict(
+                    "Suspension batch revision conflict: expected "
+                            + submission.expectedRevision()
+                            + " but actual is " + batch.revision());
+        }
+
+        int targetIndex = -1;
+        for (int index = 0; index < batch.items().size(); index++) {
+            if (batch.items().get(index).itemId().equals(submission.itemId())) {
+                targetIndex = index;
+                break;
+            }
+        }
+        if (targetIndex < 0) {
+            throw JaException.suspensionConflict(
+                    "Unknown suspension item '" + submission.itemId()
+                            + "' in batch " + batchId);
+        }
+
+        SuspensionItem current = batch.items().get(targetIndex);
+        if (current.isResolved()) {
+            throw JaException.suspensionConflict(
+                    "Suspension item '" + current.itemId() + "' is already resolved as "
+                            + current.state());
+        }
+        SuspensionAnswer answer = submission.answer();
+        if (answer.kind() != current.kind()) {
+            throw JaException.invalidArgument(
+                    "Answer kind " + answer.kind() + " does not match item request kind "
+                            + current.kind());
+        }
+
+        Instant effectiveExpiry = current.effectiveExpiresAt();
+        boolean expired = effectiveExpiry != null && !effectiveExpiry.isAfter(now);
+        boolean isExpiryActor = SYSTEM_EXPIRY_ACTOR.equals(submission.actor());
+        if (expired && !isExpiryActor) {
+            throw JaException.suspensionExpired(
+                    "Suspension item '" + current.itemId() + "' expired at "
+                            + effectiveExpiry);
+        }
+        if (!expired && isExpiryActor) {
+            throw JaException.suspensionConflict(
+                    "Cannot expire suspension item '" + current.itemId() + "' before "
+                            + effectiveExpiry);
+        }
+
+        ItemState nextItemState;
+        if (expired) {
+            nextItemState = ItemState.EXPIRED;
+        } else if (answer instanceof ApprovalAnswer approval) {
+            nextItemState = approval.approved() ? ItemState.ANSWERED : ItemState.DENIED;
+        } else if (answer instanceof InputSubmission || answer instanceof ChildWaitResult) {
+            nextItemState = ItemState.ANSWERED;
+        } else {
+            throw JaException.internalError(
+                    "Unsupported suspension answer type: " + answer.getClass().getName(), null);
+        }
+
+        current.state().transitionTo(nextItemState);
+        Instant decidedAt = now.truncatedTo(ChronoUnit.MILLIS);
+        SuspensionItem updatedItem = new SuspensionItem(
+                current.itemId(),
+                current.ordinal(),
+                current.intentId(),
+                current.request(),
+                current.expiresAt(),
+                nextItemState,
+                answer,
+                submission.actor(),
+                submission.operationKey(),
+                decidedAt);
+
+        List<SuspensionItem> updatedItems = new ArrayList<>(batch.items());
+        updatedItems.set(targetIndex, updatedItem);
+        boolean allResolved = updatedItems.stream().allMatch(SuspensionItem::isResolved);
+        SuspensionState nextBatchState = allResolved ? SuspensionState.READY : SuspensionState.OPEN;
+        Instant readyAt = allResolved ? decidedAt : batch.readyAt();
+        SuspensionBatch updatedBatch = new SuspensionBatch(
+                batch.batchId(),
+                batch.run(),
+                Math.addExact(batch.revision(), 1L),
+                nextBatchState,
+                updatedItems,
+                batch.createdAt(),
+                readyAt);
+
+        updateItem(connection, runKey, batchId, updatedItem, decidedAt);
+        updateBatch(connection, updatedBatch, decidedAt);
+        return new SuspensionSubmitResult(updatedBatch, updatedItem, false, allResolved);
+    }
+
+    /** Cancels one non-terminal suspension batch and all of its {@code PENDING} items in place. */
+    public SuspensionBatch cancelBatch(
+            Connection connection, SuspensionBatch batch, String actor, Instant now)
+            throws SQLException {
+        List<SuspensionItem> cancelledItems = new ArrayList<>(batch.items().size());
+        for (SuspensionItem item : batch.items()) {
+            if (item.state() == ItemState.PENDING) {
+                SuspensionItem cancelled = new SuspensionItem(
+                        item.itemId(),
+                        item.ordinal(),
+                        item.intentId(),
+                        item.request(),
+                        item.expiresAt(),
+                        ItemState.CANCELLED,
+                        item.answer(),
+                        actor != null && !actor.isBlank() ? actor : item.actor(),
+                        item.operationKey(),
+                        now);
+                updateItem(connection, batch.run(), batch.batchId(), cancelled, now);
+                cancelledItems.add(cancelled);
+            } else {
+                cancelledItems.add(item);
+            }
+        }
+        SuspensionBatch cancelledBatch = new SuspensionBatch(
+                batch.batchId(),
+                batch.run(),
+                Math.addExact(batch.revision(), 1L),
+                SuspensionState.CANCELLED,
+                cancelledItems,
+                batch.createdAt(),
+                batch.readyAt());
+        updateBatch(connection, cancelledBatch, now);
+        return cancelledBatch;
+    }
+
+    /** Cancels every non-terminal ({@code OPEN} or {@code READY}) batch owned by {@code runKey}. */
+    public void cancelAllOpen(
+            Connection connection, RunKey runKey, String actor, Instant now, boolean forUpdate)
+            throws SQLException {
+        for (SuspensionBatch batch : findOpenOrReadyForRun(connection, runKey, forUpdate)) {
+            cancelBatch(connection, batch, actor, now);
+        }
+    }
+
+    /** Loads and transitions a {@code READY} suspension batch to {@code CONSUMED} without writing yet. */
+    public SuspensionBatch prepareConsumeReadyBatch(
+            Connection connection, RunKey runKey, String batchId, boolean forUpdate)
+            throws SQLException {
+        SuspensionBatch suspension = findBatch(connection, runKey, batchId, forUpdate)
+                .orElseThrow(() -> JaException.suspensionConflict(
+                        "Suspension batch '" + batchId + "' must be READY before consumption"));
+        if (suspension.state() != SuspensionState.READY) {
+            throw JaException.suspensionConflict(
+                    "Suspension batch '" + batchId + "' must be READY before consumption");
+        }
+        suspension.state().transitionTo(SuspensionState.CONSUMED);
+        return new SuspensionBatch(
+                suspension.batchId(),
+                suspension.run(),
+                Math.addExact(suspension.revision(), 1L),
+                SuspensionState.CONSUMED,
+                suspension.items(),
+                suspension.createdAt(),
+                suspension.readyAt());
     }
 
     /** Lightweight header projection fetched before hydrating child items in ordinal order. */

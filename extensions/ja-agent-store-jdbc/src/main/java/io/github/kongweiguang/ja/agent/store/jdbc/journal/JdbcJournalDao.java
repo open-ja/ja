@@ -2,9 +2,12 @@
 package io.github.kongweiguang.ja.agent.store.jdbc.journal;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
+import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.store.CancellationIntent;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcValues;
 import java.sql.Connection;
@@ -106,6 +109,23 @@ public final class JdbcJournalDao {
             }
         }
         return new AppendResult(cursor, List.copyOf(appended));
+    }
+
+    /** Appends the durable milestone event for a cancellation request or convergence. */
+    public void appendCancelEvent(
+            Connection connection,
+            RunKey runKey,
+            CancellationIntent intent,
+            String eventType,
+            RunState targetState,
+            Instant now) throws SQLException {
+        JsonObject payload = JsonObject.builder()
+                .put("operationKey", intent.operationKey())
+                .put("actor", intent.actor())
+                .put("reason", intent.reason())
+                .put("state", targetState.name())
+                .build();
+        append(connection, runKey, List.of(new JournalEventDraft(eventType, null, payload)), now);
     }
 
     /** Outcome of one journal append containing the updated watermark and exact appended rows. */

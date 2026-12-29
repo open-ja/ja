@@ -2,6 +2,7 @@
 package io.github.kongweiguang.ja.agent.store.jdbc.execution;
 
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
+import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.agent.store.jdbc.JdbcValues;
@@ -103,5 +104,62 @@ public final class JdbcCheckpointDao {
             JdbcValues.bindRunKey(statement, 1, runKey);
             statement.executeUpdate();
         }
+    }
+
+    /** Advances the stored checkpoint revision while preserving its existing accounting snapshot. */
+    public RunCheckpoint advanceRevision(
+            Connection connection, RunKey runKey, long nextRevision, Instant now)
+            throws SQLException {
+        return advanceRevision(connection, runKey, nextRevision, now, null);
+    }
+
+    /**
+     * Advances the stored checkpoint revision and atomically aligns its tool-call accounting so
+     * recovery's budget baseline matches the run row committed in the same transaction.
+     */
+    public RunCheckpoint advanceRevision(
+            Connection connection,
+            RunKey runKey,
+            long nextRevision,
+            Instant now,
+            RunAccounting accounting) throws SQLException {
+        Optional<RunCheckpoint> current = find(connection, runKey);
+        if (current.isEmpty()) {
+            return null;
+        }
+        RunCheckpoint existing = current.get();
+        RunCheckpoint advanced = new RunCheckpoint(
+                existing.key(),
+                nextRevision,
+                existing.phase(),
+                existing.turnIndex(),
+                existing.expectedTipEntryId(),
+                existing.assistantEntryId(),
+                existing.batchId(),
+                existing.profile(),
+                existing.turn(),
+                accounting == null ? existing.accounting() : accounting,
+                existing.output(),
+                existing.queues());
+        upsert(connection, advanced, now);
+        return advanced;
+    }
+
+    /** Returns the supplied checkpoint with accounting aligned to its enclosing run commit. */
+    public static RunCheckpoint withAccounting(
+            RunCheckpoint checkpoint, RunAccounting accounting) {
+        return new RunCheckpoint(
+                checkpoint.key(),
+                checkpoint.revision(),
+                checkpoint.phase(),
+                checkpoint.turnIndex(),
+                checkpoint.expectedTipEntryId(),
+                checkpoint.assistantEntryId(),
+                checkpoint.batchId(),
+                checkpoint.profile(),
+                checkpoint.turn(),
+                accounting,
+                checkpoint.output(),
+                checkpoint.queues());
     }
 }
