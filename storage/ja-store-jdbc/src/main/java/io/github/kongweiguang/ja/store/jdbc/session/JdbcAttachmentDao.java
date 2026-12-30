@@ -203,13 +203,6 @@ public final class JdbcAttachmentDao {
         }
     }
 
-    /** Validates entry attachment references without inserting any binary payloads. */
-    public void validateEntryReferences(
-            Connection connection, SessionKey key, List<SessionEntry> batchEntries)
-            throws SQLException {
-        validateAndInsert(connection, key, batchEntries, List.of(), Instant.EPOCH);
-    }
-
     /**
      * Loads a full stored attachment payload scoped by session and attachment identity, verifying
      * byte length and SHA-256 integrity through {@link StoredAttachment}.
@@ -278,8 +271,9 @@ public final class JdbcAttachmentDao {
                 statement.setString(11, ref.sha256());
                 statement.setString(12, storageKeys.get(index));
                 statement.setLong(13, now.toEpochMilli());
-                statement.executeUpdate();
+                statement.addBatch();
             }
+            statement.executeBatch();
         }
     }
 

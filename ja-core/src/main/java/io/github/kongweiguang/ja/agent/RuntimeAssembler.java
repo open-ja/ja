@@ -7,6 +7,7 @@ import io.github.kongweiguang.ja.agent.context.ContextManager;
 import io.github.kongweiguang.ja.agent.context.ContextPolicy;
 import io.github.kongweiguang.ja.agent.context.PromptSection;
 import io.github.kongweiguang.ja.agent.context.TokenEstimator;
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.EventDeliveryOptions;
 import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
@@ -60,6 +61,7 @@ import io.github.kongweiguang.ja.agent.subrun.WaitSubtasksTool;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.suspension.AskUserTool;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionService;
+import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
@@ -68,6 +70,9 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchTool;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -96,6 +101,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -134,7 +141,7 @@ final class RuntimeAssembler {
             ToolCatalog baseTools, List<AgentMiddleware> middlewares,
             List<ToolGuardrail> guardrails, List<InputGuardrail> inputGuardrails,
             List<OutputGuardrail> outputGuardrails, int maxOutputGuardRetries,
-            List<ContextContributor> contextContributors,
+            List<ContextContributor> contextContributors, Duration contributorTimeout,
             TurnPlanner turnPlanner, ModelRouter modelRouter, CostEstimator costEstimator,
             CostPolicy costPolicy, ExecutionTraceBridge traceBridge,
             OperationalMetrics operationalMetrics, Duration ttftTimeout, AgentStore store,
@@ -148,6 +155,7 @@ final class RuntimeAssembler {
             PromptCachePolicy promptCachePolicy, ExecutionAdmissionPolicy admissionPolicy,
             ExecutionAdmission executionAdmission, PendingQueuePolicy pendingQueuePolicy,
             QueueDrainMode steeringMode, QueueDrainMode followUpMode, int maxTurns,
+            ToolSearchOptions toolSearchOptions,
             ToolOutputProjector toolOutputProjector, ToolOutputStore toolOutputStore,
             ThinkingLevel thinkingLevel,
             JsonSchemaValidator schemaValidator, ApprovalPolicy approvalPolicy, Clock clock,
@@ -257,7 +265,7 @@ final class RuntimeAssembler {
                     middlewares,
                     modelRouter,
                     budgetReserver,
-                    null);
+                    contributorTimeout);
         }
 
         /** Returns whether {@code runKey} is already terminal or absent for fallback sequence cleanup. */
@@ -318,6 +326,10 @@ final class RuntimeAssembler {
             List<OutputGuardrail> outputGuardrails = List.copyOf(builder.outputGuardrails);
             int maxOutputGuardRetries = builder.maxOutputGuardRetries;
             List<ContextContributor> contextContributors = List.copyOf(builder.contextContributors);
+            Duration contributorTimeout = builder.contributorTimeout;
+            ToolSearchOptions toolSearchOptions = builder.toolSearchOptions;
+            ConcurrentMap<RunKey, List<ToolSearchCandidate>> activeDeferredCandidates =
+                    new ConcurrentHashMap<>();
             TurnPlanner turnPlanner = builder.turnPlanner;
             ModelRouter modelRouter = builder.modelRouter == null
                     ? FallbackModelRouter.defaults()
@@ -385,7 +397,13 @@ final class RuntimeAssembler {
                     maxSubscriptionLifetime);
             boolean ownsEventDelivery = builder.eventDelivery == null;
             EventDelivery eventDelivery = ownsEventDelivery
-                    ? new EventDelivery(store, store, liveEventChannel, wireCodec, deliveryOptions, streamEpoch)
+                    ? new EventDelivery(
+                            store,
+                            store,
+                            liveEventChannel,
+                            new DefaultWireEventTranslator(wireCodec),
+                            deliveryOptions,
+                            streamEpoch)
                     : builder.eventDelivery;
             if (ownsEventDelivery) {
                 createdEventDelivery = eventDelivery;
@@ -437,12 +455,6 @@ final class RuntimeAssembler {
             int maxCachedSessions = builder.maxCachedSessions;
             Duration shutdownTimeout = builder.shutdownTimeout;
             Duration executingClaimLease = builder.executingClaimLease;
-
-            ExtensionRegistry extensionRegistry = new ExtensionRegistry();
-            createdExtensionRegistry = extensionRegistry;
-            for (AgentExtension extension : builder.extensions) {
-                extensionRegistry.register(extension);
-            }
 
             ExecutorService executor = Executors.newThreadPerTaskExecutor(
                     Thread.ofVirtual().name("ja-run-", 0L).factory());
@@ -551,7 +563,21 @@ final class RuntimeAssembler {
                     resolvedInstanceId,
                     executingClaimLease);
             ToolCatalog baseTools = buildFrozenBaseTools(
-                    builder, store, subRunExecutor, subRunBridge, toolOutputStore);
+                    builder,
+                    store,
+                    subRunExecutor,
+                    subRunBridge,
+                    toolOutputStore,
+                    toolSearchOptions,
+                    activeDeferredCandidates);
+            // Seed base tool and prompt section names before registering extensions so startup and
+            // live refreshes validate against base definitions atomically without a race window.
+            ExtensionRegistry extensionRegistry = new ExtensionRegistry(
+                    extractToolNames(baseTools), extractPromptSectionNames(basePromptSections));
+            createdExtensionRegistry = extensionRegistry;
+            for (AgentExtension extension : builder.extensions) {
+                extensionRegistry.register(extension);
+            }
             extensionRegistry.currentToolCatalog(baseTools);
             extensionRegistry.currentPromptSections(basePromptSections);
 
@@ -633,7 +659,7 @@ final class RuntimeAssembler {
                     middlewares,
                     modelRouter,
                     null,
-                    null);
+                    contributorTimeout);
             RunEngine runEngine = new RunEngine(
                     new RunEngine.Dependencies(
                             store,
@@ -665,7 +691,15 @@ final class RuntimeAssembler {
                             toolOutputProjector,
                             outputGuardrails,
                             maxOutputGuardRetries,
-                            leaseScheduler),
+                            leaseScheduler,
+                            toolSearchOptions,
+                            (runKey, candidates) -> {
+                                if (candidates == null || candidates.isEmpty()) {
+                                    activeDeferredCandidates.remove(runKey);
+                                } else {
+                                    activeDeferredCandidates.put(runKey, List.copyOf(candidates));
+                                }
+                            }),
                     ttftTimeout,
                     operationalMetrics);
             RunDispatcher runDispatcher = new RunDispatcher(
@@ -755,14 +789,16 @@ final class RuntimeAssembler {
                     credentialResolver, systemPrompt, basePromptSections, profiles,
                     defaultProfileId, profileResolver, profileCeiling, extensionRegistry,
                     baseTools, middlewares, guardrails, inputGuardrails,
-                    outputGuardrails, maxOutputGuardRetries, contextContributors, turnPlanner,
+                    outputGuardrails, maxOutputGuardRetries, contextContributors,
+                    contributorTimeout, turnPlanner,
                     modelRouter, costEstimator, costPolicy, traceBridge, operationalMetrics,
                     ttftTimeout, store, liveEventChannel, streamEpoch, journalPollInterval,
                     maxSubscriptionLifetime, wireCodec, eventDelivery, ownsEventDelivery,
                     contextBudget, contextPolicy, tokenEstimator, maxTokens, temperature,
                     compactionStrategy, defaultBudget, toolExecutionPolicy, loopGuardPolicy,
                     promptCachePolicy, admissionPolicy, executionAdmission, pendingQueuePolicy,
-                    steeringMode, followUpMode, maxTurns, toolOutputProjector, toolOutputStore,
+                    steeringMode, followUpMode, maxTurns, toolSearchOptions,
+                    toolOutputProjector, toolOutputStore,
                     thinkingLevel,
                     schemaValidator, approvalPolicy, clock, attachmentLimits, attachmentPolicy,
                     outputContracts, subRunPolicy, builder.enableAskUserTool,
@@ -858,13 +894,25 @@ final class RuntimeAssembler {
             AgentStore store,
             DefaultSubRunExecutor subRunExecutor,
             RuntimeSubRunBridge subRunBridge,
-            ToolOutputStore toolOutputStore) {
+            ToolOutputStore toolOutputStore,
+            ToolSearchOptions toolSearchOptions,
+            ConcurrentMap<RunKey, List<ToolSearchCandidate>> activeDeferredCandidates) {
         ToolCatalog catalog = builder.tools.copy();
         if (builder.enableAskUserTool && catalog.find(AskUserTool.TOOL_NAME).isEmpty()) {
             catalog.register(AskUserTool.instance());
         }
         if (toolOutputStore != null && catalog.find(ReadToolOutputTool.TOOL_NAME).isEmpty()) {
             catalog.register(new ReadToolOutputTool(toolOutputStore));
+        }
+        if (toolSearchOptions.enabled()) {
+            if (catalog.find(ToolSearchTool.TOOL_NAME).isPresent()) {
+                throw JaException.invalidArgument(
+                        "Tool name '" + ToolSearchTool.TOOL_NAME
+                                + "' is reserved when deferred tool search is enabled");
+            }
+            catalog.register(new ToolSearchTool(
+                    toolSearchOptions,
+                    key -> activeDeferredCandidates.getOrDefault(key, List.of())));
         }
         if (builder.enableSubtaskTool) {
             catalog.register(new DelegateSubtaskTool(
@@ -874,6 +922,31 @@ final class RuntimeAssembler {
             catalog.register(new CancelSubtaskTool(subRunExecutor, store));
         }
         return catalog.freeze();
+    }
+
+    /** Extracts all registered tool names from a frozen base catalog for collision checks. */
+    private static Set<String> extractToolNames(ToolCatalog catalog) {
+        List<AgentTool> registered = catalog.tools();
+        if (registered.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> names = new HashSet<>(registered.size());
+        for (AgentTool tool : registered) {
+            names.add(tool.definition().name());
+        }
+        return Set.copyOf(names);
+    }
+
+    /** Extracts all base prompt section names for extension collision validation. */
+    private static Set<String> extractPromptSectionNames(List<PromptSection> sections) {
+        if (sections.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> names = new HashSet<>(sections.size());
+        for (PromptSection section : sections) {
+            names.add(section.name());
+        }
+        return Set.copyOf(names);
     }
 
     private static List<PromptSection> sortedPromptSections(List<PromptSection> sections) {

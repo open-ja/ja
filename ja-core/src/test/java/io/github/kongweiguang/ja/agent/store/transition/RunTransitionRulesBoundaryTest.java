@@ -15,6 +15,7 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.profile.RunProfile;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
+import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
@@ -164,6 +165,39 @@ class RunTransitionRulesBoundaryTest {
         assertEquals("run.cancelled", RunTransitionRules.EVENT_RUN_CANCELLED);
     }
 
+    /** Verifies evaluateRenew fails closed if CANCEL_REQUESTED lacks a durable CancellationIntent. */
+    @Test
+    void evaluateRenewFailsClosedWhenCancelRequestedLacksCancellationIntent() {
+        ExecutionFence fence = new ExecutionFence("owner-1", 1L, T0.plusSeconds(30));
+        StoredRun invalidCancelRequested = new StoredRun(
+                RUN_KEY,
+                RunState.CANCEL_REQUESTED,
+                ExecutionPhase.EXECUTE_TOOLS,
+                1L,
+                fence,
+                null,
+                null,
+                PROFILE,
+                RunAccounting.ZERO,
+                null,
+                null,
+                null,
+                null,
+                0,
+                null,
+                null,
+                null,
+                T0,
+                T0,
+                null,
+                null);
+        JaException error = assertThrows(
+                JaException.class,
+                () -> RunTransitionRules.evaluateRenew(
+                        invalidCancelRequested, fence, T0, T0.plusSeconds(60)));
+        assertEquals(JaErrorCode.PROTOCOL_ERROR, error.errorCode());
+    }
+
     /** Verifies P1-14: OperationalMetrics.noop() returns a stable safe no-op implementation. */
     @Test
     void operationalMetricsNoopIsSafeAndShared() {
@@ -217,7 +251,8 @@ class RunTransitionRulesBoundaryTest {
                 null,
                 null,
                 null,
-                false);
+                false,
+                null);
         assertNull(noTtft.ttftTimeout());
 
         assertThrows(

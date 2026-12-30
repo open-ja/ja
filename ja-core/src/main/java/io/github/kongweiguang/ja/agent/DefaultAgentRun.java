@@ -25,6 +25,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
+import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
@@ -35,12 +37,15 @@ import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -67,6 +72,8 @@ import org.slf4j.LoggerFactory;
 final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     private static final Logger LOGGER = LoggerFactory.getLogger(DefaultAgentRun.class);
     private static final int MAX_DIAGNOSTIC_CHARS = 256;
+    private static final Set<String> JOURNAL_ONLY_MILESTONES =
+            Set.of("tool.batch_prepared", "tool.batch_committed");
 
     /** Session-owned command boundary for run-scoped enqueueing and atomic queue selection. */
     interface CommandHandler {
@@ -129,7 +136,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     private volatile Runnable liveSequenceTerminalReleaser;
     private volatile LiveEventPublisher liveEnvelopePublisher;
     private final Object publishLock = new Object();
-    private final Map<String, Long> pendingCommittedCursors = new HashMap<>();
+    private final Map<String, Deque<Long>> pendingCommittedCursors = new HashMap<>();
     private final Object observerLock = new Object();
     private final List<ObservedSubscription> observedSubscriptions = new ArrayList<>();
     private final List<ObservedSubscription> detachedSubscriptions = new ArrayList<>();
@@ -807,8 +814,13 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     }
 
     /**
-     * Records committed journal cursors for milestone event types that are emitted immediately
-     * after store commit so live delivery envelopes support O(1) cursor deduplication.
+     * Records committed journal cursors for every persisted milestone event so live delivery
+     * envelopes attach exact {@code journalCursor} coordinates for O(1) replay deduplication.
+     *
+     * <p>Tool-scoped milestones ({@code tool.execution_end}, {@code tool.outcome_unknown},
+     * {@code tool.outcome_resolved}) are keyed by {@code eventType:toolCallId} whenever the
+     * committed payload carries a non-blank {@code toolCallId} so parallel tool completions match
+     * deterministically; all other milestones are queued in FIFO order per {@code eventType}.
      */
     @Override
     public void onCommittedEvents(List<JournalEvent> appendedEvents) {
@@ -816,18 +828,17 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             return;
         }
         synchronized (publishLock) {
+            if (terminalOutcomeClaimed.get()) {
+                return;
+            }
             for (JournalEvent journalEvent : appendedEvents) {
-                String type = journalEvent.eventType();
-                if ("run.started".equals(type)
-                        || "suspension.opened".equals(type)
-                        || "run.suspended".equals(type)
-                        || "run.paused".equals(type)
-                        || "run.completed".equals(type)
-                        || "run.cancelled".equals(type)
-                        || "run.failed".equals(type)
-                        || "message.end".equals(type)) {
-                    pendingCommittedCursors.put(type, journalEvent.cursor());
+                if (journalEvent == null || JOURNAL_ONLY_MILESTONES.contains(journalEvent.eventType())) {
+                    continue;
                 }
+                String key = pendingCursorKey(journalEvent);
+                pendingCommittedCursors
+                        .computeIfAbsent(key, ignored -> new ArrayDeque<>())
+                        .addLast(journalEvent.cursor());
             }
         }
     }
@@ -921,6 +932,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             }
         }
         synchronized (publishLock) {
+            pendingCommittedCursors.clear();
             events.complete(terminalEvent, typedResult);
         }
         return true;
@@ -954,6 +966,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             }
         }
         synchronized (publishLock) {
+            pendingCommittedCursors.clear();
             events.fail(error);
         }
     }
@@ -1087,7 +1100,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     private void publishToLiveChannel(AgentEvent event, Long explicitJournalCursor) {
         Long journalCursor;
         if (explicitJournalCursor != null) {
-            clearPendingCommittedCursor(event);
+            clearPendingCommittedCursor(event, explicitJournalCursor);
             journalCursor = explicitJournalCursor;
         } else {
             journalCursor = takePendingCommittedCursor(event);
@@ -1114,34 +1127,94 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     }
 
     /**
-     * Pops the committed journal cursor matching {@code event}, checking {@code eventType:toolCallId}
-     * first for parallel tool milestones before falling back to {@code eventType}.
-     * Caller must hold {@link #publishLock}.
+     * Pops the earliest committed journal cursor matching {@code event}, checking
+     * {@code eventType:toolCallId} first for parallel tool milestones before falling back to
+     * FIFO {@code eventType} ordering. Caller must hold {@link #publishLock}.
      */
     private Long takePendingCommittedCursor(AgentEvent event) {
         String eventType = AgentEvent.eventType(event);
         String toolCallId = extractEventToolCallId(event);
         if (toolCallId != null) {
-            Long keyed = pendingCommittedCursors.remove(eventType + ":" + toolCallId);
+            Long keyed = pollPendingCursor(eventType + ":" + toolCallId);
             if (keyed != null) {
                 return keyed;
             }
         }
-        return pendingCommittedCursors.remove(eventType);
+        return pollPendingCursor(eventType);
     }
 
     /**
-     * Removes any stale queued cursor matching {@code event} when an explicit transactional cursor
-     * supersedes it so subsequent events never inherit an obsolete cursor.
+     * Removes only the matching queued cursor when an explicit transactional cursor is supplied,
+     * preserving unrelated older or sibling cursors queued for the same event type.
      * Caller must hold {@link #publishLock}.
      */
-    private void clearPendingCommittedCursor(AgentEvent event) {
+    private void clearPendingCommittedCursor(AgentEvent event, Long explicitJournalCursor) {
         String eventType = AgentEvent.eventType(event);
         String toolCallId = extractEventToolCallId(event);
-        if (toolCallId != null) {
-            pendingCommittedCursors.remove(eventType + ":" + toolCallId);
+        if (toolCallId != null
+                && removePendingCursor(eventType + ":" + toolCallId, explicitJournalCursor)) {
+            return;
         }
-        pendingCommittedCursors.remove(eventType);
+        removePendingCursor(eventType, explicitJournalCursor);
+    }
+
+    /** Returns the total number of queued uncommitted live cursors for diagnostics and tests. */
+    int pendingCommittedCursorCount() {
+        synchronized (publishLock) {
+            int total = 0;
+            for (Deque<Long> cursors : pendingCommittedCursors.values()) {
+                total += cursors.size();
+            }
+            return total;
+        }
+    }
+
+    /** Pops the head cursor from one pending key and prunes empty buckets. */
+    private Long pollPendingCursor(String key) {
+        Deque<Long> cursors = pendingCommittedCursors.get(key);
+        if (cursors == null) {
+            return null;
+        }
+        Long cursor = cursors.pollFirst();
+        if (cursors.isEmpty()) {
+            pendingCommittedCursors.remove(key);
+        }
+        return cursor;
+    }
+
+    /** Removes only the exact explicit cursor if queued without discarding older entries. */
+    private boolean removePendingCursor(String key, Long explicitJournalCursor) {
+        Deque<Long> cursors = pendingCommittedCursors.get(key);
+        if (cursors == null) {
+            return false;
+        }
+        boolean removed = cursors.removeFirstOccurrence(explicitJournalCursor);
+        if (cursors.isEmpty()) {
+            pendingCommittedCursors.remove(key);
+        }
+        return removed;
+    }
+
+    /** Computes the pending-cursor bucket key for one committed journal milestone. */
+    private static String pendingCursorKey(JournalEvent journalEvent) {
+        String eventType = journalEvent.eventType();
+        String toolCallId = extractJournalToolCallId(journalEvent);
+        return toolCallId != null ? eventType + ":" + toolCallId : eventType;
+    }
+
+    /** Extracts non-blank {@code toolCallId} from tool-scoped journal payloads, or {@code null}. */
+    private static String extractJournalToolCallId(JournalEvent journalEvent) {
+        String eventType = journalEvent.eventType();
+        if (!"tool.execution_end".equals(eventType)
+                && !"tool.outcome_unknown".equals(eventType)
+                && !"tool.outcome_resolved".equals(eventType)) {
+            return null;
+        }
+        JsonValue value = journalEvent.payload().get("toolCallId");
+        if (value instanceof JsonString string && !string.value().isBlank()) {
+            return string.value();
+        }
+        return null;
     }
 
     /** Extracts {@code toolCallId} for tool-scoped milestone events, or {@code null} otherwise. */
@@ -1149,6 +1222,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
         return switch (event) {
             case AgentEvent.ToolExecutionEnd end -> end.toolCallId();
             case AgentEvent.ToolOutcomeUnknown unknown -> unknown.toolCallId();
+            case AgentEvent.ToolOutcomeResolved resolved -> resolved.toolCallId();
             default -> null;
         };
     }

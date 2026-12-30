@@ -57,6 +57,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -286,6 +287,7 @@ public final class AgentRuntime implements AutoCloseable {
     public List<OutputGuardrail> outputGuardrails() { return rt.outputGuardrails(); }
     public int maxOutputGuardRetries() { return rt.maxOutputGuardRetries(); }
     public List<ContextContributor> contextContributors() { return rt.contextContributors(); }
+    public Duration contributorTimeout() { return rt.contributorTimeout(); }
     public Optional<TurnPlanner> turnPlanner() { return Optional.ofNullable(rt.turnPlanner()); }
     public ModelRouter modelRouter() { return rt.modelRouter(); }
     public CostEstimator costEstimator() { return rt.costEstimator(); }
@@ -318,6 +320,7 @@ public final class AgentRuntime implements AutoCloseable {
     public QueueDrainMode steeringMode() { return rt.steeringMode(); }
     public QueueDrainMode followUpMode() { return rt.followUpMode(); }
     public int maxTurns() { return rt.maxTurns(); }
+    public ToolSearchOptions toolSearchOptions() { return rt.toolSearchOptions(); }
     public ToolOutputProjector toolOutputProjector() { return rt.toolOutputProjector(); }
     public ToolOutputStore toolOutputStore() { return rt.toolOutputStore(); }
     public ThinkingLevel thinkingLevel() { return rt.thinkingLevel(); }

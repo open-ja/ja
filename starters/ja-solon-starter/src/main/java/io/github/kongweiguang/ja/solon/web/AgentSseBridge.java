@@ -5,6 +5,7 @@ import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.delivery.DeliverySubscription;
 import io.github.kongweiguang.ja.agent.delivery.EventSink;
+import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.WireFrame;
 import io.github.kongweiguang.ja.agent.run.AgentRun;
 import io.github.kongweiguang.ja.agent.run.RunKey;
@@ -37,7 +38,7 @@ public class AgentSseBridge implements AutoCloseable {
     private final EventDelivery delivery;
     private final Duration heartbeatInterval;
     private final Duration maxTimeout;
-    private final Set<DeliverySubscription> subscriptions = ConcurrentHashMap.newKeySet();
+    private final Set<SseEmitterEventSink> activeSinks = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
 
     /** Creates a bridge using the shared delivery engine, default heartbeat, and default max timeout. */
@@ -85,6 +86,15 @@ public class AgentSseBridge implements AutoCloseable {
         return bridge(runKey, EventDelivery.parseCursor(lastEventId), timeout);
     }
 
+    /**
+     * Bridges a run identified by {@code runKey} using a custom {@link WireEventTranslator} and a
+     * raw {@code Last-Event-ID} header.
+     */
+    public SseEmitter bridge(
+            RunKey runKey, String lastEventId, Duration timeout, WireEventTranslator translator) {
+        return bridge(runKey, EventDelivery.parseCursor(lastEventId), timeout, translator);
+    }
+
     /** Bridges an active {@link AgentRun} using a raw {@code Last-Event-ID} header. */
     public SseEmitter bridge(AgentRun<?> run, String lastEventId, Duration timeout) {
         Objects.requireNonNull(run, "run");
@@ -92,12 +102,45 @@ public class AgentSseBridge implements AutoCloseable {
     }
 
     /**
-     * Bridges a run identified by {@code runKey} from an explicit dual-channel {@link DeliveryCursor}.
+     * Bridges an active {@link AgentRun} using a custom {@link WireEventTranslator} and a raw
+     * {@code Last-Event-ID} header.
+     */
+    public SseEmitter bridge(
+            AgentRun<?> run, String lastEventId, Duration timeout, WireEventTranslator translator) {
+        Objects.requireNonNull(run, "run");
+        return bridge(run.runKey(), EventDelivery.parseCursor(lastEventId), timeout, translator);
+    }
+
+    /**
+     * Bridges a run identified by {@code runKey} from an explicit dual-channel
+     * {@link DeliveryCursor} using the delivery engine's default wire translator.
      *
      * <p>The returned emitter owns only its subscription; client disconnect, timeout, or transport
      * error detaches the observer while leaving the run unaffected.
      */
     public SseEmitter bridge(RunKey runKey, DeliveryCursor cursor, Duration timeout) {
+        return openBridge(runKey, cursor, timeout, null);
+    }
+
+    /**
+     * Bridges a run identified by {@code runKey} from an explicit dual-channel
+     * {@link DeliveryCursor} using a per-connection {@link WireEventTranslator}.
+     *
+     * <p>Validates {@code translator} eagerly before allocating an emitter so invalid calls never
+     * leak subscriptions or container callbacks.
+     */
+    public SseEmitter bridge(
+            RunKey runKey, DeliveryCursor cursor, Duration timeout, WireEventTranslator translator) {
+        Objects.requireNonNull(translator, "translator");
+        return openBridge(runKey, cursor, timeout, translator);
+    }
+
+    /**
+     * Allocates a Solon {@link SseEmitter}, registers disconnect/timeout/error hooks, and opens a
+     * core {@link EventDelivery} subscription with either the default or supplied translator.
+     */
+    private SseEmitter openBridge(
+            RunKey runKey, DeliveryCursor cursor, Duration timeout, WireEventTranslator translator) {
         Objects.requireNonNull(runKey, "runKey");
         requirePositive(timeout, "timeout");
         if (closed.get()) {
@@ -105,18 +148,36 @@ public class AgentSseBridge implements AutoCloseable {
         }
         Duration effectiveTimeout = clampTimeout(timeout);
         SseEmitter emitter = createEmitter(effectiveTimeout);
-        SseEmitterEventSink sink = new SseEmitterEventSink(emitter, subscriptions);
+        DeliveryCursor effectiveCursor = cursor != null ? cursor : DeliveryCursor.START;
+        SseEmitterEventSink sink = new SseEmitterEventSink(emitter);
+        activeSinks.add(sink);
+        if (closed.get()) {
+            sink.detach();
+            throw new IllegalStateException("AgentSseBridge is closed");
+        }
         emitter.onCompletion(sink::detach);
-        emitter.onTimeout(sink::detach);
+        emitter.onTimeout(() -> {
+            sink.detach();
+            emitter.complete();
+        });
         emitter.onError(error -> sink.detach());
 
-        DeliverySubscription subscription = delivery.open(
-                runKey,
-                cursor != null ? cursor : DeliveryCursor.START,
-                sink,
-                effectiveTimeout,
-                heartbeatInterval);
-        sink.attach(subscription);
+        try {
+            DeliverySubscription subscription = translator == null
+                    ? delivery.open(
+                            runKey, effectiveCursor, sink, effectiveTimeout, heartbeatInterval)
+                    : delivery.open(
+                            runKey,
+                            effectiveCursor,
+                            sink,
+                            effectiveTimeout,
+                            heartbeatInterval,
+                            translator);
+            sink.attach(subscription);
+        } catch (RuntimeException | Error error) {
+            sink.detach();
+            throw error;
+        }
         if (closed.get()) {
             sink.detach();
             throw new IllegalStateException("AgentSseBridge is closed");
@@ -136,7 +197,7 @@ public class AgentSseBridge implements AutoCloseable {
 
     /** Returns the number of currently tracked active delivery subscriptions. */
     int activeConnectionCount() {
-        return subscriptions.size();
+        return activeSinks.size();
     }
 
     /** Detaches every active observer subscription without cancelling any background run. */
@@ -145,10 +206,10 @@ public class AgentSseBridge implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        for (DeliverySubscription subscription : Set.copyOf(subscriptions)) {
-            subscription.close();
-        }
-        subscriptions.clear();
+        // Detach sinks rather than closing subscriptions alone so in-flight terminal callbacks
+        // can never fire on emitters after close() returns.
+        activeSinks.forEach(SseEmitterEventSink::detach);
+        activeSinks.clear();
     }
 
     /** Converts large durations without throwing arithmetic overflow. */
@@ -170,74 +231,100 @@ public class AgentSseBridge implements AutoCloseable {
     }
 
     /** Adapts core {@link WireFrame} writes and terminal signals onto one Solon {@link SseEmitter}. */
-    private static final class SseEmitterEventSink implements EventSink {
+    private final class SseEmitterEventSink implements EventSink {
         private final SseEmitter emitter;
-        private final Set<DeliverySubscription> registry;
         private final AtomicBoolean finished = new AtomicBoolean();
         private final AtomicReference<DeliverySubscription> subscriptionRef = new AtomicReference<>();
 
-        /** Captures the emitter and owning bridge registry for leak-free detachment. */
-        private SseEmitterEventSink(SseEmitter emitter, Set<DeliverySubscription> registry) {
+        /** Captures the emitter bound to this subscription sink. */
+        private SseEmitterEventSink(SseEmitter emitter) {
             this.emitter = emitter;
-            this.registry = registry;
         }
 
-        /** Binds the subscription handle, closing it immediately if the emitter already detached. */
+        /** Binds the subscription handle, closing it immediately if detached or closed concurrently. */
         private void attach(DeliverySubscription subscription) {
-            registry.add(subscription);
-            subscriptionRef.set(subscription);
-            if (finished.get()) {
+            if (!subscriptionRef.compareAndSet(null, subscription)
+                    || finished.get()
+                    || closed.get()) {
+                subscription.close();
                 detach();
             }
         }
 
-        /** Detaches and closes only the observer subscription; never touches the underlying run. */
-        private void detach() {
-            finished.set(true);
+        /**
+         * Idempotently marks this sink finished, removes it from {@link #activeSinks}, and closes
+         * only the observer subscription; never touches the underlying run.
+         */
+        private boolean detach() {
+            boolean first = finished.compareAndSet(false, true);
+            activeSinks.remove(this);
             DeliverySubscription subscription = subscriptionRef.getAndSet(null);
             if (subscription != null) {
-                registry.remove(subscription);
                 subscription.close();
             }
+            return first;
         }
 
-        /** Translates a single serialized wire frame into a Solon {@link SseEvent}. */
+        /**
+         * Translates a single serialized wire frame into a Solon {@link SseEvent} while preserving
+         * every {@link WireFrame.Kind} framing variant without double-quoting raw payloads.
+         */
         @Override
         public void send(WireFrame frame) throws IOException {
             if (finished.get()) {
                 return;
             }
-            SseEvent event = new SseEvent()
-                    .name(frame.event())
-                    .data(frame.data());
+            SseEvent event = new SseEvent();
+            switch (frame.kind()) {
+                case NAMED_EVENT -> {
+                    event.name(frame.event()).data(frame.data());
+                    appendMetadata(event, frame);
+                }
+                case DATA, RAW_DATA -> {
+                    // Solon SseEvent.data(Object) writes raw text without JSON-quoting sentinels like [DONE].
+                    event.data(frame.data());
+                    appendMetadata(event, frame);
+                }
+                case COMMENT -> event.comment(frame.data());
+                default -> throw new IllegalStateException(
+                        "Unsupported WireFrame.Kind: " + frame.kind());
+            }
+            try {
+                emitter.send(event);
+            } catch (IOException error) {
+                detach();
+                throw error;
+            } catch (IllegalStateException error) {
+                detach();
+                throw new IOException("SSE emitter is already completed", error);
+            } catch (RuntimeException error) {
+                detach();
+                throw error;
+            }
+        }
+
+        /** Appends optional {@code id:} and {@code retry:} fields shared by data-bearing frames. */
+        private static void appendMetadata(SseEvent event, WireFrame frame) {
             if (frame.id() != null && !frame.id().isBlank()) {
                 event.id(frame.id());
             }
             if (frame.retryMs() > 0L) {
                 event.retry(frame.retryMs());
             }
-            try {
-                emitter.send(event);
-            } catch (IOException | RuntimeException error) {
-                detach();
-                throw error;
-            }
         }
 
-        /** Completes the emitter and removes its subscription exactly once. */
+        /** Completes the emitter and removes its subscription at most once. */
         @Override
         public void complete() {
-            if (finished.compareAndSet(false, true)) {
-                detach();
+            if (detach()) {
                 emitter.complete();
             }
         }
 
-        /** Reports transport failure and completes the emitter exactly once. */
+        /** Reports transport failure and completes the emitter at most once. */
         @Override
         public void fail(Throwable error) {
-            if (finished.compareAndSet(false, true)) {
-                detach();
+            if (detach()) {
                 emitter.error(error);
                 if (!emitter.isCompleted()) {
                     emitter.complete();

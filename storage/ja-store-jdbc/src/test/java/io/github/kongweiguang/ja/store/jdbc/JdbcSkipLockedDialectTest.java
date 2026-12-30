@@ -3,11 +3,13 @@ package io.github.kongweiguang.ja.store.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.store.jdbc.execution.JdbcRunDao;
 import io.github.kongweiguang.ja.store.jdbc.session.JdbcSessionDao;
@@ -44,7 +46,7 @@ class JdbcSkipLockedDialectTest {
 
         assertTrue(JdbcDialect.fromProductName("PostgreSQL").supportsSkipLocked());
         assertTrue(JdbcDialect.fromProductName("MySQL").supportsSkipLocked());
-        assertTrue(JdbcDialect.fromProductName("MariaDB").supportsSkipLocked());
+        assertThrows(SessionStorageException.class, () -> JdbcDialect.fromProductName("MariaDB"));
         assertFalse(JdbcDialect.fromProductName("H2").supportsSkipLocked());
     }
 

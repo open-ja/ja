@@ -8,11 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.AgentSession;
 import io.github.kongweiguang.ja.agent.extension.ExtensionRegistry;
-import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
-import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.delivery.DeliverySubscription;
+import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
+import io.github.kongweiguang.ja.agent.delivery.EventDeliveryOptions;
 import io.github.kongweiguang.ja.agent.delivery.EventSink;
+import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
 import io.github.kongweiguang.ja.agent.delivery.WireFrame;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.extension.AgentExtension;
@@ -34,6 +36,7 @@ import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -59,7 +62,12 @@ class DeliveryAndDiagnosticsTest {
         InMemoryAgentStore store = new InMemoryAgentStore();
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
         AgentEventWireCodec codec = new AgentEventWireCodec(Phase9TestFixtures.jsonCodec());
-        EventDelivery delivery = new EventDelivery(store, channel, codec, 2, 42L);
+        EventDeliveryOptions deliveryOptions = new EventDeliveryOptions(
+                2,
+                EventDelivery.DEFAULT_REPLAY_PAGE_SIZE,
+                EventDeliveryOptions.DEFAULT_JOURNAL_POLL_INTERVAL,
+                EventDeliveryOptions.DEFAULT_HEARTBEAT_INTERVAL,
+                EventDeliveryOptions.DEFAULT_MAX_SUBSCRIPTION_LIFETIME);
         RunKey runKey = RunKey.of(new SessionKey("t", "u", "stream-s"), "run-stream");
 
         List<WireFrame> frames = new CopyOnWriteArrayList<>();
@@ -82,12 +90,19 @@ class DeliveryAndDiagnosticsTest {
 
         // Reconnecting with a stale streamEpoch emits explicit stream.gap.
         DeliveryCursor staleEpochCursor = new DeliveryCursor(0L, 7L, 3L);
-        try (DeliverySubscription sub = delivery.open(
-                runKey,
-                staleEpochCursor,
-                recordingSink,
-                Duration.ofSeconds(2L),
-                Duration.ofSeconds(1L))) {
+        try (EventDelivery delivery = new EventDelivery(
+                store,
+                store,
+                channel,
+                new DefaultWireEventTranslator(codec),
+                deliveryOptions,
+                42L);
+                DeliverySubscription sub = delivery.open(
+                        runKey,
+                        staleEpochCursor,
+                        recordingSink,
+                        Duration.ofSeconds(2L),
+                        Duration.ofSeconds(1L))) {
             Phase9TestFixtures.awaitUntil(
                     "stream.gap frame emitted",
                     () -> frames.stream().anyMatch(f -> "stream.gap".equals(f.event())));
@@ -233,7 +248,7 @@ class DeliveryAndDiagnosticsTest {
             }
         };
 
-        ExtensionRegistry registry = new ExtensionRegistry();
+        ExtensionRegistry registry = new ExtensionRegistry(Set.of(), Set.of());
         registry.register(ownedExt);
         registry.register(borrowedExt);
         ToolCatalog before = registry.currentToolCatalog(new ToolCatalog().freeze());

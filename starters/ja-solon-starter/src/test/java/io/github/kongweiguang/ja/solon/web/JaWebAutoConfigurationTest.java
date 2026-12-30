@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.kongweiguang.ja.agent.AgentRuntime;
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
+import io.github.kongweiguang.ja.agent.delivery.EventDeliveryOptions;
 import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.run.RunKey;
@@ -56,11 +58,13 @@ class JaWebAutoConfigurationTest {
     /** Host-defined AgentSseBridge wins over the starter default. */
     @Test
     void customBridgeTakesPrecedence() {
+        InMemoryAgentStore store = new InMemoryAgentStore();
         EventDelivery customDelivery = new EventDelivery(
-                new InMemoryAgentStore(),
+                store,
+                store,
                 new InMemoryLiveEventChannel(),
-                new AgentEventWireCodec(new JacksonJsonCodec()),
-                64,
+                new DefaultWireEventTranslator(new AgentEventWireCodec(new JacksonJsonCodec())),
+                EventDeliveryOptions.defaults(),
                 777L);
         try (AgentSseBridge custom = new AgentSseBridge(customDelivery, Duration.ofSeconds(5L))) {
             Props props = new Props();

@@ -6,9 +6,9 @@
 
 Legacy `ja.agent.store.*` and `OBSOLETE_ROUTING_PROPERTIES` have been removed. Storage resolution priority when no custom `AgentStore` bean is declared: **`JDBC > LOCAL > EPHEMERAL`**.
 
-Both starters mirror `Ja*AutoConfiguration` and all 22 `Ja*Properties` classes 1:1:
-- **Spring Boot (`ja-spring-boot-starter`)**: `io.github.kongweiguang.ja.spring.*` (`JaHealthIndicator`, `AgentSseBridge`).
-- **Solon (`ja-solon-starter`)**: `io.github.kongweiguang.ja.solon.*` (`JaSolonPlugin`, `solon-web-sse` `AgentSseBridge`).
+Both starters mirror `Ja*AutoConfiguration` (including `JaToolSearchAutoConfiguration` and `JaProtocolAutoConfiguration`) and **25** `Ja*Properties` classes 1:1 (including `JaContextProperties`, `JaProtocolProperties`, `JaToolSearchProperties`):
+- **Spring Boot (`ja-spring-boot-starter`)**: `io.github.kongweiguang.ja.spring.*` (`JaHealthIndicator`, `AgentSseBridge`, optional `ProtocolSseBridge`).
+- **Solon (`ja-solon-starter`)**: `io.github.kongweiguang.ja.solon.*` (`JaSolonPlugin`, `solon-web-sse` `AgentSseBridge`, optional `ProtocolSseBridge`).
 
 ```yaml
 ja:
@@ -39,6 +39,19 @@ ja:
         enabled: false # auto-wires stateless BlobToolOutputStore when persistent AttachmentBlobStore exists
         max-bytes: 65536
         max-lines: 2000
+    tool-search:
+      enabled: false # enables deferred tool discovery (tool_search + Bm25ToolSearchStrategy)
+      default-limit: 8
+      max-limit: 20
+    context:
+      contributor-timeout: 5s # per-turn ContextContributor timeout for external memory backends
+    protocol:
+      enabled: true # auto-wires ProtocolAdapterRegistry & ProtocolSseBridge when ja-protocol is on classpath
+      include-reasoning: true
+      include-usage: true
+      emit-tool-results-as-text: false
+      allow-remote-media-urls: false # fail-closed SSRF protection
+      max-inline-bytes: 20971520 # 20 MiB inline base64 cap
     blob:
       s3:
         enabled: false
@@ -134,4 +147,5 @@ Use `org.noear.solon.web.sse.SseEmitter` (optional `org.noear:solon-web-sse:4.1.
 - `Last-Event-ID` format: dual cursor `journalCursor:streamEpoch:liveSequence` (or plain non-negative journal sequence). Wire frames carry `deliveryMode: REPLAY | LIVE`.
 - On `event: stream.gap`, fetch a fresh run snapshot and reconnect.
 - Disconnecting or timing out an SSE connection **never** aborts the background `AgentRun`.
+- When `ja-protocol` is on the classpath, both starters auto-configure `ProtocolAdapterRegistry` and `ProtocolSseBridge` (applying `adapter.contentType(true)` and `adapter.responseHeaders(true)`, such as `x-vercel-ai-ui-message-stream: v1`, automatically without forcing any default HTTP routes). For custom translators, `AgentSseBridge` also exposes the 4-arg `bridge(runKey, lastEventId, timeout, WireEventTranslator)`.
 - Spring Boot Actuator exposes **`JaHealthIndicator`** (`io.github.kongweiguang.ja.spring.actuator.JaHealthIndicator`) reflecting `RuntimeState`.

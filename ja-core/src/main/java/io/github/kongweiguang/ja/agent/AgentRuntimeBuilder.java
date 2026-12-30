@@ -45,6 +45,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -102,6 +103,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     final List<OutputGuardrail> outputGuardrails = new ArrayList<>();
     int maxOutputGuardRetries = DEFAULT_MAX_OUTPUT_GUARD_RETRIES;
     final List<ContextContributor> contextContributors = new ArrayList<>();
+    Duration contributorTimeout;
     TurnPlanner turnPlanner;
     ModelRouter modelRouter;
     CostEstimator costEstimator;
@@ -134,6 +136,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     QueueDrainMode steeringMode = QueueDrainMode.ONE_AT_A_TIME;
     QueueDrainMode followUpMode = QueueDrainMode.ONE_AT_A_TIME;
     int maxTurns = Integer.MAX_VALUE;
+    ToolSearchOptions toolSearchOptions = ToolSearchOptions.disabled();
     ToolOutputProjector toolOutputProjector = new DefaultToolOutputProjector();
     boolean customToolOutputProjector;
     ToolOutputStore toolOutputStore;
@@ -191,6 +194,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
         executingClaimLease = value.executingClaimLease();
         maxSubscriptionLifetime = value.sseMaxTimeout();
         ttftTimeout = value.ttftTimeout();
+        contributorTimeout = value.contributorTimeout();
         return self();
     }
 
@@ -357,6 +361,30 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
     /** Registers a dynamic token-budgeted context contributor. */
     public B contextContributor(ContextContributor value) {
         contextContributors.add(Objects.requireNonNull(value, "contextContributor"));
+        return self();
+    }
+
+    /**
+     * Sets an optional positive timeout applied to each {@link ContextContributor} invocation
+     * during turn planning ({@code null} retains the default five-second ceiling).
+     */
+    public B contributorTimeout(Duration value) {
+        if (value != null && (value.isZero() || value.isNegative())) {
+            throw JaException.invalidArgument("contributorTimeout must be positive");
+        }
+        contributorTimeout = value;
+        return self();
+    }
+
+    /**
+     * Configures deferred tool search options for on-demand discovery of deferred tools.
+     *
+     * <p>Defaults to {@link ToolSearchOptions#disabled()}. When enabled and at least one
+     * authorized deferred tool is present on a turn, {@code tool_search} is exposed in the
+     * stable eager prefix and discovered tools append in discovery order.
+     */
+    public B toolSearch(ToolSearchOptions value) {
+        toolSearchOptions = Objects.requireNonNull(value, "toolSearchOptions");
         return self();
     }
 

@@ -160,7 +160,8 @@ class AgentEventWireCodecAndSettingsTest {
                 null,
                 null,
                 null,
-                false);
+                false,
+                null);
         assertNull(canonical.temperature());
         assertEquals(OkHttpTransportOptions.defaults(), canonical.httpOptions());
     }

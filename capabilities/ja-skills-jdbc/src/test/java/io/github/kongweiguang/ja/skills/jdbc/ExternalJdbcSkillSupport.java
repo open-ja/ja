@@ -39,11 +39,11 @@ final class ExternalJdbcSkillSupport {
         boolean mysql;
         try (Connection connection = dataSource.getConnection()) {
             String product = connection.getMetaData().getDatabaseProductName();
-            mysql = JdbcSkillSchema.isMysqlFamily(product);
+            mysql = JdbcSkillSchema.isMysql(product);
             if (settings.dialect() != null) {
                 String expected = settings.dialect().trim().toUpperCase(Locale.ROOT);
                 if ("MYSQL".equals(expected)) {
-                    assertTrue(mysql, "Expected MySQL/MariaDB product but got: " + product);
+                    assertTrue(mysql, "Expected MySQL product but got: " + product);
                 } else if ("POSTGRESQL".equals(expected)) {
                     assertTrue(
                             product != null && product.toLowerCase(Locale.ROOT).contains("postgres"),
@@ -78,7 +78,7 @@ final class ExternalJdbcSkillSupport {
         }
     }
 
-    /** Opened external DataSource paired with whether the target database is MySQL/MariaDB. */
+    /** Opened external DataSource paired with whether the target database is MySQL 8+. */
     record OpenedDatabase(DataSource dataSource, boolean mysql) {
     }
 

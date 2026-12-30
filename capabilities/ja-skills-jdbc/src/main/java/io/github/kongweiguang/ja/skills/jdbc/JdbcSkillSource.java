@@ -122,8 +122,7 @@ public final class JdbcSkillSource implements SkillSource {
             }
             return List.copyOf(result);
         } catch (SQLException error) {
-            throw new SkillSourceException(
-                    JdbcSkillSchema.safeSqlMessage("list skills for " + sourceId, error), error);
+            throw JdbcSkillSchema.storageException("list skills for " + sourceId, error);
         }
     }
 
@@ -162,9 +161,7 @@ public final class JdbcSkillSource implements SkillSource {
                 }
             }
         } catch (SQLException error) {
-            throw new SkillSourceException(
-                    JdbcSkillSchema.safeSqlMessage("load skill '" + validName + "' for " + sourceId, error),
-                    error);
+            throw JdbcSkillSchema.storageException("load skill '" + validName + "' for " + sourceId, error);
         }
     }
 

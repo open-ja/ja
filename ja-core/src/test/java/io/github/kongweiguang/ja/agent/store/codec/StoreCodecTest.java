@@ -29,6 +29,7 @@ import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.store.CancellationIntent;
+import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
@@ -74,7 +75,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests verifying Wave 2A JSON codec round-trips and legacy-JSON backward compatibility.
+ * Unit tests verifying strict canonical JSON codec round-trips and fail-closed validation.
  *
  * @author kongweiguang
  */
@@ -185,9 +186,9 @@ class StoreCodecTest {
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(badTemp));
     }
 
-    /** Verifies {@code RunBudget.costPolicy} round-trips and defaults to {@code TRACK_IF_AVAILABLE}. */
+    /** Verifies {@code RunBudget.costPolicy} round-trips and rejects absent or unknown values. */
     @Test
-    void runBudgetCostPolicyRoundTripAndDefault() {
+    void runBudgetCostPolicyRoundTripAndRequiredValidation() {
         RunBudget budget = RunBudget.builder()
                 .maxCost(new MoneyAmount(new BigDecimal("1.50"), "USD"))
                 .costPolicy(CostPolicy.REQUIRE_PRICING)
@@ -196,16 +197,16 @@ class StoreCodecTest {
         assertEquals("REQUIRE_PRICING", json.getString("costPolicy"));
         assertEquals(CostPolicy.REQUIRE_PRICING, StoreRecordCodec.runBudgetFromJson(json).costPolicy());
 
-        JsonObject legacy = withoutKeys(json, "costPolicy");
-        assertEquals(CostPolicy.TRACK_IF_AVAILABLE, StoreRecordCodec.runBudgetFromJson(legacy).costPolicy());
+        JsonObject missing = withoutKeys(json, "costPolicy");
+        assertThrows(JaException.class, () -> StoreRecordCodec.runBudgetFromJson(missing));
 
         JsonObject invalid = withField(json, "costPolicy", new JsonString("UNKNOWN_POLICY"));
         assertThrows(JaException.class, () -> StoreRecordCodec.runBudgetFromJson(invalid));
     }
 
-    /** Verifies all {@code ToolOrigin} variants round-trip standalone and inside {@code ToolIntent}. */
+    /** Verifies {@code ToolOrigin}, top-level {@code projectedResult}, and fail-closed missing {@code origin}. */
     @Test
-    void toolOriginAndToolIntentRoundTripAndLegacyFallback() {
+    void toolOriginProjectedResultAndToolIntentFailClosed() {
         for (ToolOrigin origin : List.of(
                 ToolOrigin.local(),
                 ToolOrigin.extension("workspace-ext"),
@@ -220,15 +221,102 @@ class StoreCodecTest {
 
         RunKey runKey = RunKey.of(new SessionKey("t", "u", "s"), "r1");
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing-srv", "refund");
+        ToolResult rawResult = ToolResult.text("full receipt");
+        ToolResult projected = ToolResult.text("safe bounded summary");
         ToolIntent intent = new ToolIntent(
                 runKey, "b1", 0, "tc-1", "custom_alias", JsonObject.empty(), "fp-1",
-                ReplayPolicy.NEVER, "ek-1", ToolIntentState.PREPARED, 0, 1L,
-                null, null, null, T0, mcpOrigin, null);
+                ReplayPolicy.NEVER, "ek-1", ToolIntentState.SUCCEEDED, 1, 1L,
+                rawResult, null, null, T0, mcpOrigin, projected);
         JsonObject encodedIntent = StoreRecordCodec.toolIntentToJson(intent);
-        assertEquals(mcpOrigin, StoreRecordCodec.toolIntentFromJson(encodedIntent).origin());
+        assertTrue(encodedIntent.containsKey("projectedResult"));
+        assertFalse(((JsonObject) encodedIntent.get("result")).containsKey("projectedResult"));
 
-        JsonObject legacyIntent = withoutKeys(encodedIntent, "origin");
-        assertEquals(ToolOrigin.local(), StoreRecordCodec.toolIntentFromJson(legacyIntent).origin());
+        ToolIntent decodedIntent = StoreRecordCodec.toolIntentFromJson(encodedIntent);
+        assertEquals(mcpOrigin, decodedIntent.origin());
+        assertEquals(rawResult, decodedIntent.result());
+        assertEquals(projected, decodedIntent.projectedResult());
+
+        JsonObject missingOrigin = withoutKeys(encodedIntent, "origin");
+        assertThrows(JaException.class, () -> StoreRecordCodec.toolIntentFromJson(missingOrigin));
+    }
+
+    /** Verifies canonical required fields fail closed when omitted from persisted JSON payloads. */
+    @Test
+    void requiredCanonicalCodecFieldsFailClosedWhenOmitted() {
+        SessionKey sessionKey = new SessionKey("t", "u", "strict-fields");
+        RunKey runKey = RunKey.of(sessionKey, "r-strict");
+        ModelRef model = ModelRef.mock("model");
+        RunProfile profile = RunProfile.defaults("p", model);
+        RunProfileSnapshot profileSnapshot = RunProfileSnapshot.fromProfile(
+                profile, "1.0", RunFingerprints.profile(profile), sessionKey);
+
+        JsonObject profileJson = StoreRecordCodec.runProfileSnapshotToJson(profileSnapshot);
+        assertThrows(
+                JaException.class,
+                () -> StoreRecordCodec.runProfileSnapshotFromJson(
+                        withoutKeys(profileJson, "approvalConstraints")));
+
+        JsonObject cacheJson = StoreRecordCodec.promptCachePolicyToJson(PromptCachePolicy.off());
+        assertThrows(
+                JaException.class,
+                () -> StoreRecordCodec.promptCachePolicyFromJson(
+                        withoutKeys(cacheJson, "stableToolPrefixCount")));
+
+        JsonObject subRunJson = StoreRecordCodec.subRunPolicyToJson(SubRunPolicy.defaults());
+        assertThrows(
+                JaException.class,
+                () -> StoreRecordCodec.subRunPolicyFromJson(
+                        withoutKeys(subRunJson, "forwardChildLiveEvents")));
+
+        TurnSnapshot turn = new TurnSnapshot(
+                0, "a-1", model, "fp", false, 0, Set.of("read"), true, Set.of("deferred"));
+        JsonObject turnJson = StoreRecordCodec.turnSnapshotToJson(turn);
+        assertEquals(turn, StoreRecordCodec.turnSnapshotFromJson(turnJson));
+        assertThrows(
+                JaException.class,
+                () -> StoreRecordCodec.turnSnapshotFromJson(
+                        withoutKeys(turnJson, "returnDirectRequested")));
+        assertThrows(
+                JaException.class,
+                () -> StoreRecordCodec.turnSnapshotFromJson(
+                        withoutKeys(turnJson, "deferredCandidateTools")));
+
+        RunCheckpoint checkpoint = new RunCheckpoint(
+                runKey, 1L, ExecutionPhase.CALL_MODEL, 0, null, null, null,
+                profileSnapshot, turn, RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of("tool_x"));
+        JsonObject checkpointJson = StoreRecordCodec.runCheckpointToJson(checkpoint);
+        assertEquals(List.of("tool_x"),
+                StoreRecordCodec.runCheckpointFromJson(checkpointJson).discoveredTools());
+        assertThrows(
+                JaException.class,
+                () -> StoreRecordCodec.runCheckpointFromJson(
+                        withoutKeys(checkpointJson, "discoveredTools")));
+    }
+
+    /** Verifies {@link JournalEventDraft} rejects streaming deltas and live-only events across all stores. */
+    @Test
+    void journalEventDraftRejectsStreamingAndLiveOnlyEvents() {
+        for (String forbidden : List.of(
+                "delta",
+                "token_delta",
+                "assistant.token_delta",
+                "token.delta",
+                "text_delta",
+                "text.delta",
+                "thinking_delta",
+                "thinking.delta",
+                "message_delta",
+                "message.delta",
+                "tool.execution_update",
+                "sub_run.event_forwarded")) {
+            assertThrows(
+                    JaException.class,
+                    () -> new JournalEventDraft(forbidden, null, JsonObject.empty()),
+                    () -> "Expected rejection for streaming event type: " + forbidden);
+        }
+        JournalEventDraft milestone = new JournalEventDraft("run.started", "e-1", JsonObject.empty());
+        assertEquals("run.started", milestone.eventType());
     }
 
     /** Verifies {@code CancellationIntent} round-trips standalone and inside {@code StoredRun}. */
@@ -306,7 +394,7 @@ class StoreCodecTest {
         RunCheckpoint checkpoint = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null,
                 snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.of(List.of()), run, checkpoint,
                 "op-compat", "req-fp", fence, List.of()));

@@ -106,7 +106,11 @@ public final class SessionStoreJson {
                 .build());
     }
 
-    /** Builds an atomic {@code run-commit} line capturing the exact delta of any {@code RunCommit}. */
+    /**
+     * Builds an atomic {@code run-commit} line capturing the exact delta of any {@code RunCommit},
+     * optionally embedding consumed durable command identifiers in the same JSONL record so
+     * truncated-tail recovery can never split a commit from its command consumption.
+     */
     public static String runCommitLine(
             SessionSnapshot snapshot,
             List<SessionEntry> entries,
@@ -118,7 +122,9 @@ public final class SessionStoreJson {
             List<SuspensionBatch> suspensions,
             List<JournalEvent> journalEvents,
             String resolutionOperationKey,
-            String resolutionFingerprint) {
+            String resolutionFingerprint,
+            List<String> consumedCommandIds,
+            Instant consumedAt) {
         JsonObject.Builder builder = JsonObject.builder()
                 .put("kind", "run-commit")
                 .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot))
@@ -132,6 +138,14 @@ public final class SessionStoreJson {
         }
         if (resolutionFingerprint != null) {
             builder.put("resolutionFingerprint", resolutionFingerprint);
+        }
+        if (consumedCommandIds != null && !consumedCommandIds.isEmpty()) {
+            List<JsonValue> ids = new ArrayList<>(consumedCommandIds.size());
+            for (String commandId : consumedCommandIds) {
+                ids.add(new JsonString(commandId));
+            }
+            builder.put("consumedCommandIds", JsonArray.of(ids));
+            builder.put("consumedAtMs", Objects.requireNonNull(consumedAt, "consumedAt").toEpochMilli());
         }
         putEntries(builder, entries);
         putAttachments(builder, attachments);
@@ -253,6 +267,15 @@ public final class SessionStoreJson {
             result.add(string.value());
         }
         return List.copyOf(result);
+    }
+
+    /** Decodes an optional string array field, returning an empty list when absent or null. */
+    public static List<String> optionalStringList(JsonObject object, String name) {
+        JsonValue value = object.get(name);
+        if (value == null || value instanceof JsonNull) {
+            return List.of();
+        }
+        return requiredStringList(object, name);
     }
 
     /** Reads a required exact long field from a parsed JSONL object. */

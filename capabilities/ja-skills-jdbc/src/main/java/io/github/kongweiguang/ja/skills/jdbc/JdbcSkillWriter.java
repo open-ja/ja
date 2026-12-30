@@ -9,7 +9,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Savepoint;
-import java.time.Instant;
+import java.time.Clock;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -43,12 +43,12 @@ public final class JdbcSkillWriter {
     private static final String MYSQL_UPSERT_SQL = """
             INSERT INTO ja_skill (
                 tenant_id, namespace, name, description, body, disable_model_invocation, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?) AS new_row
             ON DUPLICATE KEY UPDATE
-                description = VALUES(description),
-                body = VALUES(body),
-                disable_model_invocation = VALUES(disable_model_invocation),
-                updated_at_ms = VALUES(updated_at_ms)
+                description = new_row.description,
+                body = new_row.body,
+                disable_model_invocation = new_row.disable_model_invocation,
+                updated_at_ms = new_row.updated_at_ms
             """;
 
     private static final String H2_UPSERT_SQL = """
@@ -76,17 +76,24 @@ public final class JdbcSkillWriter {
 
     private final DataSource dataSource;
     private final SkillScope scope;
+    private final Clock clock;
     private final String sourceId;
 
-    /** Creates a writer bound to {@link SkillScope#DEFAULT}. */
+    /** Creates a writer bound to {@link SkillScope#DEFAULT} using {@link Clock#systemUTC()}. */
     public JdbcSkillWriter(DataSource dataSource) {
-        this(dataSource, SkillScope.DEFAULT);
+        this(dataSource, SkillScope.DEFAULT, Clock.systemUTC());
     }
 
-    /** Creates a writer bound to the given scope; mutations never affect other scopes. */
+    /** Creates a writer bound to the given scope using {@link Clock#systemUTC()}. */
     public JdbcSkillWriter(DataSource dataSource, SkillScope scope) {
+        this(dataSource, scope, Clock.systemUTC());
+    }
+
+    /** Creates a writer bound to the given scope and clock; mutations never affect other scopes. */
+    public JdbcSkillWriter(DataSource dataSource, SkillScope scope, Clock clock) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.scope = Objects.requireNonNull(scope, "scope");
+        this.clock = Objects.requireNonNull(clock, "clock");
         this.sourceId = JdbcSkillSource.sourceIdFor(scope);
     }
 
@@ -98,7 +105,7 @@ public final class JdbcSkillWriter {
     /**
      * Atomically inserts or updates a validated skill document within this writer's scope.
      *
-     * <p>Uses dialect-native atomic upserts for PostgreSQL, MySQL/MariaDB, and H2, falling back to
+     * <p>Uses dialect-native atomic upserts for PostgreSQL, MySQL 8+, and H2, falling back to
      * savepoint-protected update-then-insert on other dialects only for genuine unique violations.
      * Retries up to {@value #MAX_SAVE_ATTEMPTS} times on transient serialization or deadlock errors.
      *
@@ -109,7 +116,7 @@ public final class JdbcSkillWriter {
     public SkillDescriptor save(SkillDocument document) {
         Objects.requireNonNull(document, "document");
         SkillDescriptor input = document.descriptor();
-        long updatedAtMs = Instant.now().toEpochMilli();
+        long updatedAtMs = clock.instant().toEpochMilli();
         try (Connection connection = dataSource.getConnection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
@@ -134,9 +141,8 @@ public final class JdbcSkillWriter {
                 JdbcSkillSchema.restoreAutoCommitQuietly(connection, originalAutoCommit);
             }
         } catch (SQLException error) {
-            throw new SkillSourceException(
-                    JdbcSkillSchema.safeSqlMessage("save skill '" + input.name() + "' for " + sourceId, error),
-                    error);
+            throw JdbcSkillSchema.storageException(
+                    "save skill '" + input.name() + "' for " + sourceId, error);
         }
         throw new IllegalStateException("Unreachable save retry exit for skill '" + input.name() + "'");
     }
@@ -168,9 +174,8 @@ public final class JdbcSkillWriter {
                 JdbcSkillSchema.restoreAutoCommitQuietly(connection, originalAutoCommit);
             }
         } catch (SQLException error) {
-            throw new SkillSourceException(
-                    JdbcSkillSchema.safeSqlMessage("delete skill '" + validName + "' for " + sourceId, error),
-                    error);
+            throw JdbcSkillSchema.storageException(
+                    "delete skill '" + validName + "' for " + sourceId, error);
         }
     }
 
@@ -203,7 +208,7 @@ public final class JdbcSkillWriter {
         if (normalized.contains("postgres")) {
             return POSTGRES_UPSERT_SQL;
         }
-        if (JdbcSkillSchema.isMysqlFamily(productName)) {
+        if (JdbcSkillSchema.isMysql(productName)) {
             return MYSQL_UPSERT_SQL;
         }
         if (normalized.contains("h2")) {

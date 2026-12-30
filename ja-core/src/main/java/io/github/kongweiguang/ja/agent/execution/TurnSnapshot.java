@@ -9,8 +9,9 @@ import java.util.Set;
  *
  * <p>{@code attemptId}, {@code model}, {@code requestFingerprint}, and {@code executableTools} are
  * nullable prior to {@link ExecutionPhase#CALL_MODEL} so a turn can be initialized before planning
- * completes. Persisting {@code executableTools} and {@code returnDirectRequested} guarantees crash
- * recovery enforces the exact frozen turn allowlist and direct-return semantics.
+ * completes. Persisting {@code executableTools}, {@code returnDirectRequested}, and
+ * {@code deferredCandidateTools} guarantees crash recovery and HITL resume enforce the exact frozen
+ * turn allowlist, {@code TurnPlan} deferred search scope, and direct-return semantics.
  *
  * @author kongweiguang
  * @param turnIndex zero-based turn ordinal within the run
@@ -21,6 +22,8 @@ import java.util.Set;
  * @param overflowRecoveryAttempts number of overflow-compaction recovery attempts consumed in this turn
  * @param executableTools frozen turn-plan tool allowlist, or {@code null} when unrestricted
  * @param returnDirectRequested whether the committed tool batch requested direct return to the caller
+ * @param deferredCandidateTools frozen authorized and {@code TurnPlan}-filtered deferred tool names
+ *     visible to {@code tool_search} on this turn, empty when no deferred tools are in scope for this turn
  */
 public record TurnSnapshot(
         int turnIndex,
@@ -30,7 +33,8 @@ public record TurnSnapshot(
         boolean visibleOutputEmitted,
         int overflowRecoveryAttempts,
         Set<String> executableTools,
-        boolean returnDirectRequested) {
+        boolean returnDirectRequested,
+        Set<String> deferredCandidateTools) {
     /** Validates non-negative counters, rejects blank attempt ids, and defensively freezes tools. */
     public TurnSnapshot {
         if (turnIndex < 0) {
@@ -43,6 +47,9 @@ public record TurnSnapshot(
             throw new IllegalArgumentException("attemptId must not be blank");
         }
         executableTools = executableTools == null ? null : Set.copyOf(executableTools);
+        deferredCandidateTools = deferredCandidateTools == null || deferredCandidateTools.isEmpty()
+                ? Set.of()
+                : Set.copyOf(deferredCandidateTools);
     }
 
     /**
@@ -52,6 +59,6 @@ public record TurnSnapshot(
      * @return empty turn snapshot positioned at {@code turnIndex}
      */
     public static TurnSnapshot initial(int turnIndex) {
-        return new TurnSnapshot(turnIndex, null, null, null, false, 0, null, false);
+        return new TurnSnapshot(turnIndex, null, null, null, false, 0, null, false, Set.of());
     }
 }

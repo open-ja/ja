@@ -111,7 +111,7 @@ public final class LocalExecutionAdmission implements ExecutionAdmission {
         }
         CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
         Duration policyTimeout = policy.acquireTimeout();
-        boolean callerBound = maxWait != null && maxWait.compareTo(policyTimeout) < 0;
+        boolean callerBound = maxWait != null && maxWait.compareTo(policyTimeout) <= 0;
         Duration effectiveTimeout = callerBound ? maxWait : policyTimeout;
         long startNanos = System.nanoTime();
         long deadlineNanos = computeDeadlineNanos(effectiveTimeout);

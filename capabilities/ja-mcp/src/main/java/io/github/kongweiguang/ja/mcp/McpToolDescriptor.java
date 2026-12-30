@@ -12,8 +12,14 @@ import java.util.Objects;
  * @param name remote MCP tool name, retained unchanged for tools/call
  * @param description model-facing description; an omitted server description becomes empty text
  * @param inputSchema JSON Schema accepted by the remote tool
+ * @param annotations optional advisory tool annotations; {@code null} normalizes to
+ *     {@link McpToolAnnotations#empty()}
  */
-public record McpToolDescriptor(String name, String description, JsonObject inputSchema) {
+public record McpToolDescriptor(
+        String name,
+        String description,
+        JsonObject inputSchema,
+        McpToolAnnotations annotations) {
     /** Rejects incomplete descriptors before they enter the agent tool catalog. */
     public McpToolDescriptor {
         Objects.requireNonNull(name, "name");
@@ -22,5 +28,6 @@ public record McpToolDescriptor(String name, String description, JsonObject inpu
         }
         description = description == null ? "" : description;
         Objects.requireNonNull(inputSchema, "inputSchema");
+        annotations = annotations == null ? McpToolAnnotations.empty() : annotations;
     }
 }

@@ -193,13 +193,19 @@ class RedisExecutionAdmissionTest {
                     () -> admission.acquireRun("t1", null, Duration.ofMillis(20L)));
             assertEquals(JaErrorCode.BUDGET_EXCEEDED, budgetError.errorCode());
 
+            // Equal caller budget and policy timeout must consistently classify as BUDGET_EXCEEDED.
+            JaException equalBudgetError = assertThrows(
+                    JaException.class,
+                    () -> admission.acquireRun("t1", null, policy.acquireTimeout()));
+            assertEquals(JaErrorCode.BUDGET_EXCEEDED, equalBudgetError.errorCode());
+
             JaException timeoutError = assertThrows(
                     JaException.class, () -> admission.acquireRun("t1", null));
             assertEquals(JaErrorCode.EXECUTION_REJECTED, timeoutError.errorCode());
 
             held.close();
             assertEquals(1, admittedCount.get());
-            assertEquals(3, rejectedCount.get());
+            assertEquals(4, rejectedCount.get());
         }
     }
 

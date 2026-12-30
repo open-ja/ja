@@ -20,6 +20,9 @@ import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.context.CompactionPayload;
 import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
+import io.github.kongweiguang.ja.agent.store.RunStateSummary;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
@@ -35,12 +38,17 @@ import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
+import io.github.kongweiguang.ja.agent.governance.MoneyAmount;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
+import io.github.kongweiguang.ja.ai.model.Usage;
+import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -294,7 +302,7 @@ class JsonlRestartAndTailCorruptionTest {
 
         ToolIntent intent = JsonlTestFixtures.preparedIntent(runKey, "b-ord", 0, "tc-o", "read_item", "ek-o-0");
         TurnSnapshot turn = new TurnSnapshot(
-                0, "att-ord", null, "req-fp-1", false, 0, Set.of("read_item"), true);
+                0, "att-ord", null, "req-fp-1", false, 0, Set.of("read_item"), true, Set.of("def_item"));
         RunCheckpoint cpExec = new RunCheckpoint(
                 runKey,
                 toPrep.run().revision() + 1L,
@@ -307,7 +315,8 @@ class JsonlRestartAndTailCorruptionTest {
                 turn,
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.commit(new RunCommit.PrepareToolBatch(
                 runKey,
                 toPrep.run().revision(),
@@ -367,6 +376,75 @@ class JsonlRestartAndTailCorruptionTest {
         assertTrue(afterCancelRestart.findOpen(suspRun).isEmpty());
         assertTrue(afterCancelRestart.claim(
                 suspRun, "owner-2", liveNow.plusSeconds(1), liveNow.plusSeconds(300)).isPresent());
+    }
+
+    /**
+     * Verifies consumed commands embed atomically in a single {@code run-commit} LF line, fixed
+     * striped lock files prevent per-session lock leaks, and {@code summarizeRunStates} aggregates
+     * accurately.
+     */
+    @Test
+    void runCommitEmbedsConsumedCommandsUsesStripedLocksLfAndSummarizesRunStates(@TempDir Path directory)
+            throws IOException {
+        Path root = directory.resolve("hardened-local");
+        JsonlAgentStore store = new JsonlAgentStore(root);
+        SessionKey key = new SessionKey("tenant-a", "user-1", "cmd-atomic");
+        RunKey runKey = RunKey.of(key, "run-cmd");
+        store.create(key, "cmd", Map.of());
+        Instant liveNow = Instant.now();
+        ExecutionFence fence = JsonlTestFixtures.fence("owner-1", 1L, liveNow.plusSeconds(300));
+        SessionEntry u1 = JsonlTestFixtures.userEntry("u1", key, null, 1L, "start", T0);
+        RunAccounting costedAccounting = new RunAccounting(
+                1, 0, Usage.ZERO, Usage.ZERO, false, 1, Duration.ofMillis(50),
+                new MoneyAmount(new BigDecimal("2.50"), "usd"));
+        StoredRun initialRun = new StoredRun(
+                runKey, RunState.RUNNING, ExecutionPhase.PREPARE_TURN, 0L, fence, "u1", null,
+                JsonlTestFixtures.profileSnapshot(key), costedAccounting, null, null, null, null, 0,
+                null, null, null, T0, T0, null);
+        CommitResult started = store.start(new StartRunCommand(
+                key, 0L, null, EntryBatch.single(u1), initialRun,
+                JsonlTestFixtures.checkpoint(runKey, 0L, ExecutionPhase.PREPARE_TURN, "u1", null),
+                "op-cmd-start", "fp-cmd-start", fence, List.of()));
+
+        store.enqueueCommand(new RunCommand(
+                "cmd-1", runKey, RunCommandKind.STEER, "op-steer-1",
+                UserMessage.text("steer now"), "user", null, T0, null));
+        RunCheckpoint cpModel = new RunCheckpoint(
+                runKey, 1L, ExecutionPhase.CALL_MODEL, 0, "u1", null, null,
+                JsonlTestFixtures.profileSnapshot(key), TurnSnapshot.initial(0), costedAccounting,
+                OutputProgress.none(), PendingQueues.empty(), List.of());
+        store.commit(new RunCommit.AdvancePhase(
+                runKey, started.run().revision(), "u1", fence,
+                ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of("cmd-1")));
+
+        Path logFile = singleSessionFile(root);
+        String raw = Files.readString(logFile, StandardCharsets.UTF_8);
+        assertFalse(raw.contains("\r\n"), "JSONL lines must use LF line endings");
+        assertFalse(raw.contains("\"run-command-consumed\""),
+                "AdvancePhase consumed commands must embed inside run-commit");
+        assertTrue(raw.contains("\"consumedCommandIds\":[\"cmd-1\"]"));
+
+        JsonlAgentStore reopened = new JsonlAgentStore(root);
+        assertTrue(reopened.pollPendingCommands(runKey, null, 10).isEmpty());
+
+        RunStateSummary summary = reopened.summarizeRunStates();
+        assertEquals(1, summary.activeRuns());
+        assertEquals(0, summary.waitingRuns());
+        assertEquals(0, summary.unknownOutcomeRuns());
+        assertEquals(0, new BigDecimal("2.50").compareTo(summary.estimatedCostByCurrency().get("USD")));
+
+        // Verify fixed striped lock pool lives under .locks/ and no per-session *.jsonl.lock files exist.
+        try (Stream<Path> rootEntries = Files.list(root)) {
+            List<Path> leakedLocks = rootEntries
+                    .filter(p -> p.getFileName().toString().endsWith(".lock"))
+                    .toList();
+            assertTrue(leakedLocks.isEmpty(), "Unexpected root lock files: " + leakedLocks);
+        }
+        assertTrue(Files.isDirectory(root.resolve(".locks")));
+        try (Stream<Path> lockEntries = Files.list(root.resolve(".locks"))) {
+            List<String> lockNames = lockEntries.map(p -> p.getFileName().toString()).toList();
+            assertTrue(lockNames.stream().anyMatch(name -> name.matches("stripe-\\d{2}\\.lock")));
+        }
     }
 
     /** Finds the single SHA-256 session JSONL file inside the store directory. */

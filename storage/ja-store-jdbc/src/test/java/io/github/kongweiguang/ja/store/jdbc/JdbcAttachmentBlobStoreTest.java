@@ -211,7 +211,7 @@ class JdbcAttachmentBlobStoreTest {
                 runKey, 0L, entry1.id(), fence,
                 ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of(), List.of()));
 
-        execute(ds, "ALTER TABLE ja_checkpoint ADD CONSTRAINT chk_fail_dup CHECK (turn_index < 1)");
+        execute(ds, "ALTER TABLE ja_checkpoint ADD CONSTRAINT chk_fail_dup CHECK (revision < 2)");
 
         byte[] bytes2 = JdbcV1TestFixtures.bytes(256, 8);
         StoredAttachment newlyAdded = JdbcV1TestFixtures.imageAttachment("att-new", bytes2);

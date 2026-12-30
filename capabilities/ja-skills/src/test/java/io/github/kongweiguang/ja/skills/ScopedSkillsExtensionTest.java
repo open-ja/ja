@@ -367,6 +367,7 @@ class ScopedSkillsExtensionTest {
                 Usage.ZERO,
                 "default",
                 null,
+                List.of(),
                 List.of());
     }
 

@@ -4,10 +4,16 @@ package io.github.kongweiguang.ja.solon.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
+import io.github.kongweiguang.ja.agent.delivery.EventDeliveryOptions;
 import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.delivery.LiveRunEvent;
+import io.github.kongweiguang.ja.agent.delivery.WireCompletionContext;
+import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
+import io.github.kongweiguang.ja.agent.delivery.WireFrame;
+import io.github.kongweiguang.ja.agent.delivery.WireTranslationSession;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
@@ -34,7 +40,9 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.web.sse.SseEmitter;
@@ -59,7 +67,7 @@ class AgentSseBridgeTest {
         journal.append("run.started", JsonObject.builder().put("profileId", "default").build());
         journal.append("turn.started", JsonObject.builder().put("turnIndex", 0).build());
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
 
         try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
             RecordingEmitter emitter = (RecordingEmitter) bridge.bridge(
@@ -84,7 +92,7 @@ class AgentSseBridgeTest {
     void bridgesAgentRunOverloadAndNeverAbortsOnDisconnect() throws Exception {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
         FakeRun run = new FakeRun(RUN_KEY);
 
         try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
@@ -104,7 +112,7 @@ class AgentSseBridgeTest {
         RecordingJournal journal = new RecordingJournal();
         journal.append("run.started", JsonObject.empty());
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
 
         try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
             RecordingEmitter epochMismatch = (RecordingEmitter) bridge.bridge(
@@ -130,7 +138,7 @@ class AgentSseBridgeTest {
     void emitsHeartbeatFramesOnIdleStream() throws Exception {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
 
         try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofMillis(40L))) {
             RecordingEmitter emitter = (RecordingEmitter) bridge.bridge(
@@ -146,7 +154,7 @@ class AgentSseBridgeTest {
     void slowConsumerOverflowEmitsStreamGap() throws Exception {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 2, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 2);
         CountDownLatch sendEntered = new CountDownLatch(1);
         CountDownLatch releaseSend = new CountDownLatch(1);
 
@@ -174,7 +182,7 @@ class AgentSseBridgeTest {
     void redactsSecretsThroughCoreWireCodec() throws Exception {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
 
         try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
             RecordingEmitter emitter = (RecordingEmitter) bridge.bridge(
@@ -232,7 +240,7 @@ class AgentSseBridgeTest {
     void completesOnSuspensionAndRejectsAfterClose() throws Exception {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
 
         RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L));
         try {
@@ -256,7 +264,7 @@ class AgentSseBridgeTest {
     void clampsCallerTimeoutToConfiguredMaxTimeout() {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, live, codec(), 64, EPOCH);
+        EventDelivery delivery = delivery(journal, live, 64);
 
         try (RecordingBridge bridge = new RecordingBridge(
                 delivery, Duration.ofSeconds(15L), Duration.ofSeconds(3L))) {
@@ -276,6 +284,308 @@ class AgentSseBridgeTest {
         assertThat(EventDelivery.parseCursor("")).isEqualTo(DeliveryCursor.START);
         assertThat(EventDelivery.parseCursor("bad-cursor")).isEqualTo(DeliveryCursor.START);
         assertThat(EventDelivery.parseCursor("-1:42:0")).isEqualTo(DeliveryCursor.START);
+    }
+
+    /** Timeout detaches the subscription and completes the emitter without aborting the run. */
+    @Test
+    void timeoutDetachesSubscriptionAndCompletesEmitterWithoutAbortingRun() throws Exception {
+        RecordingJournal journal = new RecordingJournal();
+        InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
+        EventDelivery delivery = delivery(journal, live, 64);
+        FakeRun run = new FakeRun(RUN_KEY);
+
+        try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
+            RecordingEmitter emitter = (RecordingEmitter) bridge.bridge(
+                    run, null, Duration.ofSeconds(5L));
+            assertThat(bridge.activeConnectionCount()).isEqualTo(1);
+            assertThat(live.subscriberCount(RUN_KEY)).isEqualTo(1);
+
+            emitter.triggerTimeout();
+
+            assertThat(emitter.isCompleted()).isTrue();
+            assertThat(emitter.awaitCompleted(5L)).isTrue();
+            assertThat(bridge.activeConnectionCount()).isZero();
+            assertThat(live.subscriberCount(RUN_KEY)).isZero();
+            assertThat(run.aborted).isFalse();
+        }
+    }
+
+    /** Renders all four {@link WireFrame.Kind} variants with accurate SSE framing. */
+    @Test
+    void rendersAllFourWireFrameKindsFaithfully() throws Exception {
+        RecordingJournal journal = new RecordingJournal();
+        InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
+        EventDelivery delivery = delivery(journal, live, 64);
+
+        WireEventTranslator translator = context -> new WireTranslationSession() {
+            @Override
+            public List<WireFrame> onOpen() {
+                return List.of(
+                        WireFrame.namedEvent("1:42:0", "custom.named", "{\"ok\":true}", 2_500L),
+                        WireFrame.data("1:42:1", "{\"delta\":\"hello\"}"),
+                        WireFrame.comment("keep-alive"));
+            }
+
+            @Override
+            public List<WireFrame> onLiveEvent(LiveRunEvent liveEvent, long effectiveJournalCursor) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onReplayedJournal(JournalEvent journalEvent, long streamEpoch) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onGap(
+                    RunKey runKey, long expectedCursor, long highWatermark, String reason) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onHeartbeat() {
+                return List.of(WireFrame.comment("hb"));
+            }
+
+            @Override
+            public List<WireFrame> onComplete(WireCompletionContext context) {
+                return List.of(WireFrame.rawData("[DONE]"));
+            }
+        };
+
+        try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
+            RecordingEmitter emitter = (RecordingEmitter) bridge.bridge(
+                    RUN_KEY, DeliveryCursor.START, Duration.ofSeconds(5L), translator);
+            assertThat(emitter.awaitEventCount(3, 5L)).isTrue();
+
+            live.publish(RUN_KEY, new LiveRunEvent(
+                    RUN_KEY, EPOCH, 1L, null, new AgentEvent.RunCompleted(RUN_KEY, completedResult())));
+            assertThat(emitter.awaitCompleted(5L)).isTrue();
+
+            List<String> rendered = emitter.events.stream().map(SseEvent::toString).toList();
+            assertThat(rendered).hasSize(4);
+            assertThat(rendered.get(0))
+                    .contains("event:custom.named\n")
+                    .contains("data:{\"ok\":true}\n")
+                    .contains("id:1:42:0\n")
+                    .contains("retry:2500\n");
+            assertThat(rendered.get(1))
+                    .doesNotContain("event:")
+                    .contains("data:{\"delta\":\"hello\"}\n")
+                    .contains("id:1:42:1\n");
+            assertThat(rendered.get(2))
+                    .isEqualTo(":keep-alive\n");
+            assertThat(rendered.get(3))
+                    .doesNotContain("event:")
+                    .isEqualTo("data:[DONE]\n");
+        }
+    }
+
+    /** Custom translator overloads support RunKey/Last-Event-ID and AgentRun while rejecting null. */
+    @Test
+    void customTranslatorOverloadsBridgeRunKeyAndAgentRun() throws Exception {
+        RecordingJournal journal = new RecordingJournal();
+        InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
+        EventDelivery delivery = delivery(journal, live, 64);
+        FakeRun run = new FakeRun(RUN_KEY);
+        WireEventTranslator translator = context -> new WireTranslationSession() {
+            @Override
+            public List<WireFrame> onOpen() {
+                return List.of(WireFrame.data(
+                        "{\"cursor\":" + context.initialCursor().journalCursor() + "}"));
+            }
+
+            @Override
+            public List<WireFrame> onLiveEvent(LiveRunEvent liveEvent, long effectiveJournalCursor) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onReplayedJournal(JournalEvent journalEvent, long streamEpoch) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onGap(
+                    RunKey runKey, long expectedCursor, long highWatermark, String reason) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onHeartbeat() {
+                return List.of();
+            }
+        };
+
+        try (RecordingBridge bridge = new RecordingBridge(delivery, Duration.ofSeconds(10L))) {
+            assertThatThrownBy(() -> bridge.bridge(
+                    RUN_KEY, DeliveryCursor.START, Duration.ofSeconds(5L), null))
+                    .isInstanceOf(NullPointerException.class)
+                    .hasMessageContaining("translator");
+
+            RecordingEmitter byKey = (RecordingEmitter) bridge.bridge(
+                    RUN_KEY, "3:" + EPOCH + ":1", Duration.ofSeconds(5L), translator);
+            assertThat(byKey.awaitEventCount(1, 5L)).isTrue();
+            assertThat(byKey.events.getFirst().toString()).isEqualTo("data:{\"cursor\":3}\n");
+            byKey.complete();
+
+            RecordingEmitter byRun = (RecordingEmitter) bridge.bridge(
+                    run, "5:" + EPOCH + ":2", Duration.ofSeconds(5L), translator);
+            assertThat(byRun.awaitEventCount(1, 5L)).isTrue();
+            assertThat(byRun.events.getFirst().toString()).isEqualTo("data:{\"cursor\":5}\n");
+            byRun.complete();
+            assertThat(run.aborted).isFalse();
+        }
+    }
+
+    /** Detaches active sinks on close so in-flight {@code complete()} and {@code fail()} never fire. */
+    @Test
+    void closeDetachesActiveSinksBeforeInFlightTerminalCallbacksFire() throws Exception {
+        RecordingJournal journal = new RecordingJournal();
+        InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
+        EventDelivery delivery = delivery(journal, live, 64);
+
+        // 1. In-flight complete() blocked inside translator.onComplete() when bridge.close() runs.
+        CountDownLatch enteredOnComplete = new CountDownLatch(1);
+        CountDownLatch releaseOnComplete = new CountDownLatch(1);
+        CountDownLatch exitedOnComplete = new CountDownLatch(1);
+        WireEventTranslator blockingCompleteTranslator = context -> new WireTranslationSession() {
+            @Override
+            public List<WireFrame> onLiveEvent(LiveRunEvent liveEvent, long effectiveJournalCursor) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onReplayedJournal(JournalEvent journalEvent, long streamEpoch) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onGap(
+                    RunKey runKey, long expectedCursor, long highWatermark, String reason) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onHeartbeat() {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onComplete(WireCompletionContext completionContext) {
+                enteredOnComplete.countDown();
+                try {
+                    releaseOnComplete.await(5L, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    exitedOnComplete.countDown();
+                }
+                return List.of();
+            }
+        };
+
+        RecordingBridge completeBridge = new RecordingBridge(delivery, Duration.ofSeconds(10L));
+        RecordingEmitter completeEmitter = (RecordingEmitter) completeBridge.bridge(
+                RUN_KEY, DeliveryCursor.START, Duration.ofSeconds(5L), blockingCompleteTranslator);
+        live.publish(RUN_KEY, new LiveRunEvent(
+                RUN_KEY, EPOCH, 1L, null, new AgentEvent.RunCompleted(RUN_KEY, completedResult())));
+        assertThat(enteredOnComplete.await(5L, TimeUnit.SECONDS)).isTrue();
+
+        completeBridge.close();
+        releaseOnComplete.countDown();
+        assertThat(exitedOnComplete.await(5L, TimeUnit.SECONDS)).isTrue();
+        awaitCondition(() -> delivery.activeSubscriptionCount() == 0, "complete delivery exited");
+
+        assertThat(completeBridge.activeConnectionCount()).isZero();
+        assertThat(completeEmitter.completeCalls.get()).isZero();
+        assertThat(completeEmitter.isCompleted()).isFalse();
+        assertThat(completeEmitter.error.get()).isNull();
+
+        // 2. In-flight fail() blocked inside translator.onError() when bridge.close() runs.
+        CountDownLatch enteredOnError = new CountDownLatch(1);
+        CountDownLatch releaseOnError = new CountDownLatch(1);
+        CountDownLatch exitedOnError = new CountDownLatch(1);
+        WireEventTranslator blockingErrorTranslator = context -> new WireTranslationSession() {
+            @Override
+            public List<WireFrame> onLiveEvent(LiveRunEvent liveEvent, long effectiveJournalCursor) {
+                throw new IllegalStateException("simulated translator failure");
+            }
+
+            @Override
+            public List<WireFrame> onReplayedJournal(JournalEvent journalEvent, long streamEpoch) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onGap(
+                    RunKey runKey, long expectedCursor, long highWatermark, String reason) {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onHeartbeat() {
+                return List.of();
+            }
+
+            @Override
+            public List<WireFrame> onError(Throwable error) {
+                enteredOnError.countDown();
+                try {
+                    releaseOnError.await(5L, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    exitedOnError.countDown();
+                }
+                return List.of();
+            }
+        };
+
+        RecordingBridge failBridge = new RecordingBridge(delivery, Duration.ofSeconds(10L));
+        RecordingEmitter failEmitter = (RecordingEmitter) failBridge.bridge(
+                RUN_KEY, DeliveryCursor.START, Duration.ofSeconds(5L), blockingErrorTranslator);
+        live.publish(RUN_KEY, new LiveRunEvent(
+                RUN_KEY, EPOCH, 2L, null, new AgentEvent.RunStarted(RUN_KEY, "default")));
+        assertThat(enteredOnError.await(5L, TimeUnit.SECONDS)).isTrue();
+
+        failBridge.close();
+        releaseOnError.countDown();
+        assertThat(exitedOnError.await(5L, TimeUnit.SECONDS)).isTrue();
+        awaitCondition(() -> delivery.activeSubscriptionCount() == 0, "fail delivery exited");
+
+        assertThat(failBridge.activeConnectionCount()).isZero();
+        assertThat(failEmitter.error.get()).isNull();
+        assertThat(failEmitter.completeCalls.get()).isZero();
+        assertThat(failEmitter.isCompleted()).isFalse();
+    }
+
+    private static void awaitCondition(BooleanSupplier condition, String label)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            Thread.sleep(10L);
+        }
+        assertThat(condition.getAsBoolean()).as(label).isTrue();
+    }
+
+    private static EventDelivery delivery(
+            RecordingJournal journal, InMemoryLiveEventChannel live, int subscriberBufferSize) {
+        return new EventDelivery(
+                journal,
+                null,
+                live,
+                new DefaultWireEventTranslator(codec()),
+                new EventDeliveryOptions(
+                        subscriberBufferSize,
+                        EventDeliveryOptions.DEFAULT_REPLAY_PAGE_SIZE,
+                        EventDeliveryOptions.DEFAULT_JOURNAL_POLL_INTERVAL,
+                        EventDeliveryOptions.DEFAULT_HEARTBEAT_INTERVAL,
+                        EventDeliveryOptions.DEFAULT_MAX_SUBSCRIPTION_LIFETIME),
+                EPOCH);
     }
 
     private static AgentEventWireCodec codec() {
@@ -382,6 +692,7 @@ class AgentSseBridgeTest {
     private static class RecordingEmitter extends SseEmitter {
         final List<SseEvent> events = new CopyOnWriteArrayList<>();
         final AtomicReference<Throwable> error = new AtomicReference<>();
+        final AtomicInteger completeCalls = new AtomicInteger();
         private final CountDownLatch completedLatch = new CountDownLatch(1);
 
         RecordingEmitter(long timeout) {
@@ -403,11 +714,18 @@ class AgentSseBridgeTest {
 
         @Override
         public void complete() {
+            completeCalls.incrementAndGet();
             super.complete();
             if (onCompletion != null) {
                 onCompletion.run();
             }
             completedLatch.countDown();
+        }
+
+        void triggerTimeout() {
+            if (onTimeout != null) {
+                onTimeout.run();
+            }
         }
 
         boolean awaitCompleted(long seconds) throws InterruptedException {

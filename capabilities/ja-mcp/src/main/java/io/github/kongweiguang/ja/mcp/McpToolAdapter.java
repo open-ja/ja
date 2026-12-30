@@ -74,14 +74,19 @@ public final class McpToolAdapter implements AgentTool {
                 adaptedToolName(config, descriptor.name()),
                 descriptor.description(),
                 descriptor.inputSchema());
+        McpToolAnnotations annotations = descriptor.annotations();
+        boolean readOnly = config.trustReadOnlyAnnotations()
+                && Boolean.TRUE.equals(annotations.readOnlyHint())
+                && !Boolean.TRUE.equals(annotations.destructiveHint());
         this.flags = ToolFlags.builder()
-                .readOnly(false)
+                .readOnly(readOnly)
                 .concurrencySafe(false)
                 .evictable(true)
                 .prunable(true)
                 .requiresApproval(config.requiresApproval())
                 .returnDirect(false)
                 .replayPolicy(ReplayPolicy.NEVER)
+                .deferred(config.deferTools())
                 .build();
         this.origin = ToolOrigin.mcp(config.id(), descriptor.name());
         this.environmentFingerprint = computeEnvironmentFingerprint(config, descriptor.name(), client);
@@ -93,7 +98,10 @@ public final class McpToolAdapter implements AgentTool {
         return definition;
     }
 
-    /** Returns conservative execution flags with the configured approval policy. */
+    /**
+     * Returns execution flags combining conservative concurrency/replay defaults with the server's
+     * approval, deferral, and opt-in read-only annotation policy.
+     */
     @Override
     public ToolFlags flags() {
         return flags;

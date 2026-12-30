@@ -192,7 +192,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
         }
         CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
         Duration policyTimeout = policy.acquireTimeout();
-        boolean callerBound = maxWait != null && maxWait.compareTo(policyTimeout) < 0;
+        boolean callerBound = maxWait != null && maxWait.compareTo(policyTimeout) <= 0;
         Duration effectiveTimeout = callerBound ? maxWait : policyTimeout;
         long startNanos = System.nanoTime();
         long deadlineNanos = computeDeadlineNanos(effectiveTimeout);
@@ -514,22 +514,19 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             boolean incrementLocalRun,
             boolean incrementLocalTool,
             Runnable onRegistered) {
+        boolean attempted = false;
         while (true) {
             if (cancellation.isCancelled()) {
                 throw JaException.cancelled(cancellationReason(cancellation, scope));
             }
             long remainingNanos = deadlineNanos - System.nanoTime();
-            if (remainingNanos <= 0L) {
-                if (closed.get()) {
-                    throw JaException.executionRejected("RedisExecutionAdmission is closed");
-                }
-                if (budgetBound) {
-                    throw JaException.budgetExceeded(
-                            "Budget deadline exceeded while waiting for " + scope + " admission permit");
-                }
-                throw JaException.executionRejected(
-                        "Timed out waiting for " + scope + " admission permit");
+            // Always attempt at least once for non-budget waits so a cold-JVM or GC pause before
+            // the first poll cannot falsely time out an uncontended semaphore; already-expired
+            // run budgets still fail fast before acquiring any permit.
+            if (remainingNanos <= 0L && (attempted || budgetBound)) {
+                throwTimeoutOrClosed(scope, budgetBound);
             }
+            attempted = true;
             if (tryAcquireAndRegister(
                     lease,
                     maxPermits,
@@ -539,6 +536,10 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                     incrementLocalTool,
                     onRegistered)) {
                 return;
+            }
+            remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                throwTimeoutOrClosed(scope, budgetBound);
             }
             long sleepNanos = Math.min(remainingNanos, POLL_SLICE_NANOS);
             try {
@@ -550,6 +551,19 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                         interrupted);
             }
         }
+    }
+
+    /** Throws the appropriate closed, budget-exceeded, or admission-timeout error. */
+    private void throwTimeoutOrClosed(String scope, boolean budgetBound) {
+        if (closed.get()) {
+            throw JaException.executionRejected("RedisExecutionAdmission is closed");
+        }
+        if (budgetBound) {
+            throw JaException.budgetExceeded(
+                    "Budget deadline exceeded while waiting for " + scope + " admission permit");
+        }
+        throw JaException.executionRejected(
+                "Timed out waiting for " + scope + " admission permit");
     }
 
     private boolean tryAcquireAndRegister(

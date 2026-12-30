@@ -83,6 +83,8 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
                     .returnDirect(annotation.returnDirect())
                     .replayPolicy(annotation.replayPolicy())
                     .executionTarget(annotation.target())
+                    .deferred(annotation.deferred())
+                    .tags(annotation.tags())
                     .build();
             ToolDefinition definition = new ToolDefinition(
                     name, annotation.description(), schemaGenerator.generateForMethod(method));

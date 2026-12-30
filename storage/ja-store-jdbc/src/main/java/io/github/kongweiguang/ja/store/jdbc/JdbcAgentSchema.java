@@ -8,8 +8,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.sql.DataSource;
 
 /**
@@ -22,7 +24,7 @@ import javax.sql.DataSource;
  * {@link JdbcSchemaCatalog} drive both live installation and {@link #ddlScript(JdbcDialect)},
  * MySQL 8.4 {@code utf8mb4} index key-length verification, and strict metadata validation in
  * {@link JdbcSchemaVerifier} so installation accepts only an empty database or an exact matching
- * 1.0 schema and rejects legacy {@code 0.3.x} or structurally mismatched layouts.
+ * 1.0 schema and rejects structurally mismatched layouts.
  *
  * @author kongweiguang
  */
@@ -68,11 +70,10 @@ public final class JdbcAgentSchema {
      * Installs the clean-slate 12-table Ja 1.0 schema idempotently and verifies metadata before
      * recording {@code component='agent-store'} in {@code ja_schema_version}.
      *
-     * <p>Any detected {@code 0.3.x} legacy table, incompatible pre-existing table definition, or
-     * mismatched {@code ja_schema_version} row fails immediately with
-     * {@link SessionStorageException} before dependent DDL executes. On MySQL, where DDL commits
-     * implicitly, deferring the version upsert until verification succeeds prevents partial installs
-     * from masquerading as valid schemas.
+     * <p>Any incompatible pre-existing table definition or mismatched {@code ja_schema_version} row
+     * fails immediately with {@link SessionStorageException} before dependent DDL executes. On
+     * MySQL, where DDL commits implicitly, deferring the version upsert until verification succeeds
+     * prevents partial installs from masquerading as valid schemas.
      */
     public static void install(DataSource dataSource) {
         Objects.requireNonNull(dataSource, "dataSource");
@@ -84,11 +85,17 @@ public final class JdbcAgentSchema {
                 execute(connection, JdbcSchemaCatalog.createTableSql(dialect, table.name()));
             }
             for (JdbcSchemaCatalog.TableSpec table : JdbcSchemaCatalog.tables()) {
+                if (table.indexes().isEmpty()) {
+                    continue;
+                }
+                Set<String> existingIndexes = dialect.supportsCreateIndexIfNotExists()
+                        ? Set.of()
+                        : JdbcSchemaVerifier.existingIndexNames(connection, dialect, table.name());
                 for (JdbcSchemaCatalog.IndexSpec index : table.indexes()) {
                     ensureIndex(
                             connection,
                             dialect,
-                            table.name(),
+                            existingIndexes,
                             index.name(),
                             index.createSql(table.name()));
                 }
@@ -102,11 +109,10 @@ public final class JdbcAgentSchema {
     /**
      * Verifies all 12 tables, {@code ja_schema_version} compatibility, columns, nullability,
      * primary keys, unique constraints, composite foreign keys with {@code ON DELETE CASCADE},
-     * secondary indexes, large-object capacities, absence of legacy {@code 0.3.x} tables, and
-     * MySQL {@code utf8mb4_0900_bin} collations.
+     * secondary indexes, large-object capacities, and MySQL {@code utf8mb4_0900_bin} collations.
      *
      * @return {@code true} when the complete Ja 1.0 schema is usable
-     * @throws SessionStorageException when the schema is absent, legacy, or mismatched
+     * @throws SessionStorageException when the schema is absent or structurally mismatched
      */
     public static boolean verify(DataSource dataSource) {
         Objects.requireNonNull(dataSource, "dataSource");
@@ -243,15 +249,15 @@ public final class JdbcAgentSchema {
         }
     }
 
-    /** Creates an index idempotently using dialect-appropriate syntax or metadata probing. */
+    /** Creates an index idempotently using dialect-appropriate syntax or preloaded index names. */
     private static void ensureIndex(
             Connection connection,
             JdbcDialect dialect,
-            String table,
+            Set<String> existingIndexes,
             String index,
             String createSql) throws SQLException {
         if (!dialect.supportsCreateIndexIfNotExists()) {
-            if (!JdbcSchemaVerifier.indexExists(connection, dialect, table, index)) {
+            if (!existingIndexes.contains(index.toLowerCase(Locale.ROOT))) {
                 execute(connection, createSql);
             }
             return;

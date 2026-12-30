@@ -128,6 +128,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
@@ -307,7 +308,8 @@ class RuntimeLifecycleHardeningTest {
                 null, null, null, T0, T0, null);
         RunCheckpoint cp = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null, snapshot,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.of(List.of()), run, cp,
                 "op-lease", "fp-lease", initialFence, List.of()));
@@ -450,7 +452,8 @@ class RuntimeLifecycleHardeningTest {
                 parentSession.sessionId(), parentKey.runId(), 1, null, null, null, T0, T0, null);
         RunCheckpoint childCp = new RunCheckpoint(
                 childKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null, childSnap,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 childSession, 0L, null, EntryBatch.of(List.of()), childRun, childCp,
                 "op-child", "fp-child", childRun.fence(), List.of()));
@@ -531,7 +534,8 @@ class RuntimeLifecycleHardeningTest {
                     null, null, null, T0, T0, null);
             RunCheckpoint cp = new RunCheckpoint(
                     rk, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null, snap,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             baseStore.start(new StartRunCommand(
                     sk, 0L, null, EntryBatch.of(List.of()), stored, cp,
                     "op-" + tenant, "fp-" + tenant, expired, List.of()));
@@ -680,7 +684,8 @@ class RuntimeLifecycleHardeningTest {
                 null, null, 0, null, null, null, T0, T0, null);
         RunCheckpoint cp = new RunCheckpoint(
                 rk, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null, snap,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 sk, header.version(), header.tipEntryId(), EntryBatch.of(List.of()),
                 initial, cp, "op-rec", "fp-rec", fence, List.of()));
@@ -731,7 +736,8 @@ class RuntimeLifecycleHardeningTest {
                 null, null, 0, null, null, null, T0, T0, null);
         RunCheckpoint cp = new RunCheckpoint(
                 rk, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null, snap,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         baseStore.start(new StartRunCommand(
                 sk, header.version(), header.tipEntryId(), EntryBatch.of(List.of()),
                 initial, cp, "op-p001", "fp-p001", fence, List.of()));
@@ -954,7 +960,8 @@ class RuntimeLifecycleHardeningTest {
                     null, null, 0, null, null, null, T0, T0, null);
             RunCheckpoint cp1 = new RunCheckpoint(
                     rk1, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, h1.tipEntryId(), null, batch1, snap1,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             store.start(new StartRunCommand(
                     sk1, h1.version(), h1.tipEntryId(), EntryBatch.of(List.of()),
                     run1, cp1, "op-c1", "fp-c1", fence1, List.of()));
@@ -964,7 +971,8 @@ class RuntimeLifecycleHardeningTest {
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cp1b = new RunCheckpoint(
                     rk1, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h1.tipEntryId(), null, batch1, snap1,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             StoredRun afterPrep1 = store.commit(new RunCommit.PrepareToolBatch(
                     rk1, 0L, h1.tipEntryId(), fence1, EntryBatch.of(List.of()),
                     List.of(i1), null, RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS, cp1b, List.of())).run();
@@ -977,7 +985,7 @@ class RuntimeLifecycleHardeningTest {
             RunCheckpoint cp1u = new RunCheckpoint(
                     rk1, afterPrep1.revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h1.tipEntryId(),
                     null, batch1, snap1, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             afterPrep1 = store.commit(new RunCommit.AdvancePhase(
                     rk1, afterPrep1.revision(), h1.tipEntryId(), fence1, ExecutionPhase.EXECUTE_TOOLS,
                     RunState.OUTCOME_UNKNOWN, cp1u, List.of(), List.of())).run();
@@ -1007,7 +1015,8 @@ class RuntimeLifecycleHardeningTest {
                     null, null, 0, null, null, null, T0, T0, null);
             RunCheckpoint cp2 = new RunCheckpoint(
                     rk2, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, h2.tipEntryId(), null, batch2, snap2,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             store.start(new StartRunCommand(
                     sk2, h2.version(), h2.tipEntryId(), EntryBatch.of(List.of()),
                     run2, cp2, "op-s2", "fp-s2", fence2, List.of()));
@@ -1021,7 +1030,8 @@ class RuntimeLifecycleHardeningTest {
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cp2b = new RunCheckpoint(
                     rk2, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h2.tipEntryId(), null, batch2, snap2,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             StoredRun afterPrep2 = store.commit(new RunCommit.PrepareToolBatch(
                     rk2, 0L, h2.tipEntryId(), fence2, EntryBatch.of(List.of()),
                     List.of(ia, ib), null, RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS, cp2b, List.of())).run();
@@ -1036,7 +1046,7 @@ class RuntimeLifecycleHardeningTest {
             RunCheckpoint cp2u = new RunCheckpoint(
                     rk2, afterPrep2.revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h2.tipEntryId(),
                     null, batch2, snap2, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             afterPrep2 = store.commit(new RunCommit.AdvancePhase(
                     rk2, afterPrep2.revision(), h2.tipEntryId(), fence2, ExecutionPhase.EXECUTE_TOOLS,
                     RunState.OUTCOME_UNKNOWN, cp2u, List.of(), List.of())).run();
@@ -1297,13 +1307,13 @@ class RuntimeLifecycleHardeningTest {
         run.emit(new AgentEvent.ToolExecutionEnd(rk, "tc-2", "t", "ek-2", ToolResult.text("b")));
         run.emit(new AgentEvent.ToolExecutionEnd(rk, "tc-1", "t", "ek-1", ToolResult.text("a")), 21L);
         run.emit(new AgentEvent.ToolOutcomeUnknown(rk, "b1", 0, "tc-3", "t", "ek-3", "unknown"), 22L);
-        run.emit(new AgentEvent.RunStarted(rk, "default"), 8L);
+        run.emit(new AgentEvent.RunStarted(rk, "default"), 5L);
         run.emit(new AgentEvent.RunStarted(rk, "default"));
         assertEquals(5, published.size());
-        assertNull(published.get(0).journalCursor());
+        assertEquals(11L, published.get(0).journalCursor());
         assertEquals(21L, published.get(1).journalCursor());
         assertEquals(22L, published.get(2).journalCursor());
-        assertEquals(8L, published.get(3).journalCursor());
+        assertEquals(5L, published.get(3).journalCursor());
         assertNull(published.get(4).journalCursor());
         assertEquals(7L, published.get(0).streamEpoch());
     }
@@ -1429,7 +1439,8 @@ class RuntimeLifecycleHardeningTest {
                     null, null, 0, null, null, null, T0, T0, null);
             RunCheckpoint cp = new RunCheckpoint(
                     rk, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, h.tipEntryId(), null, batchId, snap,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             store.start(new StartRunCommand(
                     sk, h.version(), h.tipEntryId(), EntryBatch.of(List.of()),
                     run, cp, "op-unk", "fp-unk", fence, List.of()));
@@ -1439,7 +1450,8 @@ class RuntimeLifecycleHardeningTest {
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cpB = new RunCheckpoint(
                     rk, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h.tipEntryId(), null, batchId, snap,
-                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                    TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                    PendingQueues.empty(), List.of());
             StoredRun afterPrep = store.commit(new RunCommit.PrepareToolBatch(
                     rk, 0L, h.tipEntryId(), fence, EntryBatch.of(List.of()),
                     List.of(intent), null, RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS, cpB, List.of())).run();
@@ -1452,7 +1464,7 @@ class RuntimeLifecycleHardeningTest {
             RunCheckpoint cpU = new RunCheckpoint(
                     rk, afterPrep.revision() + 1L, ExecutionPhase.EXECUTE_TOOLS, 0, h.tipEntryId(),
                     null, batchId, snap, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             afterPrep = store.commit(new RunCommit.AdvancePhase(
                     rk, afterPrep.revision(), h.tipEntryId(), fence, ExecutionPhase.EXECUTE_TOOLS,
                     RunState.OUTCOME_UNKNOWN, cpU, List.of(), List.of())).run();
@@ -2298,7 +2310,8 @@ class RuntimeLifecycleHardeningTest {
                 null, null, null, T0, T0, null);
         RunCheckpoint cp0 = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TOOLS, 0, "e-asst", "e-asst", null, snapshot,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.of(List.of(userEntry, assistantEntry)),
                 initial, cp0, "op-p102", "fp-p102", fence, List.of()));
@@ -2311,7 +2324,8 @@ class RuntimeLifecycleHardeningTest {
                 "ek-charge-1", ToolIntentState.PREPARED, 0, 0L, null, null, null, T0, ToolOrigin.local(), null);
         RunCheckpoint cp1 = new RunCheckpoint(
                 runKey, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, "e-asst", "e-asst", batchId, snapshot,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         CommitResult prepCommit = store.commit(new RunCommit.PrepareToolBatch(
                 runKey, 0L, "e-asst", fence, EntryBatch.of(List.of()),
                 List.of(prepared), null, RunState.RUNNING, ExecutionPhase.EXECUTE_TOOLS,
@@ -2325,7 +2339,8 @@ class RuntimeLifecycleHardeningTest {
         RunCheckpoint cpUnk = new RunCheckpoint(
                 runKey, unkIntentCommit.run().revision() + 1L, ExecutionPhase.EXECUTE_TOOLS,
                 0, "e-asst", "e-asst", batchId, snapshot,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         CommitResult parked = store.commit(new RunCommit.AdvancePhase(
                 runKey, unkIntentCommit.run().revision(), "e-asst", fence,
                 ExecutionPhase.EXECUTE_TOOLS, RunState.OUTCOME_UNKNOWN, cpUnk, List.of(), List.of()));
@@ -2504,7 +2519,7 @@ class RuntimeLifecycleHardeningTest {
         RunCheckpoint parentCp = new RunCheckpoint(
                 parentRunKey, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, parentHeader.tipEntryId(),
                 null, null, parentSnapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 parentKey, parentHeader.version(), parentHeader.tipEntryId(),
                 EntryBatch.of(List.of()), parentRun, parentCp,
@@ -2617,7 +2632,7 @@ class RuntimeLifecycleHardeningTest {
                                         child.key(), child.revision() + 1L, ExecutionPhase.FINALIZE_RUN,
                                         0, childHeader.tipEntryId(), null, null, child.profile(),
                                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                                        OutputProgress.none(), PendingQueues.empty()),
+                                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                                 List.of(), List.of())).run();
                         StoredRun completed = new StoredRun(
                                 child.key(), RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,
@@ -3241,7 +3256,8 @@ class RuntimeLifecycleHardeningTest {
                 null, null, null, T0, T0, null);
         RunCheckpoint cp = new RunCheckpoint(
                 rkBilled, 0L, ExecutionPhase.PREPARE_TURN, 0, header.tipEntryId(), null, null, snap,
-                TurnSnapshot.initial(0), billed, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), billed, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 skBilled, header.version(), header.tipEntryId(), EntryBatch.of(List.of()),
                 billedRun, cp, "op-p1f-billed", "fp-p1f-billed", fence, List.of()));
@@ -3343,7 +3359,7 @@ class RuntimeLifecycleHardeningTest {
         RunCheckpoint parentCp = new RunCheckpoint(
                 parentRunKey, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, parentHeader.tipEntryId(),
                 null, null, parentSnapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 parentSessionKey, parentHeader.version(), parentHeader.tipEntryId(),
                 EntryBatch.of(List.of()), parentRun, parentCp,
@@ -3399,7 +3415,7 @@ class RuntimeLifecycleHardeningTest {
                                         child.key(), child.revision() + 1L, ExecutionPhase.FINALIZE_RUN,
                                         0, childHeader.tipEntryId(), null, null, child.profile(),
                                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                                        OutputProgress.none(), PendingQueues.empty()),
+                                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                                 List.of(), List.of())).run();
                         JsonObject terminalJson = JsonObject.builder()
                                 .put("orderId", "ORD-42")
@@ -3474,7 +3490,8 @@ class RuntimeLifecycleHardeningTest {
                 null, null, null, T0, T0, null);
         RunCheckpoint cp = new RunCheckpoint(
                 rk, 0L, ExecutionPhase.PREPARE_TURN, 0, header.tipEntryId(), null, null, snap,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         String opKey = "op-p1h-dup";
         UserMessage reqMsg = UserMessage.text("dup-p1h");
         String fp = RunFingerprints.request(snap, OutputProgress.none(), reqMsg, Map.of());
@@ -3597,7 +3614,7 @@ class RuntimeLifecycleHardeningTest {
         RunCheckpoint parentCp = new RunCheckpoint(
                 parentRunKey, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, parentHeader.tipEntryId(),
                 null, null, parentSnapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         baseStore.start(new StartRunCommand(
                 parentSessionKey, parentHeader.version(), parentHeader.tipEntryId(),
                 EntryBatch.of(List.of()), parentRun, parentCp,
@@ -4047,7 +4064,7 @@ class RuntimeLifecycleHardeningTest {
         RunCheckpoint cp = new RunCheckpoint(
                 rk, 0L, ExecutionPhase.FINALIZE_RUN, 0, header.tipEntryId(), null, null, snap,
                 TurnSnapshot.initial(0), RunAccounting.ZERO.withUnknownUsage(),
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         String opKey = "op-w9-p103";
         String fp = sha256Hex("MANUAL|");
         store.start(new StartRunCommand(
@@ -4265,7 +4282,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w9-p107", "fp-parent-w9-p107", parentFence, List.of()));
 
         // Part A: throwing resolveTerminalRun settles managedStage exceptionally and cleans up activeChildren.
@@ -4293,7 +4310,7 @@ class RuntimeLifecycleHardeningTest {
                                         ExecutionPhase.FINALIZE_RUN, 0, ch.tipEntryId(),
                                         null, null, child.profile(), TurnSnapshot.initial(0),
                                         RunAccounting.ZERO, OutputProgress.none(),
-                                        PendingQueues.empty()),
+                                        PendingQueues.empty(), List.of()),
                                 List.of(), List.of())).run();
                         StoredRun completed = new StoredRun(
                                 child.key(), RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,
@@ -4400,7 +4417,7 @@ class RuntimeLifecycleHardeningTest {
                     new RunCheckpoint(
                             childRk, 0L, ExecutionPhase.PREPARE_TURN, 0, ch.tipEntryId(),
                             null, null, childSnap, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                            OutputProgress.none(), PendingQueues.empty()),
+                            OutputProgress.none(), PendingQueues.empty(), List.of()),
                     "op-child-w9-p107", "fp-child-w9-p107", validSetupFence, List.of()));
             store.commit(new RunCommit.FinishRun(
                     childRk, 0L, ch.tipEntryId(), validSetupFence, EntryBatch.of(List.of()),
@@ -4420,7 +4437,7 @@ class RuntimeLifecycleHardeningTest {
                     tip -> new RunCheckpoint(
                             childRk, 0L, ExecutionPhase.PREPARE_TURN, 0, tip,
                             null, null, childSnap, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                            OutputProgress.none(), PendingQueues.empty()),
+                            OutputProgress.none(), PendingQueues.empty(), List.of()),
                     "op-child-w9-p107-adm", "fp-adm", expiredFence, List.of(), T0,
                     ChildRunAdmission::decodeBase64);
             AgentSession childSession = runtime.getSession(childSk);
@@ -4489,7 +4506,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w9-p108a", "fp-parent-w9-p108a", parentFence, List.of()));
 
         CancellationTokenSource parentCancel = new CancellationTokenSource();
@@ -4581,7 +4598,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w9-p108b", "fp-parent-w9-p108b", parentFence, List.of()));
 
         // Part A: DelegateSubtaskTool converts C0409 into ToolOutcomeUnknownException.
@@ -4703,7 +4720,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w9-p108c", "fp-parent-w9-p108c", fence, List.of()));
 
         try (AgentRuntime rt = AgentRuntime.builder()
@@ -4733,7 +4750,7 @@ class RuntimeLifecycleHardeningTest {
                     tip -> new RunCheckpoint(
                             childRk, 0L, ExecutionPhase.PREPARE_TURN, 0, tip,
                             null, null, childSnap, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                            OutputProgress.none(), PendingQueues.empty()),
+                            OutputProgress.none(), PendingQueues.empty(), List.of()),
                     "op-child-w9-p108c", "fp-child-w9-p108c", fence, List.of(), T0,
                     ChildRunAdmission::decodeBase64);
             store.admitChildRun(admission);
@@ -4860,7 +4877,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w10-p1w902", "fp-parent-w10-p1w902", parentFence, List.of()));
 
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
@@ -5004,7 +5021,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w10-p1w903", "fp-parent-w10-p1w903", parentFence, List.of()));
 
         // Part A: admitChildRun commits then throws SessionStorageException while ownership stays valid.
@@ -5135,7 +5152,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w10-p1w904", "fp-parent-w10-p1w904", parentFence, List.of()));
 
         try (AgentRuntime rt = AgentRuntime.builder()
@@ -5169,7 +5186,7 @@ class RuntimeLifecycleHardeningTest {
                     tip -> new RunCheckpoint(
                             childRk, 0L, ExecutionPhase.PREPARE_TURN, 0, tip,
                             null, null, childSnap, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                            OutputProgress.none(), PendingQueues.empty()),
+                            OutputProgress.none(), PendingQueues.empty(), List.of()),
                     "op-child-w10-p1w904", "fp-child-w10-p1w904", childFence, List.of(), T0,
                     ChildRunAdmission::decodeBase64);
             store.admitChildRun(admission);
@@ -5401,7 +5418,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w11-p1w1002", "fp-parent-w11-p1w1002", parentFence, List.of()));
 
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
@@ -5581,7 +5598,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w12-p1w1101", "fp-parent-w12-p1w1101", parentFence, List.of()));
 
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
@@ -5859,7 +5876,7 @@ class RuntimeLifecycleHardeningTest {
                         parentRunKey, 0L, ExecutionPhase.PREPARE_TURN, 0,
                         parentHeader.tipEntryId(), null, null, parentSnap,
                         TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 "op-parent-w13-p1w1201", "fp-parent-w13-p1w1201", parentFence, List.of()));
 
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
@@ -6173,6 +6190,8 @@ class RuntimeLifecycleHardeningTest {
                         null,
                         List.of(),
                         2,
+                        null,
+                        ToolSearchOptions.disabled(),
                         null),
                 null,
                 OperationalMetrics.noop());
@@ -6219,7 +6238,8 @@ class RuntimeLifecycleHardeningTest {
                 OutputProgress.none(),
                 new PendingQueues(
                         List.of(UserMessage.text("one"), UserMessage.text("two")),
-                        List.of()));
+                        List.of()),
+                List.of());
         store.start(new StartRunCommand(
                 mergeKey,
                 mergeSnap.version(),
@@ -6302,7 +6322,8 @@ class RuntimeLifecycleHardeningTest {
                                 UserMessage.text("one"),
                                 UserMessage.text("two"),
                                 UserMessage.text("three")),
-                        List.of()));
+                        List.of()),
+                List.of());
         store.start(new StartRunCommand(
                 restoreKey,
                 restoreSnap.version(),

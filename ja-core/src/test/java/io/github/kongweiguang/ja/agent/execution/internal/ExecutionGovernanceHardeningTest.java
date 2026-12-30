@@ -15,6 +15,7 @@ import io.github.kongweiguang.ja.agent.context.DefaultTokenEstimator;
 import io.github.kongweiguang.ja.agent.context.ModelSummaryGenerator;
 import io.github.kongweiguang.ja.agent.context.SummaryInput;
 import io.github.kongweiguang.ja.agent.context.SummaryOutput;
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.delivery.DeliverySubscription;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
@@ -94,6 +95,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
@@ -261,7 +263,17 @@ class ExecutionGovernanceHardeningTest {
                 null,
                 null);
         TurnContext turnContext = new TurnContext(
-                sessionKey, runKey, 0, model, ThinkingLevel.OFF, Usage.ZERO, Usage.ZERO, "p", null, List.of());
+                sessionKey,
+                runKey,
+                0,
+                model,
+                ThinkingLevel.OFF,
+                Usage.ZERO,
+                Usage.ZERO,
+                "p",
+                null,
+                List.of(),
+                List.of());
 
         PlannedRequest planned = planner.prepare(new TurnPlanningInput(
                 turnContext,
@@ -1955,7 +1967,12 @@ class ExecutionGovernanceHardeningTest {
             }
         };
         try (EventDelivery delivery = new EventDelivery(
-                sseStore, sseStore, channel, wireCodec, deliveryOptions, streamEpoch);
+                sseStore,
+                sseStore,
+                channel,
+                new DefaultWireEventTranslator(wireCodec),
+                deliveryOptions,
+                streamEpoch);
                 DeliverySubscription ignored = delivery.open(
                         sseRunKey,
                         DeliveryCursor.START,
@@ -2088,7 +2105,8 @@ class ExecutionGovernanceHardeningTest {
                     TurnSnapshot.initial(0),
                     RunAccounting.ZERO,
                     OutputProgress.none(),
-                    PendingQueues.empty());
+                    PendingQueues.empty(),
+                    List.of());
             currentRun = store.commit(new RunCommit.AdvancePhase(
                     runKey,
                     currentRun.revision(),
@@ -2111,7 +2129,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.commit(new RunCommit.PrepareToolBatch(
                 runKey,
                 currentRun.revision(),
@@ -2351,7 +2370,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 sessionKey,
                 0L,
@@ -2378,7 +2398,8 @@ class ExecutionGovernanceHardeningTest {
                     TurnSnapshot.initial(0),
                     RunAccounting.ZERO,
                     OutputProgress.none(),
-                    PendingQueues.empty());
+                    PendingQueues.empty(),
+                    List.of());
             currentRun = store.commit(new RunCommit.AdvancePhase(
                     runKey,
                     currentRun.revision(),
@@ -2401,7 +2422,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.commit(new RunCommit.PrepareToolBatch(
                 runKey,
                 currentRun.revision(),
@@ -2535,7 +2557,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 sessionKey,
                 0L,
@@ -2601,7 +2624,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 sessionKey,
                 0L,
@@ -2638,7 +2662,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         currentRun = store.commit(new RunCommit.AdvancePhase(
                 runKey,
                 currentRun.revision(),
@@ -2667,7 +2692,8 @@ class ExecutionGovernanceHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.commit(new RunCommit.CommitModelResponse(
                 runKey,
                 currentRun.revision(),
@@ -2835,6 +2861,8 @@ class ExecutionGovernanceHardeningTest {
                         null,
                         List.of(),
                         2,
+                        null,
+                        ToolSearchOptions.disabled(),
                         null),
                 null,
                 OperationalMetrics.noop());
@@ -2893,6 +2921,8 @@ class ExecutionGovernanceHardeningTest {
                         null,
                         List.of(),
                         2,
+                        null,
+                        ToolSearchOptions.disabled(),
                         null),
                 null,
                 metrics);

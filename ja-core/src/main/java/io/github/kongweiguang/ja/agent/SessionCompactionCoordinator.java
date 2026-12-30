@@ -256,7 +256,8 @@ final class SessionCompactionCoordinator {
                     TurnSnapshot.initial(0),
                     initialAccounting,
                     OutputProgress.none(),
-                    PendingQueues.empty());
+                    PendingQueues.empty(),
+                    List.of());
             JsonObject startedPayload = JsonObject.builder()
                     .put("trigger", request.trigger().name())
                     .put("status", "IN_PROGRESS")

@@ -5,6 +5,7 @@ import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.delivery.DeliverySubscription;
 import io.github.kongweiguang.ja.agent.delivery.EventSink;
+import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.WireFrame;
 import io.github.kongweiguang.ja.agent.run.AgentRun;
 import io.github.kongweiguang.ja.agent.run.RunKey;
@@ -15,7 +16,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -29,7 +29,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  *
  * @author kongweiguang
  */
-@ConditionalOnClass(SseEmitter.class)
 public class AgentSseBridge implements AutoCloseable {
     /** Default keep-alive heartbeat interval matching {@code RuntimeSettings} defaults. */
     public static final Duration DEFAULT_HEARTBEAT_INTERVAL = Duration.ofSeconds(15L);
@@ -92,6 +91,15 @@ public class AgentSseBridge implements AutoCloseable {
     }
 
     /**
+     * Bridges a run identified by {@code runKey} using a custom {@link WireEventTranslator},
+     * parsing {@code Last-Event-ID} via {@link EventDelivery#parseCursor(String)}.
+     */
+    public SseEmitter bridge(
+            RunKey runKey, String lastEventId, Duration timeout, WireEventTranslator translator) {
+        return bridge(runKey, EventDelivery.parseCursor(lastEventId), timeout, translator);
+    }
+
+    /**
      * Bridges an {@link AgentRun}, parsing {@code Last-Event-ID} via
      * {@link EventDelivery#parseCursor(String)}.
      */
@@ -101,14 +109,46 @@ public class AgentSseBridge implements AutoCloseable {
     }
 
     /**
+     * Bridges an {@link AgentRun} using a custom {@link WireEventTranslator}, parsing
+     * {@code Last-Event-ID} via {@link EventDelivery#parseCursor(String)}.
+     */
+    public SseEmitter bridge(
+            AgentRun<?> run, String lastEventId, Duration timeout, WireEventTranslator translator) {
+        Objects.requireNonNull(run, "run");
+        return bridge(run.runKey(), EventDelivery.parseCursor(lastEventId), timeout, translator);
+    }
+
+    /**
      * Opens an isolated {@link EventDelivery} subscription backed by a Spring MVC
-     * {@link SseEmitter}.
+     * {@link SseEmitter} using the delivery engine's default wire translator.
      *
      * <p>Disconnect, timeout, and error callbacks are registered before opening delivery so a race
      * with an immediate container disconnect still closes the subscription cleanly without touching
      * the run.
      */
     public SseEmitter bridge(RunKey runKey, DeliveryCursor cursor, Duration timeout) {
+        return openBridge(runKey, cursor, timeout, null);
+    }
+
+    /**
+     * Opens an isolated {@link EventDelivery} subscription backed by a Spring MVC
+     * {@link SseEmitter} using an explicit per-connection {@link WireEventTranslator}.
+     *
+     * <p>Validates {@code translator} eagerly before allocating an emitter so malformed calls
+     * never leave orphaned subscriptions or container callbacks behind.
+     */
+    public SseEmitter bridge(
+            RunKey runKey, DeliveryCursor cursor, Duration timeout, WireEventTranslator translator) {
+        Objects.requireNonNull(translator, "translator");
+        return openBridge(runKey, cursor, timeout, translator);
+    }
+
+    /**
+     * Allocates an {@link SseEmitter}, registers disconnect/timeout/error hooks, and opens a
+     * core {@link EventDelivery} subscription with either the default or supplied translator.
+     */
+    private SseEmitter openBridge(
+            RunKey runKey, DeliveryCursor cursor, Duration timeout, WireEventTranslator translator) {
         Objects.requireNonNull(runKey, "runKey");
         requirePositive(timeout, "timeout");
         if (closed.get()) {
@@ -132,12 +172,24 @@ public class AgentSseBridge implements AutoCloseable {
         emitter.onError(error -> sink.detach());
 
         try {
-            DeliverySubscription subscription = eventDelivery.open(
-                    runKey, effectiveCursor, sink, effectiveTimeout, heartbeatInterval);
+            DeliverySubscription subscription = translator == null
+                    ? eventDelivery.open(
+                            runKey, effectiveCursor, sink, effectiveTimeout, heartbeatInterval)
+                    : eventDelivery.open(
+                            runKey,
+                            effectiveCursor,
+                            sink,
+                            effectiveTimeout,
+                            heartbeatInterval,
+                            translator);
             sink.attach(subscription);
         } catch (RuntimeException | Error error) {
             sink.detach();
             throw error;
+        }
+        if (closed.get()) {
+            sink.detach();
+            throw new IllegalStateException("AgentSseBridge is closed");
         }
         return emitter;
     }
@@ -203,26 +255,53 @@ public class AgentSseBridge implements AutoCloseable {
             }
         }
 
-        /** Maps one pre-encoded {@link WireFrame} directly onto Spring's SSE builder. */
+        /**
+         * Maps one pre-encoded {@link WireFrame} directly onto Spring's SSE builder while honoring
+         * every {@link WireFrame.Kind} without re-encoding or double-quoting pre-serialized data.
+         */
         @Override
         public void send(WireFrame frame) throws IOException {
             if (detached.get()) {
                 return;
             }
-            SseEmitter.SseEventBuilder builder = SseEmitter.event()
-                    .name(frame.event())
-                    .data(frame.data(), MediaType.APPLICATION_JSON);
+            SseEmitter.SseEventBuilder builder = SseEmitter.event();
+            switch (frame.kind()) {
+                case NAMED_EVENT -> {
+                    // Emit metadata headers before data so wire frames follow canonical SSE order.
+                    appendFrameMetadata(builder, frame);
+                    // Always emit pre-serialized wire payloads with TEXT_PLAIN so a host app's
+                    // MappingJackson2HttpMessageConverter never double-quotes JSON strings.
+                    builder.name(frame.event())
+                            .data(frame.data(), MediaType.TEXT_PLAIN);
+                }
+                case DATA, RAW_DATA -> {
+                    appendFrameMetadata(builder, frame);
+                    // Use TEXT_PLAIN for both pre-serialized JSON and raw sentinels like [DONE]
+                    // so Spring writes the wire text verbatim without JSON-quoting.
+                    builder.data(frame.data(), MediaType.TEXT_PLAIN);
+                }
+                case COMMENT -> builder.comment(frame.data());
+                default -> throw new IllegalStateException(
+                        "Unsupported WireFrame.Kind: " + frame.kind());
+            }
+            try {
+                emitter.send(builder);
+            } catch (IOException error) {
+                detach();
+                throw error;
+            } catch (IllegalStateException error) {
+                detach();
+                throw new IOException("SSE emitter is already completed", error);
+            }
+        }
+
+        /** Appends optional {@code id:} and {@code retry:} headers shared by data-bearing frames. */
+        private void appendFrameMetadata(SseEmitter.SseEventBuilder builder, WireFrame frame) {
             if (frame.id() != null && !frame.id().isBlank()) {
                 builder.id(frame.id());
             }
             if (frame.retryMs() > 0L) {
                 builder.reconnectTime(frame.retryMs());
-            }
-            try {
-                emitter.send(builder);
-            } catch (IllegalStateException error) {
-                detach();
-                throw new IOException("SSE emitter is already completed", error);
             }
         }
 

@@ -9,6 +9,8 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.governance.BudgetReservation;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
+import io.github.kongweiguang.ja.agent.profile.RequestPlanner;
+import io.github.kongweiguang.ja.agent.profile.RunProfile;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
@@ -24,6 +26,8 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchTool;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
@@ -35,6 +39,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -144,7 +149,7 @@ final class ExecuteToolsPhase {
                     RunSupport.refreshActiveAuthorization(deps, segment);
                 }
                 ToolCatalog turnCatalog = segment.ensureTurnCatalog().toolCatalog();
-                RunSupport.verifyIntentAuthorizations(deps, segment, batchIntents, turnCatalog);
+                verifyIntentAuthorizations(segment, batchIntents, turnCatalog);
                 PrepareToolsPhase.SuspensionResolutionOutcome resolved =
                         prepareToolsPhase.resolveSuspensionAnswers(
                                 segment, batchIntents, suspension, turnCatalog);
@@ -215,12 +220,14 @@ final class ExecuteToolsPhase {
             return;
         }
 
+        RunProfile activeProfile = null;
         if (deps.profileResolver() != null) {
-            RunSupport.refreshActiveAuthorization(deps, segment);
+            activeProfile = RunSupport.refreshActiveAuthorization(deps, segment);
         }
         ToolCatalog toolCatalog = segment.ensureTurnCatalog().toolCatalog();
         // Authorize every still-executable intent again after resume and before any dispatch.
-        RunSupport.verifyIntentAuthorizations(deps, segment, batchIntents, toolCatalog);
+        verifyIntentAuthorizations(segment, batchIntents, toolCatalog);
+        ensureDeferredCandidatesForToolSearch(segment, batchIntents, toolCatalog, activeProfile);
         ApprovalPolicy effectiveApprovalPolicy = segment.resolvedProfile.effectiveApprovalPolicy();
         batchIntents = prepareToolsPhase.enforceApprovalDefenseInDepth(
                 segment,
@@ -373,7 +380,12 @@ final class ExecuteToolsPhase {
                 currentTurn.visibleOutputEmitted(),
                 currentTurn.overflowRecoveryAttempts(),
                 currentTurn.executableTools(),
-                outcome.terminate());
+                outcome.terminate(),
+                currentTurn.deferredCandidateTools());
+        List<String> discoveredTools = mergeDiscoveredTools(
+                deps.toolSearchOptions().enabled(),
+                segment.checkpoint.discoveredTools(),
+                outcome.intents());
         RunCheckpoint nextCheckpoint = new RunCheckpoint(
                 segment.runKey,
                 segment.run.revision() + 1L,
@@ -386,7 +398,8 @@ final class ExecuteToolsPhase {
                 committedTurn,
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                discoveredTools);
         List<JournalEventDraft> commitEvents =
                 RunCommitSupport.buildToolBatchMilestones(segment, batchId, resultEntries);
         segment.commit(new RunCommit.CommitToolBatch(
@@ -600,7 +613,8 @@ final class ExecuteToolsPhase {
                 segment.checkpoint.turn(),
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         RunState cancelState = segment.run.state().canTransitionTo(RunState.CANCELLED)
                 ? segment.run.state()
                 : RunState.CANCEL_REQUESTED;
@@ -719,7 +733,8 @@ final class ExecuteToolsPhase {
                 segment.checkpoint.turn(),
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         List<JournalEventDraft> endDrafts = RunCommitSupport.buildToolCloseDrafts(newlyClosed);
         CommitResult committed = segment.commit(new RunCommit.CommitToolBatch(
                 segment.runKey,
@@ -738,6 +753,72 @@ final class ExecuteToolsPhase {
                 safeMessage));
         RunCommitSupport.emitToolClosesAfterCommit(segment, committed, newlyClosed);
         return false;
+    }
+
+    /** Authorizes non-built-in intents while exempting local {@code tool_search}. */
+    private void verifyIntentAuthorizations(
+            RunSegmentContext segment, List<ToolIntent> intents, ToolCatalog toolCatalog) {
+        if (!deps.toolSearchOptions().enabled()) {
+            RunSupport.verifyIntentAuthorizations(deps, segment, intents, toolCatalog);
+            return;
+        }
+        List<ToolIntent> toVerify = intents.stream()
+                .filter(intent -> !RunSupport.isBuiltInToolSearch(deps, intent))
+                .toList();
+        if (!toVerify.isEmpty()) {
+            RunSupport.verifyIntentAuthorizations(deps, segment, toVerify, toolCatalog);
+        }
+    }
+
+    /**
+     * Recomputes and publishes authorized deferred candidates before executing {@code tool_search},
+     * intersecting freshly refreshed profile/ceiling authorization with the turn's frozen
+     * {@code deferredCandidateTools} scope and failing closed when that scope is empty.
+     */
+    private void ensureDeferredCandidatesForToolSearch(
+            RunSegmentContext segment,
+            List<ToolIntent> intents,
+            ToolCatalog toolCatalog,
+            RunProfile activeProfile) {
+        if (!deps.toolSearchOptions().enabled()
+                || intents.stream().noneMatch(intent -> !intent.state().isTerminal()
+                        && intent.state() != ToolIntentState.OUTCOME_UNKNOWN
+                        && RunSupport.isBuiltInToolSearch(deps, intent))) {
+            return;
+        }
+        Set<String> turnDeferredScope = segment.checkpoint.turn().deferredCandidateTools();
+        if (turnDeferredScope.isEmpty()) {
+            deps.deferredCandidateUpdater().accept(segment.runKey, List.of());
+            return;
+        }
+        List<ToolSearchCandidate> candidates = RequestPlanner.resolveDeferredCandidates(
+                        toolCatalog, segment.checkpoint.profile(), deps.profileCeiling(), activeProfile)
+                .stream()
+                .filter(candidate -> turnDeferredScope.contains(candidate.name()))
+                .toList();
+        deps.deferredCandidateUpdater().accept(segment.runKey, candidates);
+    }
+
+    /** Merges newly discovered tool names after existing checkpoint discoveries in insertion order. */
+    private static List<String> mergeDiscoveredTools(
+            boolean toolSearchEnabled, List<String> existing, List<ToolIntent> settledIntents) {
+        if (!toolSearchEnabled) {
+            return List.copyOf(existing);
+        }
+        LinkedHashSet<String> merged = new LinkedHashSet<>(existing);
+        for (ToolIntent intent : settledIntents) {
+            if (RunSupport.isBuiltInToolSearch(toolSearchEnabled, intent.toolName(), intent.origin())
+                    && intent.state() == ToolIntentState.SUCCEEDED
+                    && intent.result() != null
+                    && !intent.result().isError()) {
+                for (String name : ToolSearchTool.extractDiscoveredTools(intent.result())) {
+                    if (name != null && !name.isBlank()) {
+                        merged.add(name.strip());
+                    }
+                }
+            }
+        }
+        return List.copyOf(merged);
     }
 
     /**

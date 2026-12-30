@@ -29,15 +29,13 @@ public final class JdbcCheckpointDao {
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
 
     private static final String UPDATE_CHECKPOINT =
-            "UPDATE ja_checkpoint SET revision = ?, expected_tip_entry_id = ?, turn_index = ?, "
-                    + "assistant_entry_id = ?, batch_id = ?, payload_json = ?, updated_at_ms = ? "
+            "UPDATE ja_checkpoint SET revision = ?, payload_json = ?, updated_at_ms = ? "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
 
     private static final String INSERT_CHECKPOINT =
             "INSERT INTO ja_checkpoint ("
-                    + "tenant_id, user_id, session_id, run_id, revision, expected_tip_entry_id, "
-                    + "turn_index, assistant_entry_id, batch_id, payload_json, updated_at_ms"
-                    + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                    + "tenant_id, user_id, session_id, run_id, revision, payload_json, updated_at_ms"
+                    + ") VALUES (?, ?, ?, ?, ?, ?, ?)";
 
     private static final String DELETE_CHECKPOINT =
             "DELETE FROM ja_checkpoint "
@@ -58,13 +56,9 @@ public final class JdbcCheckpointDao {
         String payloadJson = codec.encodeCheckpoint(checkpoint);
         try (PreparedStatement update = connection.prepareStatement(UPDATE_CHECKPOINT)) {
             update.setLong(1, checkpoint.revision());
-            JdbcValues.setNullableString(update, 2, checkpoint.expectedTipEntryId());
-            update.setInt(3, checkpoint.turnIndex());
-            JdbcValues.setNullableString(update, 4, checkpoint.assistantEntryId());
-            JdbcValues.setNullableString(update, 5, checkpoint.batchId());
-            update.setString(6, payloadJson);
-            update.setLong(7, now.toEpochMilli());
-            JdbcValues.bindRunKey(update, 8, checkpoint.key());
+            update.setString(2, payloadJson);
+            update.setLong(3, now.toEpochMilli());
+            JdbcValues.bindRunKey(update, 4, checkpoint.key());
             if (update.executeUpdate() > 0) {
                 return;
             }
@@ -72,12 +66,8 @@ public final class JdbcCheckpointDao {
         try (PreparedStatement insert = connection.prepareStatement(INSERT_CHECKPOINT)) {
             JdbcValues.bindRunKey(insert, 1, checkpoint.key());
             insert.setLong(5, checkpoint.revision());
-            JdbcValues.setNullableString(insert, 6, checkpoint.expectedTipEntryId());
-            insert.setInt(7, checkpoint.turnIndex());
-            JdbcValues.setNullableString(insert, 8, checkpoint.assistantEntryId());
-            JdbcValues.setNullableString(insert, 9, checkpoint.batchId());
-            insert.setString(10, payloadJson);
-            insert.setLong(11, now.toEpochMilli());
+            insert.setString(6, payloadJson);
+            insert.setLong(7, now.toEpochMilli());
             insert.executeUpdate();
         }
     }
@@ -140,7 +130,8 @@ public final class JdbcCheckpointDao {
                 existing.turn(),
                 accounting == null ? existing.accounting() : accounting,
                 existing.output(),
-                existing.queues());
+                existing.queues(),
+                existing.discoveredTools());
         upsert(connection, advanced, now);
         return advanced;
     }
@@ -160,6 +151,7 @@ public final class JdbcCheckpointDao {
                 checkpoint.turn(),
                 accounting,
                 checkpoint.output(),
-                checkpoint.queues());
+                checkpoint.queues(),
+                checkpoint.discoveredTools());
     }
 }

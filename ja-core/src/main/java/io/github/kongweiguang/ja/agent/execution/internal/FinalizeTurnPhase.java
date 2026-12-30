@@ -113,7 +113,8 @@ final class FinalizeTurnPhase {
                 accounting.consumedUsage(),
                 segment.checkpoint.profile().profileId(),
                 assistant,
-                toolResults);
+                toolResults,
+                List.of());
 
         boolean middlewareContinue = false;
         boolean middlewareStop = false;
@@ -446,7 +447,8 @@ final class FinalizeTurnPhase {
                 TurnSnapshot.initial(nextTurnIndex),
                 accounting,
                 nextTurnOutput,
-                nextQueues);
+                nextQueues,
+                segment.checkpoint.discoveredTools());
         CommitResult committed = segment.commit(new RunCommit.AdvancePhase(
                 segment.runKey,
                 segment.run.revision(),

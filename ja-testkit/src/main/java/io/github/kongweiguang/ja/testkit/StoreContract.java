@@ -897,10 +897,12 @@ public abstract class StoreContract {
                         List.of())));
 
         // Valid ordinary PrepareToolBatch persists TurnSnapshot fields and rejects re-preparing same batch.
-        TurnSnapshot turn = new TurnSnapshot(0, "att-1", TEST_MODEL, "req-fp", false, 0, Set.of("t1"), true);
+        TurnSnapshot turn = new TurnSnapshot(
+                0, "att-1", TEST_MODEL, "req-fp", false, 0, Set.of("t1"), true, Set.of("d1"));
         RunCheckpoint ordCp = new RunCheckpoint(
                 runKey, 2L, ExecutionPhase.PREPARE_TOOLS, 0, "e-1", null, "b-1",
-                started.run().profile(), turn, RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                started.run().profile(), turn, RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         CommitResult prepared = store.commit(new RunCommit.PrepareToolBatch(
                 runKey, model.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
                 List.of(b1), null, RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS, ordCp, List.of()));
@@ -2633,7 +2635,8 @@ public abstract class StoreContract {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
     }
 
     /** Creates one append-only user message entry. */

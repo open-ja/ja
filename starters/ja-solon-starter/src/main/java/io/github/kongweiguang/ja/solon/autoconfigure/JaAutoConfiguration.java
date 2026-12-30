@@ -41,6 +41,7 @@ import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
@@ -60,6 +61,7 @@ import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.solon.properties.JaContextProperties;
 import io.github.kongweiguang.ja.solon.properties.JaGuardrailProperties;
 import io.github.kongweiguang.ja.solon.properties.JaProperties;
 import io.github.kongweiguang.ja.solon.properties.JaStorageProperties;
@@ -152,6 +154,14 @@ public final class JaAutoConfiguration {
             storageProperties = JaStorageProperties.bind(context.cfg());
             context.wrapAndPut(JaStorageProperties.class, storageProperties);
         }
+
+        JaContextProperties contextProperties = context.getBean(JaContextProperties.class);
+        if (contextProperties == null) {
+            contextProperties = JaContextProperties.bind(context.cfg());
+            context.wrapAndPut(JaContextProperties.class, contextProperties);
+        }
+
+        JaToolSearchAutoConfiguration.registerIfApplicable(context);
 
         JaToolBeanScanner toolScanner = context.getBean(JaToolBeanScanner.class);
         if (toolScanner == null) {
@@ -451,6 +461,12 @@ public final class JaAutoConfiguration {
             AppContext context) {
         toolScanner.scan(context);
         RuntimeSettings settings = properties.toRuntimeSettings();
+        JaContextProperties contextProperties = context.getBean(JaContextProperties.class);
+        if (contextProperties != null && contextProperties.getContributorTimeout() != null) {
+            settings = settings.toBuilder()
+                    .contributorTimeout(contextProperties.getContributorTimeout())
+                    .build();
+        }
         ContextPolicy policy = settings.contextPolicy();
         ModelRef primaryModel = ModelRouteResolver.resolvePrimary(properties.getModel());
         OkHttpTransportOptions transportOptions = properties.getHttp().toTransportOptions();
@@ -554,6 +570,10 @@ public final class JaAutoConfiguration {
         }
         Clock clock = context.getBean(Clock.class);
         configureToolOutputOffload(context, properties, clock, builder);
+        ToolSearchOptions toolSearchOptions = context.getBean(ToolSearchOptions.class);
+        if (toolSearchOptions != null) {
+            builder.toolSearch(toolSearchOptions);
+        }
         TurnPlanner turnPlanner = context.getBean(TurnPlanner.class);
         if (turnPlanner != null) {
             builder.turnPlanner(turnPlanner);

@@ -97,16 +97,25 @@ class JdbcAgentSchemaV1Test {
             assertTrue(mysqlScript.contains("CREATE TABLE IF NOT EXISTS " + table));
         }
         assertTrue(h2Script.contains("cancellation_json CLOB"));
-        assertTrue(h2Script.contains("tool_origin_json CLOB"));
+        assertTrue(h2Script.contains("projected_result_json CLOB"));
+        assertTrue(h2Script.contains("tool_origin_json CLOB NOT NULL"));
+        assertTrue(h2Script.contains("generation BIGINT NOT NULL,"));
+        assertFalse(h2Script.contains("expected_tip_entry_id"));
+        assertFalse(h2Script.contains("assistant_entry_id"));
         assertTrue(h2Script.contains("MERGE INTO ja_schema_version"));
         assertTrue(pgScript.contains("cancellation_json TEXT"));
-        assertTrue(pgScript.contains("tool_origin_json TEXT"));
+        assertTrue(pgScript.contains("projected_result_json TEXT"));
+        assertTrue(pgScript.contains("tool_origin_json TEXT NOT NULL"));
         assertTrue(pgScript.contains("ON CONFLICT (component) DO UPDATE"));
         assertTrue(mysqlScript.contains("cancellation_json LONGTEXT"));
-        assertTrue(mysqlScript.contains("tool_origin_json LONGTEXT"));
-        assertTrue(mysqlScript.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
-        assertTrue(mysqlScript.contains("ON DUPLICATE KEY UPDATE"));
+        assertTrue(mysqlScript.contains("projected_result_json LONGTEXT"));
+        assertTrue(mysqlScript.contains("tool_origin_json LONGTEXT NOT NULL"));
+        assertTrue(mysqlScript.contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
+        assertTrue(mysqlScript.contains("AS new_row ON DUPLICATE KEY UPDATE"));
+        assertFalse(mysqlScript.contains("VALUES(schema_version)"));
         assertFalse(mysqlScript.contains("CREATE INDEX IF NOT EXISTS"));
+        assertFalse(JdbcAgentSchema.hasSufficientLargeCapacity("jsonb", 0L, JdbcDialect.POSTGRESQL));
+        assertTrue(JdbcAgentSchema.hasSufficientLargeCapacity("text", 0L, JdbcDialect.POSTGRESQL));
 
         JdbcDataSource dataSource = JdbcTestSupport.dataSource("");
         execute(dataSource, h2Script);
@@ -134,14 +143,22 @@ class JdbcAgentSchemaV1Test {
                             + entry.getValue());
         }
         assertTrue(lengths.containsKey("ja_schema_version.PK"));
+        assertTrue(lengths.containsKey("ja_session.idx_ja_session_updated"));
+        assertTrue(lengths.containsKey("ja_session.idx_ja_session_archived"));
         assertTrue(lengths.containsKey("ja_suspension_item.uk_ja_suspension_item_opkey"));
         assertTrue(lengths.containsKey("ja_tool_intent.PK"));
+        assertTrue(lengths.containsKey("ja_tool_intent.idx_ja_tool_intent_session_state"));
+        assertTrue(lengths.containsKey("ja_suspension.idx_ja_suspension_session_state"));
         assertTrue(lengths.containsKey("ja_operation.PK"));
         assertTrue(lengths.containsKey("ja_suspension_item.idx_ja_suspension_item_kind_state"));
         assertTrue(lengths.containsKey("ja_run_command.PK"));
         assertTrue(lengths.containsKey("ja_run_command.uk_ja_run_command_opkey"));
         assertTrue(lengths.containsKey("ja_run_command.idx_ja_run_command_pending"));
         assertTrue(lengths.containsKey("ja_run.idx_ja_run_cost"));
+        assertFalse(lengths.containsKey("ja_entry.idx_ja_entry_parent"));
+        assertFalse(lengths.containsKey("ja_tool_intent.idx_ja_tool_intent_state"));
+        assertFalse(lengths.containsKey("ja_suspension.idx_ja_suspension_runnable"));
+        assertFalse(lengths.containsKey("ja_run_event.idx_ja_run_event_created"));
     }
 
     /** Dialect DDL maps large text/JSON, scalar cost columns, required storage_key, and MySQL NO PAD collation accurately. */
@@ -171,7 +188,7 @@ class JdbcAgentSchemaV1Test {
         assertFalse(mysqlAttachment.contains("content_data"));
         assertTrue(mysqlAttachment.contains("storage_key VARCHAR(512) NOT NULL"));
         assertTrue(mysqlEvent.contains("payload_json LONGTEXT NOT NULL"));
-        assertTrue(mysqlSession.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
+        assertTrue(mysqlSession.contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
         assertFalse(mysqlSession.contains("COLLATE=utf8mb4_bin"));
 
         String h2Attachment = JdbcAgentSchema.createTableSql(

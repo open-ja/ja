@@ -657,7 +657,8 @@ final class SessionAbortCoordinator {
                     existingCp.turn(),
                     existingCp.accounting(),
                     existingCp.output(),
-                    existingCp.queues());
+                    existingCp.queues(),
+                    existingCp.discoveredTools());
         }
         return new RunCheckpoint(
                 runKey,
@@ -671,7 +672,8 @@ final class SessionAbortCoordinator {
                 TurnSnapshot.initial(0),
                 stored.accounting(),
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
     }
 
     /** Completes all local observer handles from an already-terminal durable record and releases admission state. */

@@ -4,6 +4,8 @@ io.github.kongweiguang.ja.spring.autoconfigure.JaS3BlobAutoConfiguration
 io.github.kongweiguang.ja.spring.autoconfigure.JaRedisAutoConfiguration
 io.github.kongweiguang.ja.spring.autoconfigure.JaJdbcStoreAutoConfiguration
 io.github.kongweiguang.ja.spring.autoconfigure.JaLocalStoreAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaToolSearchAutoConfiguration
 io.github.kongweiguang.ja.spring.autoconfigure.JaAutoConfiguration
 io.github.kongweiguang.ja.spring.web.JaWebAutoConfiguration
+io.github.kongweiguang.ja.spring.autoconfigure.JaProtocolAutoConfiguration
 io.github.kongweiguang.ja.spring.actuator.JaActuatorAutoConfiguration

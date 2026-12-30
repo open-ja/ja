@@ -17,9 +17,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * JDBC DAO for the milestone-only {@code ja_run_event} durable journal.
@@ -31,17 +29,6 @@ import java.util.Set;
  * @author kongweiguang
  */
 public final class JdbcJournalDao {
-    private static final Set<String> FORBIDDEN_DELTA_TOKENS = Set.of(
-            "delta",
-            "token_delta",
-            "token.delta",
-            "text_delta",
-            "text.delta",
-            "thinking_delta",
-            "thinking.delta",
-            "message_delta",
-            "message.delta");
-
     private static final String SELECT_HIGH_WATERMARK =
             "SELECT COALESCE(MAX(event_cursor), 0) FROM ja_run_event "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
@@ -84,7 +71,6 @@ public final class JdbcJournalDao {
         }
         for (JournalEventDraft draft : drafts) {
             Objects.requireNonNull(draft, "journal event draft");
-            rejectTokenDelta(draft.eventType());
         }
         long createdAtMs = createdAt.toEpochMilli();
         Instant persistedAt = Instant.ofEpochMilli(createdAtMs);
@@ -98,7 +84,7 @@ public final class JdbcJournalDao {
                 JdbcValues.setNullableString(statement, 7, draft.entryId());
                 statement.setString(8, codec.encodeJsonObject(draft.payload()));
                 statement.setLong(9, createdAtMs);
-                statement.executeUpdate();
+                statement.addBatch();
                 appended.add(new JournalEvent(
                         runKey,
                         cursor,
@@ -107,6 +93,7 @@ public final class JdbcJournalDao {
                         draft.payload(),
                         persistedAt));
             }
+            statement.executeBatch();
         }
         return new AppendResult(cursor, List.copyOf(appended));
     }
@@ -176,19 +163,6 @@ public final class JdbcJournalDao {
             JdbcValues.bindRunKey(statement, 1, runKey);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next() ? rows.getLong(1) : 0L;
-            }
-        }
-    }
-
-    /** Rejects transient streaming delta event types so only durable milestones are persisted. */
-    private static void rejectTokenDelta(String eventType) {
-        String normalized = eventType.toLowerCase(Locale.ROOT);
-        for (String forbidden : FORBIDDEN_DELTA_TOKENS) {
-            if (normalized.equals(forbidden) || normalized.endsWith("." + forbidden)
-                    || normalized.endsWith("_" + forbidden)) {
-                throw JaException.invalidArgument(
-                        "Streaming delta events must not be persisted to ja_run_event: "
-                                + eventType);
             }
         }
     }

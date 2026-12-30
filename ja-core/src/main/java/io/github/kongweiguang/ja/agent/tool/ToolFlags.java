@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.tool;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * Immutable execution and context-management capabilities declared by a tool.
+ * Immutable execution, discovery, and context-management capabilities declared by a tool.
  *
  * @author kongweiguang
  * @param readOnly whether the tool only reads state
@@ -15,6 +19,8 @@ import java.util.Objects;
  * @param returnDirect whether a completed batch may return directly to the caller
  * @param replayPolicy automatic replay safety policy
  * @param executionTarget where the tool executes ({@link ToolExecutionTarget#HOST} by default)
+ * @param deferred whether the tool stays hidden until loaded on demand via {@code tool_search}
+ * @param tags immutable normalized discovery tags (trimmed, lowercase, encounter order preserved)
  */
 public record ToolFlags(
         boolean readOnly,
@@ -24,17 +30,42 @@ public record ToolFlags(
         boolean requiresApproval,
         boolean returnDirect,
         ReplayPolicy replayPolicy,
-        ToolExecutionTarget executionTarget) {
-    /** Rejects an incomplete policy declaration. */
+        ToolExecutionTarget executionTarget,
+        boolean deferred,
+        Set<String> tags) {
+    /** Rejects an incomplete policy declaration and normalizes discovery tags defensively. */
     public ToolFlags {
         Objects.requireNonNull(replayPolicy, "replayPolicy");
         Objects.requireNonNull(executionTarget, "executionTarget");
+        if (tags == null || tags.isEmpty()) {
+            tags = Set.of();
+        } else {
+            LinkedHashSet<String> normalized = new LinkedHashSet<>();
+            for (String tag : tags) {
+                if (tag != null) {
+                    String cleaned = tag.trim().toLowerCase(Locale.ROOT);
+                    if (!cleaned.isEmpty()) {
+                        normalized.add(cleaned);
+                    }
+                }
+            }
+            tags = normalized.isEmpty() ? Set.of() : Collections.unmodifiableSet(normalized);
+        }
     }
 
-    /** Returns conservative defaults: parallel-safe and prunable, but not read-only or auto-approved. */
+    /** Returns conservative defaults: parallel-safe, eager, and prunable, without auto-approval. */
     public static ToolFlags defaults() {
         return new ToolFlags(
-                false, true, true, true, false, false, ReplayPolicy.NEVER, ToolExecutionTarget.HOST);
+                false,
+                true,
+                true,
+                true,
+                false,
+                false,
+                ReplayPolicy.NEVER,
+                ToolExecutionTarget.HOST,
+                false,
+                Set.of());
     }
 
     /** Creates a builder initialized with the default flags. */
@@ -52,7 +83,9 @@ public record ToolFlags(
                 .requiresApproval(requiresApproval)
                 .returnDirect(returnDirect)
                 .replayPolicy(replayPolicy)
-                .executionTarget(executionTarget);
+                .executionTarget(executionTarget)
+                .deferred(deferred)
+                .tags(tags);
     }
 
     /**
@@ -69,6 +102,8 @@ public record ToolFlags(
         private boolean returnDirect;
         private ReplayPolicy replayPolicy = ReplayPolicy.NEVER;
         private ToolExecutionTarget executionTarget = ToolExecutionTarget.HOST;
+        private boolean deferred;
+        private Set<String> tags = Set.of();
 
         /** Sets whether the tool only reads state. */
         public Builder readOnly(boolean value) {
@@ -118,6 +153,44 @@ public record ToolFlags(
             return this;
         }
 
+        /** Sets whether the tool starts deferred and requires discovery before invocation. */
+        public Builder deferred(boolean value) {
+            deferred = value;
+            return this;
+        }
+
+        /** Replaces discovery tags; values are trimmed, lowercased, and blank-filtered on build. */
+        public Builder tags(Set<String> value) {
+            if (value == null || value.isEmpty()) {
+                tags = Set.of();
+            } else {
+                LinkedHashSet<String> copy = new LinkedHashSet<>();
+                for (String tag : value) {
+                    if (tag != null) {
+                        copy.add(tag);
+                    }
+                }
+                tags = copy;
+            }
+            return this;
+        }
+
+        /** Replaces discovery tags from varargs; values are normalized on build. */
+        public Builder tags(String... values) {
+            if (values == null || values.length == 0) {
+                tags = Set.of();
+            } else {
+                LinkedHashSet<String> copy = new LinkedHashSet<>();
+                for (String tag : values) {
+                    if (tag != null) {
+                        copy.add(tag);
+                    }
+                }
+                tags = copy;
+            }
+            return this;
+        }
+
         /** Builds an immutable flags snapshot. */
         public ToolFlags build() {
             return new ToolFlags(
@@ -128,7 +201,9 @@ public record ToolFlags(
                     requiresApproval,
                     returnDirect,
                     replayPolicy,
-                    executionTarget);
+                    executionTarget,
+                    deferred,
+                    tags);
         }
     }
 }

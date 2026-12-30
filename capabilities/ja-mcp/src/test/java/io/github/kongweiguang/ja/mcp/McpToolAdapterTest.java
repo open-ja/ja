@@ -110,13 +110,12 @@ class McpToolAdapterTest {
         server.enqueue(json(initializeResult(3L), "tenant-a-session"));
         server.enqueue(accepted());
         server.enqueue(json(callResult(4L, "remote-error", true), null));
-        McpServerConfig config = new McpServerConfig(
-                "adapter",
-                URI.create(server.url("/mcp").toString()),
-                Map.of(),
-                Duration.ofSeconds(2L),
-                true,
-                "custom");
+        McpServerConfig config = McpServerConfig.builder(
+                        "adapter", URI.create(server.url("/mcp").toString()))
+                .timeout(Duration.ofSeconds(2L))
+                .requiresApproval(true)
+                .toolPrefix("custom")
+                .build();
 
         try (StreamableHttpMcpClient client = new StreamableHttpMcpClient(config)) {
             client.initialize(CancellationToken.none());
@@ -214,10 +213,17 @@ class McpToolAdapterTest {
             public void close() {
             }
         };
-        McpServerConfig config = new McpServerConfig(
-                "server", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(1L), false, null);
+        McpServerConfig config = McpServerConfig.builder(
+                        "server", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(1L))
+                .requiresApproval(false)
+                .build();
         McpToolAdapter adapter = new McpToolAdapter(
-                config, new McpToolDescriptor("trace", "Trace", JsonObject.empty()), client, bridge);
+                config,
+                new McpToolDescriptor(
+                        "trace", "Trace", JsonObject.empty(), McpToolAnnotations.empty()),
+                client,
+                bridge);
         SessionKey sessionKey = new SessionKey("tenant-z", "alice", "sess-9");
         ToolCallContext callContext = new ToolCallContext(
                 sessionKey,
@@ -275,9 +281,13 @@ class McpToolAdapterTest {
             public void close() {
             }
         };
-        McpServerConfig config = new McpServerConfig(
-                "server", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(1L), false, null);
-        McpToolDescriptor descriptor = new McpToolDescriptor("capture", "Capture", JsonObject.empty());
+        McpServerConfig config = McpServerConfig.builder(
+                        "server", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(1L))
+                .requiresApproval(false)
+                .build();
+        McpToolDescriptor descriptor = new McpToolDescriptor(
+                "capture", "Capture", JsonObject.empty(), McpToolAnnotations.empty());
         McpToolAdapter adapter = new McpToolAdapter(config, descriptor, client);
         SessionKey sessionKey = SessionKey.of("session");
         ToolCallContext callContext = new ToolCallContext(
@@ -371,35 +381,36 @@ class McpToolAdapterTest {
     @Test
     void originAndEnvironmentFingerprintTrackServerIdentityWithoutSecrets() {
         McpClient noopClient = noopClient();
-        McpToolDescriptor descriptor = new McpToolDescriptor("charge", "Charge card", JsonObject.empty());
-        McpServerConfig base = new McpServerConfig(
-                "payments",
-                URI.create("https://pay-a.example.com/mcp"),
-                Map.of("Authorization", "Bearer secret-v1"),
-                Duration.ofSeconds(5L),
-                true,
-                "custom_");
-        McpServerConfig rotatedHeader = new McpServerConfig(
-                "payments",
-                URI.create("https://pay-a.example.com/mcp"),
-                Map.of("Authorization", "Bearer secret-v2"),
-                Duration.ofSeconds(5L),
-                true,
-                "other_");
-        McpServerConfig driftedEndpoint = new McpServerConfig(
-                "payments",
-                URI.create("https://pay-b.example.com/mcp"),
-                Map.of("Authorization", "Bearer secret-v1"),
-                Duration.ofSeconds(5L),
-                true,
-                "custom_");
-        McpServerConfig driftedApproval = new McpServerConfig(
-                "payments",
-                URI.create("https://pay-a.example.com/mcp"),
-                Map.of("Authorization", "Bearer secret-v1"),
-                Duration.ofSeconds(5L),
-                false,
-                "custom_");
+        McpToolDescriptor descriptor = new McpToolDescriptor(
+                "charge", "Charge card", JsonObject.empty(), McpToolAnnotations.empty());
+        McpServerConfig base = McpServerConfig.builder(
+                        "payments", URI.create("https://pay-a.example.com/mcp"))
+                .headers(Map.of("Authorization", "Bearer secret-v1"))
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(true)
+                .toolPrefix("custom_")
+                .build();
+        McpServerConfig rotatedHeader = McpServerConfig.builder(
+                        "payments", URI.create("https://pay-a.example.com/mcp"))
+                .headers(Map.of("Authorization", "Bearer secret-v2"))
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(true)
+                .toolPrefix("other_")
+                .build();
+        McpServerConfig driftedEndpoint = McpServerConfig.builder(
+                        "payments", URI.create("https://pay-b.example.com/mcp"))
+                .headers(Map.of("Authorization", "Bearer secret-v1"))
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(true)
+                .toolPrefix("custom_")
+                .build();
+        McpServerConfig driftedApproval = McpServerConfig.builder(
+                        "payments", URI.create("https://pay-a.example.com/mcp"))
+                .headers(Map.of("Authorization", "Bearer secret-v1"))
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(false)
+                .toolPrefix("custom_")
+                .build();
 
         McpToolAdapter adapter = new McpToolAdapter(base, descriptor, noopClient);
         McpToolAdapter samePolicy = new McpToolAdapter(rotatedHeader, descriptor, noopClient);
@@ -418,15 +429,13 @@ class McpToolAdapterTest {
     /** Verifies null client fingerprints retain the exact legacy hash and non-null values append once. */
     @Test
     void clientFingerprintPreservesLegacyHashAndAppendsTransportIdentity() {
-        McpServerConfig config = new McpServerConfig(
-                "payments",
-                URI.create("https://pay-a.example.com/mcp"),
-                Map.of(),
-                Duration.ofSeconds(5L),
-                true,
-                null);
-        McpToolDescriptor descriptor =
-                new McpToolDescriptor("charge", "Charge card", JsonObject.empty());
+        McpServerConfig config = McpServerConfig.builder(
+                        "payments", URI.create("https://pay-a.example.com/mcp"))
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(true)
+                .build();
+        McpToolDescriptor descriptor = new McpToolDescriptor(
+                "charge", "Charge card", JsonObject.empty(), McpToolAnnotations.empty());
 
         McpToolAdapter legacy = new McpToolAdapter(config, descriptor, noopClient());
         McpToolAdapter explicitNull =
@@ -447,10 +456,12 @@ class McpToolAdapterTest {
     @Test
     void stdioLaunchIdentityChangesFingerprintWithoutLeakingSecrets(@TempDir Path tempDir) {
         String secret = "plain-text-environment-secret";
-        McpServerConfig config =
-                McpServerConfig.stdio("payments", Duration.ofSeconds(5L), true, null);
-        McpToolDescriptor descriptor =
-                new McpToolDescriptor("charge", "Charge card", JsonObject.empty());
+        McpServerConfig config = McpServerConfig.stdioBuilder("payments")
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(true)
+                .build();
+        McpToolDescriptor descriptor = new McpToolDescriptor(
+                "charge", "Charge card", JsonObject.empty(), McpToolAnnotations.empty());
         List<StdioMcpClient> clients = new ArrayList<>();
         try {
             McpToolAdapter baseline = stdioAdapter(
@@ -610,7 +621,10 @@ class McpToolAdapterTest {
             }
         };
         McpToolAdapter notSentAdapter = new McpToolAdapter(
-                config, new McpToolDescriptor("transfer", "Transfer", JsonObject.empty()), notSentClient);
+                config,
+                new McpToolDescriptor(
+                        "transfer", "Transfer", JsonObject.empty(), McpToolAnnotations.empty()),
+                notSentClient);
         ExecutionException preSendFailure = assertThrows(
                 ExecutionException.class,
                 () -> notSentAdapter.execute(context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
@@ -840,6 +854,73 @@ class McpToolAdapterTest {
 
         assertEquals(1, ledgerCount.get());
         assertEquals(1, toolsCallRequests.get());
+    }
+
+    /**
+     * Verifies {@link McpServerConfig#deferTools()} maps to {@code ToolFlags.deferred} and
+     * {@link McpServerConfig#trustReadOnlyAnnotations()} honors {@code readOnlyHint} only when
+     * explicitly enabled and never overridden by {@code destructiveHint == true}.
+     */
+    @Test
+    void adapterMapsDeferToolsAndFailClosedReadOnlyAnnotationPolicy() {
+        McpClient client = noopClient();
+        McpToolDescriptor readOnlyDescriptor = new McpToolDescriptor(
+                "list_orders",
+                "List orders",
+                JsonObject.empty(),
+                new McpToolAnnotations("List Orders", true, false, true, false));
+        McpToolDescriptor readOnlyWithNullDestructive = new McpToolDescriptor(
+                "get_order",
+                "Get order",
+                JsonObject.empty(),
+                new McpToolAnnotations("Get Order", true, null, null, null));
+        McpToolDescriptor destructiveOverride = new McpToolDescriptor(
+                "purge_order",
+                "Purge order",
+                JsonObject.empty(),
+                new McpToolAnnotations("Purge Order", true, true, false, false));
+        McpToolDescriptor nonReadOnlyDescriptor = new McpToolDescriptor(
+                "create_order",
+                "Create order",
+                JsonObject.empty(),
+                new McpToolAnnotations("Create Order", false, false, false, false));
+
+        McpServerConfig defaultConfig = McpServerConfig.builder(
+                        "crm", URI.create("https://crm.example.com/mcp"))
+                .timeout(Duration.ofSeconds(5L))
+                .build();
+        McpToolAdapter defaultAdapter = new McpToolAdapter(defaultConfig, readOnlyDescriptor, client);
+        assertFalse(defaultAdapter.flags().deferred());
+        assertFalse(defaultAdapter.flags().readOnly());
+        assertFalse(defaultAdapter.flags().concurrencySafe());
+        assertTrue(defaultAdapter.flags().requiresApproval());
+
+        McpServerConfig deferredTrustedConfig = defaultConfig.toBuilder()
+                .deferTools(true)
+                .trustReadOnlyAnnotations(true)
+                .requiresApproval(false)
+                .build();
+        McpToolAdapter trustedReadOnly =
+                new McpToolAdapter(deferredTrustedConfig, readOnlyDescriptor, client);
+        assertTrue(trustedReadOnly.flags().deferred());
+        assertTrue(trustedReadOnly.flags().readOnly());
+        assertFalse(trustedReadOnly.flags().concurrencySafe());
+        assertFalse(trustedReadOnly.flags().requiresApproval());
+
+        McpToolAdapter trustedNullDestructive =
+                new McpToolAdapter(deferredTrustedConfig, readOnlyWithNullDestructive, client);
+        assertTrue(trustedNullDestructive.flags().deferred());
+        assertTrue(trustedNullDestructive.flags().readOnly());
+
+        McpToolAdapter destructiveVetoed =
+                new McpToolAdapter(deferredTrustedConfig, destructiveOverride, client);
+        assertTrue(destructiveVetoed.flags().deferred());
+        assertFalse(destructiveVetoed.flags().readOnly());
+
+        McpToolAdapter explicitNonReadOnly =
+                new McpToolAdapter(deferredTrustedConfig, nonReadOnlyDescriptor, client);
+        assertTrue(explicitNonReadOnly.flags().deferred());
+        assertFalse(explicitNonReadOnly.flags().readOnly());
     }
 
     /** Builds a dispatcher whose first {@code tools/call} commits then returns HTTP 503 with {@code Retry-After: 0}. */

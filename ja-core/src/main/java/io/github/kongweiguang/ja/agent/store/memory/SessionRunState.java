@@ -762,7 +762,8 @@ final class SessionRunState {
                 current.turn(),
                 accounting,
                 current.output(),
-                current.queues());
+                current.queues(),
+                current.discoveredTools());
     }
 
     static Map<SessionState.RunBatchKey, List<ToolIntent>> groupIntentsByBatch(List<ToolIntent> sorted) {

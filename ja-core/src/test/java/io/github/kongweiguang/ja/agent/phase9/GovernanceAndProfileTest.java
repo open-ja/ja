@@ -149,7 +149,17 @@ class GovernanceAndProfileTest {
                 null,
                 null);
         TurnContext turnContext = new TurnContext(
-                sessionKey, runKey, 0, model, ThinkingLevel.OFF, Usage.ZERO, Usage.ZERO, "p1", null, List.of());
+                sessionKey,
+                runKey,
+                0,
+                model,
+                ThinkingLevel.OFF,
+                Usage.ZERO,
+                Usage.ZERO,
+                "p1",
+                null,
+                List.of(),
+                List.of());
 
         PlannedRequest first = planner.prepare(new TurnPlanningInput(
                 turnContext,

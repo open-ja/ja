@@ -28,6 +28,8 @@ import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchTool;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
@@ -222,6 +224,31 @@ final class RunSupport {
         }
     }
 
+    /** Returns whether the given tool identity matches the built-in local {@code tool_search} tool. */
+    static boolean isBuiltInToolSearch(boolean toolSearchEnabled, String toolName, ToolOrigin origin) {
+        return toolSearchEnabled
+                && ToolSearchTool.TOOL_NAME.equals(toolName)
+                && origin instanceof ToolOrigin.Local;
+    }
+
+    /** Returns whether {@code tool} is the built-in local {@code tool_search} tool when enabled. */
+    static boolean isBuiltInToolSearch(boolean toolSearchEnabled, AgentTool tool) {
+        return tool != null
+                && isBuiltInToolSearch(toolSearchEnabled, tool.definition().name(), tool.origin());
+    }
+
+    /** Returns whether {@code tool} is the built-in local {@code tool_search} tool for {@code deps}. */
+    static boolean isBuiltInToolSearch(RunEngine.Dependencies deps, AgentTool tool) {
+        return isBuiltInToolSearch(deps.toolSearchOptions().enabled(), tool);
+    }
+
+    /** Returns whether {@code intent} targets the built-in local {@code tool_search} tool for {@code deps}. */
+    static boolean isBuiltInToolSearch(RunEngine.Dependencies deps, ToolIntent intent) {
+        return intent != null
+                && isBuiltInToolSearch(
+                        deps.toolSearchOptions().enabled(), intent.toolName(), intent.origin());
+    }
+
     /** Checks tool name and authoritative origin against frozen, ceiling, and active scopes. */
     static void verifyToolAuthorization(
             RunEngine.Dependencies deps, RunSegmentContext segment, AgentTool tool) {
@@ -335,12 +362,14 @@ final class RunSupport {
         if (tool == null) {
             return false;
         }
-        try {
-            // Revocation during cancellation is also a fail-closed boundary; a formerly SAFE
-            // tool must not be closed as though its side-effect outcome were still known.
-            verifyToolAuthorization(deps, segment, tool);
-        } catch (JaException revoked) {
-            return false;
+        if (!isBuiltInToolSearch(deps, tool)) {
+            try {
+                // Revocation during cancellation is also a fail-closed boundary; a formerly SAFE
+                // tool must not be closed as though its side-effect outcome were still known.
+                verifyToolAuthorization(deps, segment, tool);
+            } catch (JaException revoked) {
+                return false;
+            }
         }
         String currentFingerprint =
                 ToolBatchPreflight.computeToolFingerprint(tool, effectiveApprovalPolicy);
@@ -527,9 +556,10 @@ final class RunSupport {
 
     /**
      * Checks for pending durable {@code PAUSE} commands at a safe phase boundary. When present,
-     * marks them consumed durably (so JSONL replays match JDBC/Memory), commits
-     * {@link RunCommit.PauseRun} releasing the lease fence, emits {@link AgentEvent.RunPaused},
-     * and parks the segment cleanly.
+     * commits {@link RunCommit.PauseRun} to atomically transition the run to
+     * {@link RunState#PAUSED}, release the lease fence, and consume the triggering {@code PAUSE}
+     * commands inside a single durable commit, then emits {@link AgentEvent.RunPaused} and parks
+     * the segment cleanly.
      *
      * @return {@code true} when the segment paused and must return immediately
      */
@@ -547,9 +577,6 @@ final class RunSupport {
         String actor = last.actor() == null || last.actor().isBlank() ? "session" : last.actor();
         String reason = last.reason() == null ? "" : safeError(last.reason());
         Instant pausedAt = deps.clock().instant();
-        // Persist consumption before releasing the fence so JSONL stores write run-command-consumed.
-        deps.runExecutionStore().markCommandsConsumed(
-                segment.runKey, segment.lease.currentFence(), commandIds, pausedAt);
         RunCheckpoint pauseCheckpoint = advanceCheckpoint(
                 segment, segment.checkpoint.phase(), segment.checkpoint.batchId());
         JournalEventDraft pauseDraft = RunCommitSupport.milestoneDraft(
@@ -560,6 +587,8 @@ final class RunSupport {
                         .put("reason", reason)
                         .put("pausedAt", pausedAt.toString())
                         .build());
+        // Pass commandIds into PauseRun so the PAUSED transition and command consumption commit
+        // atomically in one DB transaction or one JSONL run-commit record across all stores.
         CommitResult committed = segment.commit(new RunCommit.PauseRun(
                 segment.runKey,
                 segment.run.revision(),
@@ -609,6 +638,7 @@ final class RunSupport {
                 segment.checkpoint.turn(),
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
     }
 }

@@ -30,6 +30,7 @@ class JaOptionalDependencyTest {
                 getClass().getClassLoader(),
                 List.of(
                         "io.github.kongweiguang.ja.observability.",
+                        "io.github.kongweiguang.ja.protocol.",
                         "io.github.kongweiguang.ja.store.local.",
                         "io.github.kongweiguang.ja.store.jdbc.",
                         "io.github.kongweiguang.ja.blob.s3.",
@@ -58,7 +59,9 @@ class JaOptionalDependencyTest {
                     .doesNotContain("ObservabilityMiddleware")
                     .doesNotContain("LocalStorageBundle")
                     .doesNotContain("S3AttachmentBlobStore")
-                    .doesNotContain("AgentSseBridge"));
+                    .doesNotContain("AgentSseBridge")
+                    .doesNotContain("ProtocolSseBridge")
+                    .doesNotContain("ProtocolAdapterRegistry"));
         } finally {
             ctx.stop();
             plugin.stop();

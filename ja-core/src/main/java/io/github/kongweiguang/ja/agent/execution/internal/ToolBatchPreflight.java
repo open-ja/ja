@@ -181,7 +181,9 @@ public final class ToolBatchPreflight {
                 batchId,
                 null,
                 cancellation,
-                effectiveApprovalPolicy);
+                effectiveApprovalPolicy,
+                false,
+                Set.of());
     }
 
     /**
@@ -223,7 +225,9 @@ public final class ToolBatchPreflight {
                 batchId,
                 null,
                 cancellation,
-                effectiveApprovalPolicy);
+                effectiveApprovalPolicy,
+                false,
+                Set.of());
     }
 
     /**
@@ -255,14 +259,21 @@ public final class ToolBatchPreflight {
                 batchId,
                 allowedTurnTools,
                 cancellation,
-                approvalPolicy);
+                approvalPolicy,
+                false,
+                Set.of());
     }
 
     /**
-     * Freezes one batch with a per-run approval policy while retaining the shared evaluator.
+     * Freezes one batch with per-run approval policy and deferred tool search awareness while
+     * retaining the shared evaluator.
      *
      * <p>The policy is an invocation argument, not mutable evaluator state, so concurrent runs
-     * cannot leak approval revisions, timeouts, or projectors into one another.
+     * cannot leak approval revisions, timeouts, or projectors into one another. When
+     * {@code toolSearchEnabled} is true, calling an authorized deferred tool in
+     * {@code deferredCandidateTools} that has not been loaded yet yields a model-actionable error
+     * instructing it to invoke {@code tool_search}, while tools excluded by {@code profile} or
+     * {@code TurnPlanner} remain denied without leaking existence.
      */
     public PreparedToolBatch prepare(
             RunKey runKey,
@@ -272,10 +283,15 @@ public final class ToolBatchPreflight {
             String batchId,
             Set<String> allowedTurnTools,
             CancellationToken cancellation,
-            ApprovalPolicy effectiveApprovalPolicy) {
+            ApprovalPolicy effectiveApprovalPolicy,
+            boolean toolSearchEnabled,
+            Set<String> deferredCandidateTools) {
         ApprovalPolicy approvalPolicy = effectiveApprovalPolicy == null
                 ? this.approvalPolicy
                 : effectiveApprovalPolicy;
+        Set<String> effectiveDeferredCandidates = deferredCandidateTools == null
+                ? Set.of()
+                : deferredCandidateTools;
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(tools, "tools");
@@ -302,7 +318,9 @@ public final class ToolBatchPreflight {
                     suspensionItems.size(),
                     now,
                     cancellation,
-                    approvalPolicy);
+                    approvalPolicy,
+                    toolSearchEnabled,
+                    effectiveDeferredCandidates);
             intents.add(prepared.intent());
             if (prepared.suspensionItem() != null) {
                 suspensionItems.add(prepared.suspensionItem());
@@ -402,7 +420,9 @@ public final class ToolBatchPreflight {
             int nextSuspensionOrdinal,
             Instant now,
             CancellationToken cancellation,
-            ApprovalPolicy approvalPolicy) {
+            ApprovalPolicy approvalPolicy,
+            boolean toolSearchEnabled,
+            Set<String> deferredCandidateTools) {
         String executionKey = computeExecutionKey(runKey, batchId, callIndex, call.id());
         if (cancellation.isCancelled()) {
             return resolved(
@@ -512,7 +532,8 @@ public final class ToolBatchPreflight {
                     ToolOrigin.local());
         }
         ToolOrigin origin = Objects.requireNonNull(tool.origin(), "tool.origin");
-        if (!profile.permits(tool)) {
+        boolean builtInToolSearch = RunSupport.isBuiltInToolSearch(toolSearchEnabled, tool);
+        if (!builtInToolSearch && !profile.permits(tool)) {
             String message = safeError(
                     "Tool '" + call.name() + "' is not allowed by profile '"
                             + profile.profileId() + "'");
@@ -531,8 +552,17 @@ public final class ToolBatchPreflight {
                     origin);
         }
         if (allowedTurnTools != null && !allowedTurnTools.contains(call.name())) {
-            String message = safeError(
-                    "Tool '" + call.name() + "' is not allowed by the current turn plan");
+            String message = toolSearchEnabled
+                    && tool.flags().deferred()
+                    && profile.permits(tool)
+                    && deferredCandidateTools.contains(call.name())
+                    ? safeError(
+                            "Tool '"
+                                    + call.name()
+                                    + "' is deferred and not loaded yet. "
+                                    + "Call tool_search to discover and load it before invoking.")
+                    : safeError(
+                            "Tool '" + call.name() + "' is not allowed by the current turn plan");
             return resolved(
                     runKey,
                     batchId,

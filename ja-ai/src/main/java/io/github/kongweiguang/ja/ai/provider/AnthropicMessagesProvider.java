@@ -146,15 +146,15 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
         if (!request.tools().isEmpty()) {
             List<JsonValue> tools = new ArrayList<>();
-            boolean cacheTools = cachePolicy.isEnabled() && cachePolicy.cacheTools();
-            int lastToolIndex = request.tools().size() - 1;
+            int toolBreakpointIndex =
+                    resolveToolCacheBreakpointIndex(cachePolicy, request.tools().size());
             for (int index = 0; index < request.tools().size(); index++) {
                 ToolDefinition tool = request.tools().get(index);
                 JsonObject.Builder toolBuilder = JsonObject.builder()
                         .put("name", tool.name())
                         .put("description", tool.description())
                         .put("input_schema", tool.parameters());
-                if (cacheTools && index == lastToolIndex) {
+                if (index == toolBreakpointIndex) {
                     toolBuilder.put("cache_control", cacheControl);
                 }
                 tools.add(toolBuilder.build());
@@ -268,6 +268,24 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                     .build();
         }
         throw JaException.internalError("Unsupported Anthropic message type", null);
+    }
+
+    /**
+     * Resolves the zero-based tool index that receives Anthropic's {@code cache_control} marker,
+     * or {@code -1} when tool caching is disabled or suppressed by {@code stableToolPrefixCount == 0}.
+     *
+     * <p>Anchoring at {@code Math.min(stableToolPrefixCount, toolCount) - 1} preserves cached core
+     * tool prefixes when discovered deferred tools are dynamically appended in later turns.
+     */
+    private static int resolveToolCacheBreakpointIndex(PromptCachePolicy cachePolicy, int toolCount) {
+        if (!cachePolicy.isEnabled() || !cachePolicy.cacheTools() || toolCount <= 0) {
+            return -1;
+        }
+        int prefixCount = cachePolicy.stableToolPrefixCount();
+        if (prefixCount == 0) {
+            return -1;
+        }
+        return prefixCount > 0 ? Math.min(prefixCount, toolCount) - 1 : toolCount - 1;
     }
 
     /**

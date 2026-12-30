@@ -21,12 +21,14 @@ import io.github.kongweiguang.ja.mcp.McpPromptDescriptor;
 import io.github.kongweiguang.ja.mcp.McpPromptResult;
 import io.github.kongweiguang.ja.mcp.McpResourceContent;
 import io.github.kongweiguang.ja.mcp.McpResourceDescriptor;
+import io.github.kongweiguang.ja.mcp.McpToolAnnotations;
 import io.github.kongweiguang.ja.mcp.McpToolDescriptor;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Decodes MCP JSON-RPC envelopes and content without exposing Jackson or OkHttp types.
@@ -84,7 +86,7 @@ final class McpResponseDecoder {
         throw JaException.protocolError("MCP field '" + field + "' must be a string");
     }
 
-    /** Converts one advertised tool into the domain descriptor. */
+    /** Converts one advertised tool into the domain descriptor, including optional annotations. */
     McpToolDescriptor toolDescriptor(JsonValue value) {
         if (!(value instanceof JsonObject object)) {
             throw JaException.protocolError("MCP tools/list contains a non-object tool");
@@ -98,7 +100,30 @@ final class McpResponseDecoder {
         if (!(schema instanceof JsonObject inputSchema)) {
             throw JaException.protocolError("MCP tool '" + name + "' is missing an object inputSchema");
         }
-        return new McpToolDescriptor(name, description, inputSchema);
+        McpToolAnnotations annotations = toolAnnotations(object.get("annotations"), name);
+        return new McpToolDescriptor(name, description, inputSchema, annotations);
+    }
+
+    /**
+     * Decodes optional standard MCP tool annotations while ignoring unknown extension keys and
+     * rejecting non-object payloads or wrong-typed standard fields.
+     */
+    private McpToolAnnotations toolAnnotations(JsonValue value, String toolName) {
+        if (value == null || value instanceof JsonNull) {
+            return McpToolAnnotations.empty();
+        }
+        if (!(value instanceof JsonObject annotations)) {
+            throw JaException.protocolError(
+                    "MCP tool '" + toolName + "' annotations must be an object");
+        }
+        String title = optionalString(annotations, "title");
+        Boolean readOnlyHint = optionalHintBoolean(annotations, "readOnlyHint").orElse(null);
+        Boolean destructiveHint = optionalHintBoolean(annotations, "destructiveHint").orElse(null);
+        Boolean idempotentHint = optionalHintBoolean(annotations, "idempotentHint").orElse(null);
+        Boolean openWorldHint = optionalHintBoolean(annotations, "openWorldHint").orElse(null);
+        McpToolAnnotations decoded = new McpToolAnnotations(
+                title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint);
+        return decoded.isEmpty() ? McpToolAnnotations.empty() : decoded;
     }
 
     /**
@@ -127,11 +152,6 @@ final class McpResponseDecoder {
         boolean isError = optionalBoolean(result, "isError");
         JsonObject metadata = McpCallResult.safeDetails(serverId, toolName, isError, content);
         return new McpCallResult(content, isError, metadata);
-    }
-
-    /** Compatibility helper that projects metadata with empty server and tool identity. */
-    McpCallResult callResult(JsonObject result) {
-        return callResult(result, "", "");
     }
 
     /** Converts one advertised resource into the domain descriptor. */
@@ -575,12 +595,20 @@ final class McpResponseDecoder {
 
     /** Reads an optional boolean with a false default as required by MCP CallToolResult. */
     private static boolean optionalBoolean(JsonObject object, String field) {
+        return optionalHintBoolean(object, field).orElse(false);
+    }
+
+    /**
+     * Reads an optional tri-state boolean hint while preserving absent/null distinct from
+     * {@code false} and rejecting non-boolean JSON values.
+     */
+    private static Optional<Boolean> optionalHintBoolean(JsonObject object, String field) {
         JsonValue value = object.get(field);
         if (value == null || value instanceof JsonNull) {
-            return false;
+            return Optional.empty();
         }
         if (value instanceof JsonBoolean bool) {
-            return bool.value();
+            return Optional.of(bool.value());
         }
         throw JaException.protocolError("MCP field '" + field + "' must be a boolean");
     }

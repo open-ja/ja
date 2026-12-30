@@ -40,6 +40,7 @@ final class AgentSseTestSupport {
     static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern EVENT_PATTERN = Pattern.compile("event:([^\\r\\n]+)");
     private static final Pattern ID_PATTERN = Pattern.compile("id:([^\\r\\n]+)");
+    private static final Pattern RETRY_PATTERN = Pattern.compile("retry:([^\\r\\n]+)");
     private static final Pattern DATA_PATTERN = Pattern.compile("data:(.+)", Pattern.DOTALL);
 
     private AgentSseTestSupport() {
@@ -56,6 +57,17 @@ final class AgentSseTestSupport {
     static String eventIdOf(String frame) {
         Matcher matcher = ID_PATTERN.matcher(frame);
         return matcher.find() ? matcher.group(1).trim() : null;
+    }
+
+    /** Extracts the optional SSE retry backoff hint from one captured frame. */
+    static String retryOf(String frame) {
+        Matcher matcher = RETRY_PATTERN.matcher(frame);
+        return matcher.find() ? matcher.group(1).trim() : null;
+    }
+
+    /** Returns whether a captured SSE frame carries an {@code event:} header line. */
+    static boolean hasEventName(String frame) {
+        return EVENT_PATTERN.matcher(frame).find();
     }
 
     /** Extracts the JSON data payload from one captured SSE frame. */
@@ -172,7 +184,10 @@ final class AgentSseTestSupport {
     /** In-memory SSE emitter capturing frames and exposing container callbacks for tests. */
     static final class RecordingEmitter extends SseEmitter {
         private final List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        private final List<List<DataWithMediaType>> frameItems =
+                Collections.synchronizedList(new ArrayList<>());
         private final CountDownLatch completion = new CountDownLatch(1);
+        private final AtomicInteger sendAttempts = new AtomicInteger();
         private volatile Runnable completionCallback;
         private volatile Runnable timeoutCallback;
         private volatile Consumer<Throwable> errorCallback;
@@ -185,13 +200,16 @@ final class AgentSseTestSupport {
 
         @Override
         public void send(SseEventBuilder builder) throws IOException {
+            sendAttempts.incrementAndGet();
             if (failSends) {
                 throw new IOException("simulated client disconnect");
             }
+            List<DataWithMediaType> built = List.copyOf(builder.build());
             StringBuilder frame = new StringBuilder();
-            for (DataWithMediaType item : builder.build()) {
+            for (DataWithMediaType item : built) {
                 frame.append(item.getData());
             }
+            frameItems.add(built);
             frames.add(frame.toString());
         }
 
@@ -227,8 +245,18 @@ final class AgentSseTestSupport {
             }
         }
 
+        List<List<DataWithMediaType>> frameItems() {
+            synchronized (frameItems) {
+                return List.copyOf(frameItems);
+            }
+        }
+
         Throwable failure() {
             return failure;
+        }
+
+        int sendAttempts() {
+            return sendAttempts.get();
         }
 
         void failNextSends() {

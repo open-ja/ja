@@ -4,6 +4,7 @@ package io.github.kongweiguang.ja.agent.profile;
 import io.github.kongweiguang.ja.agent.context.ContextUsage;
 import io.github.kongweiguang.ja.agent.governance.BudgetReservation;
 import io.github.kongweiguang.ja.agent.middleware.ContextContribution;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import java.util.List;
@@ -14,8 +15,8 @@ import java.util.Set;
  * Fully validated, metered, and fingerprinted request ready for model dispatch.
  *
  * <p>Captures the exact executable tool set, context usage estimate, optional budget reservation,
- * and dynamic contributions collected once for the turn so compaction replans reuse consistent
- * inputs without re-invoking contributors.
+ * dynamic contributions, and deferred tool search partition collected once for the turn so
+ * compaction replans reuse consistent inputs without re-invoking contributors.
  *
  * @author kongweiguang
  * @param request assembled provider-neutral completion request
@@ -25,6 +26,8 @@ import java.util.Set;
  * @param requestFingerprint non-blank deterministic fingerprint of the effective request projection
  * @param budgetReservation atomic budget reservation for this dispatch, or {@code null} in dry-run planning
  * @param contributions immutable list of dynamic context contributions applied to this request
+ * @param deferredCandidates immutable list of authorized deferred tool candidates searchable this turn
+ * @param hiddenDeferredTools immutable set of authorized deferred tool names not yet loaded this turn
  */
 public record PlannedRequest(
         CompletionRequest request,
@@ -33,7 +36,9 @@ public record PlannedRequest(
         ContextUsage estimatedUsage,
         String requestFingerprint,
         BudgetReservation budgetReservation,
-        List<ContextContribution> contributions) {
+        List<ContextContribution> contributions,
+        List<ToolSearchCandidate> deferredCandidates,
+        Set<String> hiddenDeferredTools) {
     /** Validates required dispatch metadata and makes immutable defensive copies of collections. */
     public PlannedRequest {
         Objects.requireNonNull(request, "request");
@@ -42,5 +47,10 @@ public record PlannedRequest(
         Objects.requireNonNull(estimatedUsage, "estimatedUsage");
         requestFingerprint = RunProfile.requireNonBlank(requestFingerprint, "requestFingerprint");
         contributions = contributions == null ? List.of() : List.copyOf(contributions);
+        deferredCandidates =
+                deferredCandidates == null ? List.of() : List.copyOf(deferredCandidates);
+        hiddenDeferredTools = hiddenDeferredTools == null
+                ? Set.of()
+                : Set.copyOf(RunProfile.copyNonBlankSet(hiddenDeferredTools, "hiddenDeferredTools"));
     }
 }

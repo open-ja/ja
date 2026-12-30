@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.solon;
 
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.solon.autoconfigure.JaAutoConfiguration;
+import io.github.kongweiguang.ja.solon.autoconfigure.JaProtocolAutoConfiguration;
 import io.github.kongweiguang.ja.solon.autoconfigure.JaToolBeanScanner;
 import io.github.kongweiguang.ja.solon.web.JaWebAutoConfiguration;
 import java.util.ArrayDeque;
@@ -28,6 +29,8 @@ import org.slf4j.LoggerFactory;
 public class JaSolonPlugin implements Plugin {
     private static final Logger LOG = LoggerFactory.getLogger(JaSolonPlugin.class);
     private static final String SSE_EMITTER_CLASS = "org.noear.solon.web.sse.SseEmitter";
+    private static final String PROTOCOL_ADAPTER_CLASS =
+            "io.github.kongweiguang.ja.protocol.ProtocolAdapter";
 
     private final Object closeLock = new Object();
     private final Deque<AutoCloseable> ownedCloseables = new ArrayDeque<>();
@@ -51,6 +54,7 @@ public class JaSolonPlugin implements Plugin {
             public void start() {
                 JaAutoConfiguration.initialize(context, ownedCloseables);
                 registerOptionalWeb(context);
+                registerOptionalProtocol(context);
             }
 
             @Override
@@ -72,6 +76,14 @@ public class JaSolonPlugin implements Plugin {
             return;
         }
         JaWebAutoConfiguration.registerIfApplicable(context, ownedCloseables);
+    }
+
+    /** Delegates to optional protocol registration only when {@code ja-protocol} is loadable. */
+    private void registerOptionalProtocol(AppContext context) {
+        if (ClassUtil.loadClass(context.getClassLoader(), PROTOCOL_ADAPTER_CLASS) == null) {
+            return;
+        }
+        JaProtocolAutoConfiguration.registerIfApplicable(context);
     }
 
     /** Idempotently closes starter-owned closeables in LIFO order while isolating individual errors. */

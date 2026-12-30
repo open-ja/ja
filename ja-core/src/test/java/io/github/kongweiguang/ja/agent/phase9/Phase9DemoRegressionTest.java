@@ -481,7 +481,8 @@ class Phase9DemoRegressionTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         CommitResult started = store.start(new StartRunCommand(
                 sessionKey,
                 0L,
@@ -522,7 +523,8 @@ class Phase9DemoRegressionTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         SuspensionBatch batch = new SuspensionBatch(
                 "batch-1",
                 runKey,
@@ -586,7 +588,8 @@ class Phase9DemoRegressionTest {
                         TurnSnapshot.initial(0),
                         RunAccounting.ZERO,
                         OutputProgress.none(),
-                        PendingQueues.empty()),
+                        PendingQueues.empty(),
+                        List.of()),
                 List.of(), List.of()));
         return runKey;
     }

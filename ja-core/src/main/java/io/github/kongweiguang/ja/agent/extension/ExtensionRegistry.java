@@ -51,9 +51,21 @@ public final class ExtensionRegistry {
     private final AtomicReference<CatalogView> catalogView =
             new AtomicReference<>(CatalogView.empty());
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final Set<String> baseToolNames;
+    private final Set<String> basePromptSectionNames;
 
-    /** Creates an empty extension registry. */
-    public ExtensionRegistry() {
+    /**
+     * Creates an empty extension registry that rejects extension tools and prompt sections
+     * colliding with the given immutable runtime base names across registration and live snapshot
+     * refreshes.
+     *
+     * @param baseToolNames non-null set of base tool names owned by the runtime (pass {@code Set.of()} when none)
+     * @param basePromptSectionNames non-null set of base prompt section names owned by the runtime
+     */
+    public ExtensionRegistry(Set<String> baseToolNames, Set<String> basePromptSectionNames) {
+        this.baseToolNames = copyBaseNames(baseToolNames, "baseToolNames", "baseToolName");
+        this.basePromptSectionNames = copyBaseNames(
+                basePromptSectionNames, "basePromptSectionNames", "basePromptSectionName");
     }
 
     /**
@@ -77,7 +89,8 @@ public final class ExtensionRegistry {
                 RegisteredExtension entry = new RegisteredExtension(extension, snapshot);
                 Map<String, RegisteredExtension> candidate = new LinkedHashMap<>(extensions);
                 candidate.put(extensionId, entry);
-                CatalogView nextView = buildCatalogView(candidate);
+                CatalogView nextView =
+                        buildCatalogView(candidate, baseToolNames, basePromptSectionNames);
                 String registeredId = extensionId;
                 AutoCloseable registration = extension.onSnapshotChanged(
                         () -> onExtensionSnapshotChanged(registeredId));
@@ -123,7 +136,8 @@ public final class ExtensionRegistry {
         Map<String, RegisteredExtension> candidate = new LinkedHashMap<>(extensions);
         RegisteredExtension updated = new RegisteredExtension(entry.extension(), refreshed);
         candidate.put(extensionId, updated);
-        CatalogView nextView = buildCatalogView(candidate);
+        CatalogView nextView =
+                buildCatalogView(candidate, baseToolNames, basePromptSectionNames);
         extensions.put(extensionId, updated);
         latestSnapshots.put(extensionId, refreshed);
         catalogView.set(nextView);
@@ -172,7 +186,8 @@ public final class ExtensionRegistry {
                 ExtensionSnapshot refreshed = requireValidSnapshot(extension, id);
                 candidate.put(id, new RegisteredExtension(extension, refreshed));
             }
-            CatalogView nextView = buildCatalogView(candidate);
+            CatalogView nextView =
+                    buildCatalogView(candidate, baseToolNames, basePromptSectionNames);
             extensions.clear();
             extensions.putAll(candidate);
             for (Map.Entry<String, RegisteredExtension> item : candidate.entrySet()) {
@@ -344,8 +359,15 @@ public final class ExtensionRegistry {
         }
     }
 
-    /** Builds a validated, deterministically sorted immutable catalog view from registry state. */
-    private static CatalogView buildCatalogView(Map<String, RegisteredExtension> entries) {
+    /**
+     * Builds a validated, deterministically sorted immutable catalog view from registry state,
+     * rejecting collisions against reserved names, runtime base tools, runtime base prompt
+     * sections, and sibling extensions.
+     */
+    private static CatalogView buildCatalogView(
+            Map<String, RegisteredExtension> entries,
+            Set<String> baseToolNames,
+            Set<String> basePromptSectionNames) {
         List<AgentTool> tools = new ArrayList<>();
         Set<String> toolNames = new HashSet<>();
         List<PromptSection> promptSections = new ArrayList<>();
@@ -357,6 +379,11 @@ public final class ExtensionRegistry {
             for (AgentTool tool : snapshot.tools()) {
                 String name = tool.definition().name();
                 rejectReservedToolName(name);
+                if (baseToolNames.contains(name)) {
+                    throw JaException.invalidArgument(
+                            "Extension tool '" + name + "' collides with base tool"
+                                    + " (extension " + snapshot.extensionId() + ")");
+                }
                 if (!toolNames.add(name)) {
                     throw JaException.invalidArgument(
                             "Duplicate extension tool name: " + name
@@ -364,12 +391,35 @@ public final class ExtensionRegistry {
                 }
                 tools.add(tool);
             }
-            promptSections.addAll(snapshot.promptSections());
+            for (PromptSection section : snapshot.promptSections()) {
+                Objects.requireNonNull(section, "promptSection");
+                if (basePromptSectionNames.contains(section.name())) {
+                    throw JaException.invalidArgument(
+                            "Extension prompt section '" + section.name()
+                                    + "' collides with base prompt section"
+                                    + " (extension " + snapshot.extensionId() + ")");
+                }
+                promptSections.add(section);
+            }
             contributors.addAll(snapshot.contextContributors());
         }
         tools.sort(TOOL_ORDER);
         List<PromptSection> sortedSections = sortUniquePromptSections(promptSections);
         return new CatalogView(tools, sortedSections, contributors, snapshots);
+    }
+
+    /** Defensively copies and validates non-blank runtime base names. */
+    private static Set<String> copyBaseNames(Set<String> names, String setField, String itemField) {
+        Objects.requireNonNull(names, setField);
+        if (names.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> normalized = new HashSet<>(names.size());
+        for (String name : names) {
+            requireNonBlank(name, itemField);
+            normalized.add(name);
+        }
+        return Set.copyOf(normalized);
     }
 
     /** Fetches and validates one extension snapshot against an optional expected identifier. */
@@ -473,11 +523,13 @@ public final class ExtensionRegistry {
     }
 
     /**
-     * Immutable atomic view of all registered extension snapshots, tools, and prompt sections.
+     * Immutable atomic view of all registered extension snapshots, tools, prompt sections, and
+     * context contributors.
      *
      * @author kongweiguang
      * @param tools deterministically sorted extension tools across all registered extensions
      * @param promptSections deterministically sorted unique prompt sections
+     * @param contextContributors dynamic context contributors aggregated from registered extensions
      * @param snapshots immutable map of extension id to snapshot version captured with this view
      */
     public record CatalogView(

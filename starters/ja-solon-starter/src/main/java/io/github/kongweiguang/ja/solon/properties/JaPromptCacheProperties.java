@@ -22,7 +22,13 @@ public class JaPromptCacheProperties {
             return PromptCachePolicy.off();
         }
         return new PromptCachePolicy(
-                mode, cacheKey, retention, cacheSystemPrompt, cacheTools, cacheHistoryBreakpoint);
+                mode,
+                cacheKey,
+                retention,
+                cacheSystemPrompt,
+                cacheTools,
+                cacheHistoryBreakpoint,
+                PromptCachePolicy.DEFAULT_STABLE_TOOL_PREFIX_COUNT);
     }
 
     /** Returns the caching strategy mode. */

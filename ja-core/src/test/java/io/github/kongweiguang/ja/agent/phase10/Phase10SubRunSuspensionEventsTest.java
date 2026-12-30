@@ -343,7 +343,8 @@ class Phase10SubRunSuspensionEventsTest {
                     TurnSnapshot.initial(1),
                     suspendedChild.accounting(),
                     OutputProgress.none(),
-                    PendingQueues.empty());
+                    PendingQueues.empty(),
+                    List.of());
             Instant now = Instant.now();
             SuspensionItem resolvedItem = new SuspensionItem(
                     "item-1",

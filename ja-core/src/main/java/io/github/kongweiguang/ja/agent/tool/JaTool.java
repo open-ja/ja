@@ -43,4 +43,10 @@ public @interface JaTool {
 
     /** Returns where the tool executes ({@link ToolExecutionTarget#HOST} by default). */
     ToolExecutionTarget target() default ToolExecutionTarget.HOST;
+
+    /** Returns whether the tool starts deferred and is loaded on demand via {@code tool_search}. */
+    boolean deferred() default false;
+
+    /** Returns optional discovery tags used to boost {@code tool_search} matching. */
+    String[] tags() default {};
 }

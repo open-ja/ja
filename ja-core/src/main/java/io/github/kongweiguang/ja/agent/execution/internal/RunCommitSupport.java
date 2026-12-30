@@ -383,7 +383,8 @@ final class RunCommitSupport {
                 checkpoint.turn(),
                 accounting,
                 checkpoint.output(),
-                checkpoint.queues());
+                checkpoint.queues(),
+                checkpoint.discoveredTools());
     }
 
     /** Builds a {@link JournalEventDraft} carrying redacted milestone metadata. */

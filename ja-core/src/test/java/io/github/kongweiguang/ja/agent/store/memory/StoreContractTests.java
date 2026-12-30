@@ -1347,7 +1347,8 @@ public abstract class StoreContractTests {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
     }
 
     /** Creates a prepared ToolIntent with an empty JSON arguments object. */

@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +40,7 @@ final class JdbcSchemaVerifier {
      * declarations fail verification rather than silently truncating valid payloads at runtime.
      */
     private static final long MIN_LARGE_COLUMN_SIZE = 10L * 1024L * 1024L;
+    private static final String[] TABLE_TYPES = {"TABLE"};
 
     private JdbcSchemaVerifier() {
     }
@@ -47,19 +49,23 @@ final class JdbcSchemaVerifier {
     static void verify(Connection connection, boolean requireVersionRow) throws SQLException {
         JdbcDialect dialect = JdbcDialect.detect(connection);
         List<TableSpec> tables = JdbcSchemaCatalog.tables();
+        Map<String, TableRef> existingTables = loadJaTables(connection, dialect);
+        DatabaseMetaData metadata = connection.getMetaData();
         Map<String, TableRef> resolved = new LinkedHashMap<>();
         for (TableSpec spec : tables) {
-            TableRef tableRef = resolveTable(connection, dialect, spec.name());
+            TableRef tableRef = requirePreloadedTable(existingTables, metadata, spec.name());
             resolved.put(spec.name(), tableRef);
             Map<String, ColumnInfo> actualColumns = columns(connection, tableRef, spec.name());
             verifyColumnsAndNullability(actualColumns, spec);
             requirePrimaryKey(connection, tableRef, spec.name(), spec.primaryKey());
+            List<IndexInfo> actualIndexes = (spec.uniqueConstraints().isEmpty() && spec.indexes().isEmpty())
+                    ? List.of()
+                    : indexes(connection, tableRef);
             for (UniqueSpec unique : spec.uniqueConstraints()) {
-                requireIndex(connection, tableRef, spec.name(), null, true, unique.columns());
+                requireIndex(actualIndexes, spec.name(), null, true, unique.columns());
             }
             for (IndexSpec index : spec.indexes()) {
-                requireIndex(
-                        connection, tableRef, spec.name(), index.name(), false, index.columns());
+                requireIndex(actualIndexes, spec.name(), index.name(), false, index.columns());
             }
             for (ColumnSpec column : spec.columns()) {
                 if (column.kind() == ColumnKind.LARGE_TEXT) {
@@ -89,8 +95,10 @@ final class JdbcSchemaVerifier {
     /** Rejects any pre-existing 1.0 table whose columns or primary key already diverge. */
     static void rejectIncompatibleExistingTables(Connection connection, JdbcDialect dialect)
             throws SQLException {
+        Map<String, TableRef> existingTables = loadJaTables(connection, dialect);
+        DatabaseMetaData metadata = connection.getMetaData();
         for (TableSpec spec : JdbcSchemaCatalog.tables()) {
-            TableRef existing = findTable(connection, dialect, spec.name());
+            TableRef existing = existingTables.get(storedIdentifier(metadata, spec.name()));
             if (existing == null) {
                 continue;
             }
@@ -172,7 +180,7 @@ final class JdbcSchemaVerifier {
                     || type.equals("nclob")
                     || type.equals("character large object")
                     || type.equals("text");
-            case POSTGRESQL -> type.equals("text") || type.equals("jsonb");
+            case POSTGRESQL -> type.equals("text");
             case MYSQL -> type.equals("longtext");
             default -> throw new IllegalStateException("Unexpected JDBC dialect: " + dialect);
         };
@@ -180,13 +188,12 @@ final class JdbcSchemaVerifier {
 
     /** Finds an index by name, or by uniqueness and ordered columns when name is null. */
     private static void requireIndex(
-            Connection connection,
-            TableRef tableRef,
+            List<IndexInfo> actualIndexes,
             String table,
             String indexName,
             boolean unique,
-            List<String> columns) throws SQLException {
-        for (IndexInfo index : indexes(connection, tableRef)) {
+            List<String> columns) {
+        for (IndexInfo index : actualIndexes) {
             boolean nameMatches = indexName == null || index.name().equalsIgnoreCase(indexName);
             if (nameMatches && index.unique() == unique && index.columns().equals(columns)) {
                 return;
@@ -386,6 +393,46 @@ final class JdbcSchemaVerifier {
         return escaped.toString();
     }
 
+    /** Resolves one required table from a single scoped {@code ja_%} metadata snapshot. */
+    private static TableRef requirePreloadedTable(
+            Map<String, TableRef> preloaded, DatabaseMetaData metadata, String logicalTable)
+            throws SQLException {
+        String expectedPhysicalName = storedIdentifier(metadata, logicalTable);
+        TableRef found = preloaded.get(expectedPhysicalName);
+        if (found == null) {
+            throw new SessionStorageException(
+                    "Missing required table " + expectedPhysicalName + " in active schema",
+                    null);
+        }
+        return found;
+    }
+
+    /**
+     * Loads all {@code ja_%} tables in the connection's active catalog/schema in one scoped
+     * {@link DatabaseMetaData#getTables} call instead of scanning the entire database server.
+     */
+    private static Map<String, TableRef> loadJaTables(
+            Connection connection, JdbcDialect dialect) throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        String currentCatalog = connection.getCatalog();
+        String currentSchema = connection.getSchema();
+        requireActiveNamespace(dialect, currentCatalog, currentSchema, "ja_%");
+        String prefixPattern = escapePattern(storedIdentifier(metadata, "ja_"), metadata) + "%";
+        Map<String, Set<TableRef>> byPhysicalName = queryScopedTables(
+                metadata, dialect, currentCatalog, currentSchema, prefixPattern);
+        Map<String, TableRef> resolved = new LinkedHashMap<>(byPhysicalName.size());
+        for (Map.Entry<String, Set<TableRef>> entry : byPhysicalName.entrySet()) {
+            if (entry.getValue().size() > 1) {
+                throw new SessionStorageException(
+                        "Ambiguous table in current schema: " + entry.getKey()
+                                + " matches " + entry.getValue(),
+                        null);
+            }
+            resolved.put(entry.getKey(), entry.getValue().iterator().next());
+        }
+        return resolved;
+    }
+
     /** Resolves one required table or fails closed when missing or ambiguous. */
     private static TableRef resolveTable(
             Connection connection, JdbcDialect dialect, String logicalTable) throws SQLException {
@@ -400,54 +447,91 @@ final class JdbcSchemaVerifier {
     }
 
     /**
-     * Looks up one physical table in the connection's active namespace using driver identifier
-     * storage rules, returning {@code null} when absent and failing on ambiguity.
+     * Looks up one physical table strictly within the connection's active catalog/schema using
+     * driver identifier storage rules, returning {@code null} when absent and failing on ambiguity.
      */
     static TableRef findTable(
             Connection connection, JdbcDialect dialect, String logicalTable) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         String currentCatalog = connection.getCatalog();
         String currentSchema = connection.getSchema();
-        boolean catalogPresent = hasText(currentCatalog);
-        boolean schemaPresent = hasText(currentSchema);
-        if (dialect == JdbcDialect.H2 || dialect == JdbcDialect.POSTGRESQL) {
-            if (!schemaPresent) {
-                throw new SessionStorageException(
-                        "Cannot resolve table " + logicalTable
-                                + ": JDBC connection reports no active schema",
-                        null);
-            }
-        } else if (!schemaPresent && !catalogPresent) {
-            throw new SessionStorageException(
-                    "Cannot resolve table " + logicalTable
-                            + ": JDBC connection reports no active database namespace",
-                    null);
-        }
+        requireActiveNamespace(dialect, currentCatalog, currentSchema, logicalTable);
         String expectedPhysicalName = storedIdentifier(metadata, logicalTable);
-        Map<TableRef, TableRef> matches = new LinkedHashMap<>();
-        try (ResultSet rows = metadata.getTables(null, null, null, null)) {
-            while (rows.next()) {
-                String candidate = rows.getString("TABLE_NAME");
-                if (candidate == null || !candidate.equals(expectedPhysicalName)) {
-                    continue;
-                }
-                TableRef ref = new TableRef(
-                        rows.getString("TABLE_CAT"), rows.getString("TABLE_SCHEM"), candidate);
-                if (inCurrentNamespace(ref, currentCatalog, currentSchema, dialect)) {
-                    matches.putIfAbsent(ref, ref);
-                }
-            }
-        }
-        if (matches.isEmpty()) {
+        String tablePattern = escapePattern(expectedPhysicalName, metadata);
+        Map<String, Set<TableRef>> byPhysicalName = queryScopedTables(
+                metadata, dialect, currentCatalog, currentSchema, tablePattern);
+        Set<TableRef> matches = byPhysicalName.get(expectedPhysicalName);
+        if (matches == null || matches.isEmpty()) {
             return null;
         }
         if (matches.size() > 1) {
             throw new SessionStorageException(
                     "Ambiguous table in current schema: " + logicalTable
-                            + " matches " + matches.keySet(),
+                            + " matches " + matches,
                     null);
         }
-        return matches.values().iterator().next();
+        return matches.iterator().next();
+    }
+
+    /** Enforces that the JDBC connection exposes an active schema/catalog namespace before lookup. */
+    private static void requireActiveNamespace(
+            JdbcDialect dialect, String currentCatalog, String currentSchema, String target) {
+        boolean catalogPresent = hasText(currentCatalog);
+        boolean schemaPresent = hasText(currentSchema);
+        if (dialect == JdbcDialect.H2 || dialect == JdbcDialect.POSTGRESQL) {
+            if (!schemaPresent) {
+                throw new SessionStorageException(
+                        "Cannot resolve table " + target
+                                + ": JDBC connection reports no active schema",
+                        null);
+            }
+        } else if (!schemaPresent && !catalogPresent) {
+            throw new SessionStorageException(
+                    "Cannot resolve table " + target
+                            + ": JDBC connection reports no active database namespace",
+                    null);
+        }
+    }
+
+    /** Executes one catalog/schema-scoped {@link DatabaseMetaData#getTables} probe for {@code TABLE} objects. */
+    private static Map<String, Set<TableRef>> queryScopedTables(
+            DatabaseMetaData metadata,
+            JdbcDialect dialect,
+            String currentCatalog,
+            String currentSchema,
+            String tablePattern) throws SQLException {
+        String catalogArg;
+        String schemaPatternArg;
+        if (dialect == JdbcDialect.MYSQL) {
+            if (hasText(currentCatalog)) {
+                catalogArg = currentCatalog;
+                schemaPatternArg = null;
+            } else {
+                catalogArg = null;
+                schemaPatternArg = hasText(currentSchema)
+                        ? escapePattern(currentSchema, metadata)
+                        : null;
+            }
+        } else {
+            catalogArg = hasText(currentCatalog) ? currentCatalog : null;
+            schemaPatternArg = escapePattern(currentSchema, metadata);
+        }
+        Map<String, Set<TableRef>> matches = new LinkedHashMap<>();
+        try (ResultSet rows = metadata.getTables(
+                catalogArg, schemaPatternArg, tablePattern, TABLE_TYPES)) {
+            while (rows.next()) {
+                String candidate = rows.getString("TABLE_NAME");
+                if (candidate == null) {
+                    continue;
+                }
+                TableRef ref = new TableRef(
+                        rows.getString("TABLE_CAT"), rows.getString("TABLE_SCHEM"), candidate);
+                if (inCurrentNamespace(ref, currentCatalog, currentSchema, dialect)) {
+                    matches.computeIfAbsent(candidate, ignored -> new LinkedHashSet<>()).add(ref);
+                }
+            }
+        }
+        return matches;
     }
 
     /**
@@ -491,6 +575,9 @@ final class JdbcSchemaVerifier {
             if (hasText(candidate.schema())) {
                 return exactIdentifier(candidate.schema(), currentSchema);
             }
+            if (dialect == JdbcDialect.MYSQL && !catalogPresent) {
+                return exactIdentifier(candidate.catalog(), currentSchema);
+            }
             // MySQL reports databases as catalogs with a null schema while some drivers expose the
             // database through getSchema(); accept that exact pair only when both names agree.
             return dialect == JdbcDialect.MYSQL
@@ -510,13 +597,15 @@ final class JdbcSchemaVerifier {
         return value != null && !value.isBlank();
     }
 
-    /** Returns whether a named index is visible through metadata for the resolved table. */
-    static boolean indexExists(
-            Connection connection, JdbcDialect dialect, String table, String indexName)
-            throws SQLException {
+    /** Returns lowercase names of all existing indexes visible on {@code table}. */
+    static Set<String> existingIndexNames(
+            Connection connection, JdbcDialect dialect, String table) throws SQLException {
         TableRef tableRef = resolveTable(connection, dialect, table);
-        return indexes(connection, tableRef).stream()
-                .anyMatch(index -> index.name().equalsIgnoreCase(indexName));
+        Set<String> names = new HashSet<>();
+        for (IndexInfo index : indexes(connection, tableRef)) {
+            names.add(index.name().toLowerCase(Locale.ROOT));
+        }
+        return names;
     }
 
     /** Reads and groups index columns in ordinal order for one exact physical table identity. */
@@ -554,14 +643,17 @@ final class JdbcSchemaVerifier {
         return result;
     }
 
-    /** Reads explicit column metadata for one exact table identity with an escaped table pattern. */
+    /** Reads explicit column metadata for one exact table identity with escaped metadata patterns. */
     private static Map<String, ColumnInfo> columns(
             Connection connection, TableRef tableRef, String table) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
+        String schemaPattern = tableRef.schema() == null
+                ? null
+                : escapePattern(tableRef.schema(), metadata);
         String pattern = escapePattern(tableRef.table(), metadata);
         Map<String, ColumnInfo> columns = new LinkedHashMap<>();
         try (ResultSet rows = metadata.getColumns(
-                tableRef.catalog(), tableRef.schema(), pattern, null)) {
+                tableRef.catalog(), schemaPattern, pattern, null)) {
             while (rows.next()) {
                 if (!isExactTableIdentity(
                         rows, "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", tableRef)) {

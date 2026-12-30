@@ -43,6 +43,7 @@ import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
@@ -64,6 +65,7 @@ import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.spring.properties.JaContextProperties;
 import io.github.kongweiguang.ja.spring.properties.JaGuardrailProperties;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
 import io.github.kongweiguang.ja.spring.properties.JaRedisProperties;
@@ -107,7 +109,7 @@ import org.springframework.util.ClassUtils;
  */
 @AutoConfiguration
 @ConditionalOnClass({AgentRuntime.class, ProviderRegistry.class})
-@EnableConfigurationProperties({JaProperties.class, JaStorageProperties.class})
+@EnableConfigurationProperties({JaProperties.class, JaStorageProperties.class, JaContextProperties.class})
 @ConditionalOnProperty(prefix = "ja.agent", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class JaAutoConfiguration {
     private static final Logger LOGGER = LoggerFactory.getLogger(JaAutoConfiguration.class);
@@ -276,6 +278,8 @@ public class JaAutoConfiguration {
             ObjectProvider<OutputGuardrail> outputGuardrails,
             ObjectProvider<ToolOutputStore> toolOutputStore,
             ObjectProvider<ToolOutputProjector> toolOutputProjector,
+            ObjectProvider<ToolSearchOptions> toolSearchOptions,
+            ObjectProvider<JaContextProperties> contextProperties,
             ObjectProvider<AgentExtension> extensions,
             ObjectProvider<PromptSection> promptSections,
             ObjectProvider<OutputContract<?>> outputContracts,
@@ -288,6 +292,12 @@ public class JaAutoConfiguration {
         validateRedisAvailability(properties.getRedis(), resolvedLiveChannel, resolvedAdmission, applicationContext);
         toolScanner.scan(applicationContext);
         RuntimeSettings settings = properties.toRuntimeSettings();
+        JaContextProperties resolvedContext = contextProperties.getIfAvailable();
+        if (resolvedContext != null && resolvedContext.getContributorTimeout() != null) {
+            settings = settings.toBuilder()
+                    .contributorTimeout(resolvedContext.getContributorTimeout())
+                    .build();
+        }
         ModelRef primaryModel = ModelRouteResolver.resolvePrimary(properties.getModel());
         OkHttpTransportOptions transportOptions = properties.getHttp().toTransportOptions();
         TokenEstimator estimator = tokenEstimator.getIfAvailable(DefaultTokenEstimator::new);
@@ -361,6 +371,7 @@ public class JaAutoConfiguration {
         outputGuardrails.orderedStream().forEach(builder::outputGuardrail);
         builder.maxOutputGuardRetries(properties.getGuardrail().getMaxOutputGuardRetries());
         configureToolOutputOffload(properties, toolOutputStore, toolOutputProjector, builder);
+        toolSearchOptions.ifAvailable(builder::toolSearch);
         contextContributors.orderedStream().forEach(builder::contextContributor);
         extensions.orderedStream().forEach(builder::extension);
         promptSections.orderedStream().forEach(builder::promptSection);

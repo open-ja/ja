@@ -29,6 +29,7 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.LeaseStatus;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
+import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.testkit.StoreContract;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
@@ -850,21 +851,18 @@ class JdbcAgentStoreContractTest extends StoreContract {
         JdbcTestSupport.setUpdatedAt(ds, s3, 300L);
 
         ExecutionFence fence = new ExecutionFence("owner", 1L, Instant.now().plusSeconds(60));
-        StartRunCommand badDelta = new StartRunCommand(
-                s1,
-                0L,
-                null,
-                EntryBatch.single(JdbcTestSupport.entry(s1.sessionId(), "e-bad", null, 1L)),
-                JdbcV1TestFixtures.run(
-                        new RunKey(s1, "r-bad"), RunState.ACCEPTED, ExecutionPhase.PREPARE_TURN, 0L,
-                        fence, "e-bad", null, 0, BASE),
-                JdbcV1TestFixtures.checkpoint(
-                        new RunKey(s1, "r-bad"), 0L, ExecutionPhase.PREPARE_TURN, 0, "e-bad", null, null),
-                "op-bad",
-                "fp-bad",
-                fence,
-                List.of(new JournalEventDraft("assistant.token_delta", null, JsonObject.empty())));
-        assertThrows(JaException.class, () -> store.start(badDelta));
+        assertThrows(
+                JaException.class,
+                () -> new JournalEventDraft("assistant.token_delta", null, JsonObject.empty()));
+        assertThrows(
+                JaException.class,
+                () -> new JournalEventDraft("message.delta", null, JsonObject.empty()));
+        assertThrows(
+                JaException.class,
+                () -> new JournalEventDraft("tool.execution_update", null, JsonObject.empty()));
+        assertThrows(
+                JaException.class,
+                () -> new JournalEventDraft("sub_run.event_forwarded", null, JsonObject.empty()));
 
         store.start(JdbcV1TestFixtures.startCommand(
                 s2, 0L, null, "r-active", "op-active", "fp-active", fence, BASE));
@@ -1143,6 +1141,128 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 List.of(prepared),
                 batch, RunState.SUSPENDED, (cpPrepare).phase(),
                 cpPrepare,
+                List.of()));
+    }
+
+    /**
+     * Verifies {@code JdbcEntryDao.readActive} preserves newest-resolved compaction precedence
+     * across multiple compactions and self-referencing older compactions, matching
+     * {@link InMemoryAgentStore} identically.
+     */
+    @Test
+    void readActiveMultipleCompactionsPreserveNewestResolvedPrecedenceMatchingInMemory() {
+        JdbcAgentStore jdbcStore = JdbcTestSupport.store(JdbcTestSupport.dataSource(";MODE=PostgreSQL"));
+        InMemoryAgentStore memoryStore = new InMemoryAgentStore();
+
+        // Case 1: E1 -> E2 -> C1(firstKept=E2) -> E3 -> C2(firstKept=E1) -> E4.
+        // C2 is newer and resolves to E1, so C2 must win over C1 even though E2 is seen first walking backward.
+        SessionKey overlappingKey = new SessionKey("t1", "u1", "s-multi-cmp-overlap");
+        CompactionPayload c1Overlap = new CompactionPayload("e2", "older summary", 10L, 5L, null);
+        CompactionPayload c2Overlap = new CompactionPayload("e1", "newer summary", 20L, 8L, null);
+        List<SessionEntry> overlappingEntries = List.of(
+                JdbcTestSupport.entry(overlappingKey.sessionId(), "e1", null, 1L, "m1"),
+                JdbcTestSupport.entry(overlappingKey.sessionId(), "e2", "e1", 2L, "m2"),
+                SessionEntry.compaction("c1", overlappingKey.sessionId(), "e2", 3L, c1Overlap, BASE),
+                JdbcTestSupport.entry(overlappingKey.sessionId(), "e3", "c1", 4L, "m3"),
+                SessionEntry.compaction("c2", overlappingKey.sessionId(), "e3", 5L, c2Overlap, BASE),
+                JdbcTestSupport.entry(overlappingKey.sessionId(), "e4", "c2", 6L, "m4"));
+        assertReadActiveMatchesInMemory(
+                jdbcStore,
+                memoryStore,
+                overlappingKey,
+                overlappingEntries,
+                c2Overlap,
+                List.of("e1", "e2", "c1", "e3", "e4"));
+
+        // Case 2: E1 -> C1(firstKept=C1) -> E2 -> C2(firstKept=E1) -> E3.
+        // Self-referencing older C1 must not preempt newer C2 whose firstKeptEntryId resolves at E1.
+        SessionKey selfUnderResolvedKey = new SessionKey("t1", "u1", "s-multi-cmp-self-resolved");
+        CompactionPayload c1Self = new CompactionPayload("c1", "self summary", 10L, 4L, null);
+        CompactionPayload c2Resolves = new CompactionPayload("e1", "newer resolved", 20L, 6L, null);
+        List<SessionEntry> selfUnderResolvedEntries = List.of(
+                JdbcTestSupport.entry(selfUnderResolvedKey.sessionId(), "e1", null, 1L, "m1"),
+                SessionEntry.compaction("c1", selfUnderResolvedKey.sessionId(), "e1", 2L, c1Self, BASE),
+                JdbcTestSupport.entry(selfUnderResolvedKey.sessionId(), "e2", "c1", 3L, "m2"),
+                SessionEntry.compaction("c2", selfUnderResolvedKey.sessionId(), "e2", 4L, c2Resolves, BASE),
+                JdbcTestSupport.entry(selfUnderResolvedKey.sessionId(), "e3", "c2", 5L, "m3"));
+        assertReadActiveMatchesInMemory(
+                jdbcStore,
+                memoryStore,
+                selfUnderResolvedKey,
+                selfUnderResolvedEntries,
+                c2Resolves,
+                List.of("e1", "c1", "e2", "e3"));
+
+        // Case 3: E1 -> C1(firstKept=C1) -> E2 -> C2(firstKept=missing) -> E3.
+        // When newer C2 never resolves, the resolved self-referencing older C1 wins cleanly.
+        SessionKey selfUnderUnresolvedKey = new SessionKey("t1", "u1", "s-multi-cmp-self-unresolved");
+        CompactionPayload c2Missing = new CompactionPayload("missing", "dangling newer", 20L, 6L, null);
+        List<SessionEntry> selfUnderUnresolvedEntries = List.of(
+                JdbcTestSupport.entry(selfUnderUnresolvedKey.sessionId(), "e1", null, 1L, "m1"),
+                SessionEntry.compaction("c1", selfUnderUnresolvedKey.sessionId(), "e1", 2L, c1Self, BASE),
+                JdbcTestSupport.entry(selfUnderUnresolvedKey.sessionId(), "e2", "c1", 3L, "m2"),
+                SessionEntry.compaction("c2", selfUnderUnresolvedKey.sessionId(), "e2", 4L, c2Missing, BASE),
+                JdbcTestSupport.entry(selfUnderUnresolvedKey.sessionId(), "e3", "c2", 5L, "m3"));
+        assertReadActiveMatchesInMemory(
+                jdbcStore,
+                memoryStore,
+                selfUnderUnresolvedKey,
+                selfUnderUnresolvedEntries,
+                c1Self,
+                List.of("e2", "c2", "e3"));
+    }
+
+    /** Appends identical entries to JDBC and in-memory stores and asserts identical active views. */
+    private static void assertReadActiveMatchesInMemory(
+            JdbcAgentStore jdbcStore,
+            InMemoryAgentStore memoryStore,
+            SessionKey key,
+            List<SessionEntry> entries,
+            CompactionPayload expectedBoundary,
+            List<String> expectedIds) {
+        seedCompactedPath(jdbcStore, key, entries);
+        seedCompactedPath(memoryStore, key, entries);
+
+        SessionReadView jdbcView = jdbcStore.readActive(key);
+        SessionReadView memoryView = memoryStore.readActive(key);
+        assertEquals(expectedBoundary, memoryView.boundary());
+        assertEquals(expectedBoundary, jdbcView.boundary());
+        assertEquals(expectedIds, memoryView.activeEntries().stream().map(SessionEntry::id).toList());
+        assertEquals(expectedIds, jdbcView.activeEntries().stream().map(SessionEntry::id).toList());
+    }
+
+    /** Seeds a session with an ordered entry chain including compaction nodes via durable commits. */
+    private static void seedCompactedPath(
+            AgentStore store, SessionKey key, List<SessionEntry> entries) {
+        store.create(key, key.sessionId(), Map.of());
+        RunKey runKey = new RunKey(key, "r-" + key.sessionId());
+        ExecutionFence fence = new ExecutionFence("owner-cmp", 1L, Instant.now().plusSeconds(60));
+        SessionEntry first = entries.getFirst();
+        CommitResult started = store.start(new StartRunCommand(
+                key,
+                0L,
+                null,
+                EntryBatch.single(first),
+                JdbcV1TestFixtures.run(
+                        runKey, RunState.ACCEPTED, ExecutionPhase.PREPARE_TURN, 0L, fence,
+                        first.id(), null, 0, BASE),
+                JdbcV1TestFixtures.checkpoint(
+                        runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, first.id(), null, null),
+                "op-" + key.sessionId(),
+                "fp-" + key.sessionId(),
+                fence,
+                List.of()));
+        SessionEntry last = entries.getLast();
+        RunCheckpoint cp = JdbcV1TestFixtures.checkpoint(
+                runKey, 1L, ExecutionPhase.FINALIZE_TURN, 0, last.id(), null, null);
+        store.commit(new RunCommit.CommitCompaction(
+                runKey,
+                started.run().revision(),
+                started.session().tipEntryId(),
+                fence,
+                EntryBatch.of(entries.subList(1, entries.size())),
+                cp,
+                RunAccounting.ZERO,
                 List.of()));
     }
 

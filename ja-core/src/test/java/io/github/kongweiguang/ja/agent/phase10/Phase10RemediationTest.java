@@ -85,6 +85,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -221,7 +222,8 @@ class Phase10RemediationTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.commit(new RunCommit.PrepareToolBatch(
                 started.run().key(),
                 started.run().revision(),
@@ -814,6 +816,7 @@ class Phase10RemediationTest {
                 Usage.ZERO,
                 holder.profile.id(),
                 null,
+                List.of(),
                 List.of());
         long start = System.nanoTime();
         JaException error = assertThrows(
@@ -879,12 +882,15 @@ class Phase10RemediationTest {
     @Test
     void turnSnapshotPreservesExecutableToolsAndReturnDirectRequested() {
         TurnSnapshot snap = new TurnSnapshot(
-                2, "att-2", null, "fp-2", true, 1, Set.of("tool_a", "tool_b"), true);
+                2, "att-2", null, "fp-2", true, 1, Set.of("tool_a", "tool_b"), true, Set.of("def_a"));
         assertEquals(Set.of("tool_a", "tool_b"), snap.executableTools());
         assertTrue(snap.returnDirectRequested());
-        TurnSnapshot legacy = new TurnSnapshot(1, "att-1", null, "fp-1", false, 0, null, false);
+        assertEquals(Set.of("def_a"), snap.deferredCandidateTools());
+        TurnSnapshot legacy = new TurnSnapshot(
+                1, "att-1", null, "fp-1", false, 0, null, false, null);
         assertEquals(null, legacy.executableTools());
         assertFalse(legacy.returnDirectRequested());
+        assertEquals(Set.of(), legacy.deferredCandidateTools());
     }
 
     /** Ensures NATIVE_JSON_SCHEMA runs do not silently complete with null on stray synthetic tool calls. */
@@ -1048,7 +1054,8 @@ class Phase10RemediationTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         return store.start(new StartRunCommand(
                 sessionKey,
                 header.version(),
@@ -1101,7 +1108,8 @@ class Phase10RemediationTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         CommitResult afterPrepare = store.commit(new RunCommit.PrepareToolBatch(
                 started.run().key(),
                 started.run().revision(),
@@ -1148,7 +1156,7 @@ class Phase10RemediationTest {
                 toolMessage,
                 clock.instant());
         TurnSnapshot turnWithReturnDirect = new TurnSnapshot(
-                0, "att-0", holder.model, "fp-0", true, 0, Set.of("direct_tool"), true);
+                0, "att-0", holder.model, "fp-0", true, 0, Set.of("direct_tool"), true, Set.of());
         RunCheckpoint finalizeTurnCp = new RunCheckpoint(
                 started.run().key(),
                 afterPrepare.run().revision() + 1L,
@@ -1161,7 +1169,8 @@ class Phase10RemediationTest {
                 turnWithReturnDirect,
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         CommitResult afterBatch = store.commit(new RunCommit.CommitToolBatch(
                 started.run().key(),
                 afterPrepare.run().revision(),
@@ -1239,6 +1248,8 @@ class Phase10RemediationTest {
                 null,
                 List.of(),
                 2,
+                null,
+                ToolSearchOptions.disabled(),
                 null));
     }
 

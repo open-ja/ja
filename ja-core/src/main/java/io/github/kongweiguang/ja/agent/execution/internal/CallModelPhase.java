@@ -389,7 +389,8 @@ final class CallModelPhase {
                 segment.checkpoint.turn(),
                 segment.budgetTracker.snapshot(segment.currentActiveDuration()),
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         segment.commit(new RunCommit.AdvancePhase(
                 segment.runKey,
                 segment.run.revision(),
@@ -711,6 +712,10 @@ final class CallModelPhase {
         Set<String> executableTools = segment.currentPlannedRequest != null
                 ? segment.currentPlannedRequest.executableTools()
                 : segment.checkpoint.turn().executableTools();
+        Set<String> deferredCandidateTools = segment.currentPlannedRequest != null
+                ? PrepareTurnPhase.extractDeferredCandidateNames(
+                        segment.currentPlannedRequest.deferredCandidates())
+                : segment.checkpoint.turn().deferredCandidateTools();
         TurnSnapshot updatedTurn = new TurnSnapshot(
                 segment.checkpoint.turnIndex(),
                 attemptId,
@@ -719,7 +724,8 @@ final class CallModelPhase {
                 true,
                 segment.checkpoint.turn().overflowRecoveryAttempts(),
                 executableTools,
-                false);
+                false,
+                deferredCandidateTools);
         OutputProgress currentOutput = segment.checkpoint.output();
         Integer maxCorrectionAttempts = currentOutput.maxCorrectionAttempts() != null
                 ? currentOutput.maxCorrectionAttempts()
@@ -742,7 +748,8 @@ final class CallModelPhase {
                 updatedTurn,
                 accounting,
                 committedOutput,
-                remainingQueues);
+                remainingQueues,
+                segment.checkpoint.discoveredTools());
         List<JournalEventDraft> responseEvents = new ArrayList<>();
         responseEvents.add(RunCommitSupport.milestoneDraft(
                 "message.end",

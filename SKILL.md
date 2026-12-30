@@ -1,6 +1,6 @@
 ---
 name: ja-agent
-description: Expert Java 21 developer skill for the Ja backend AI Agent runtime framework (`io.github.kongweiguang:ja-*`, v0.3.5). Use when building, reviewing, or debugging Java 21 agents with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `AgentMiddleware`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract` structured output, multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 12-table JDBC, S3 Blob, MCP, `SKILL.md`/JDBC Skills, Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-spring-boot-starter`, or `ja-solon-starter`.
+description: Expert Java 21 developer skill for the Ja backend AI Agent runtime framework (`io.github.kongweiguang:ja-*`, v0.3.5). Use when building, reviewing, or debugging Java 21 agents with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, Deferred Tool Search (`tool_search`, `ToolSearchOptions`, `Bm25ToolSearchStrategy`), `TurnContext.latestUserText()`, `WireEventTranslator`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `AgentMiddleware`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract` structured output, multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 12-table JDBC, S3 Blob, MCP, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolSseBridge`), `SKILL.md`/JDBC Skills, Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-spring-boot-starter`, or `ja-solon-starter`.
 license: Apache-2.0
 metadata:
   framework: Ja
@@ -32,7 +32,7 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 8. **NEVER switch `operationKey` after `C0409` (`RUN_ADMISSION_OUTCOME_UNKNOWN`).** Reconcile by querying the original `operationKey`.
 9. **NEVER assume `store.requestCancel(...)` means terminal `CANCELLED`.** Check `CancelResult(runKey, state, newlyRequested, terminal)`.
 10. **NEVER block on `run.result().join()` before answering a suspended HITL or `EXTERNAL_CALL` batch.**
-11. **NEVER use removed `ja.agent.store.*` properties or old `ja-agent-*` artifact coordinates.** Use unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`) and the `0.3.5` short coordinates (`ja-core`, `ja-store-jdbc`, `ja-store-local`, `ja-blob-s3`, `ja-sandbox-*`, `ja-skills*`, `ja-mcp`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, `ja-testkit`).
+11. **NEVER use removed `ja.agent.store.*` properties or old `ja-agent-*` artifact coordinates.** Use unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`) and the `0.3.5` short coordinates (`ja-core`, `ja-store-jdbc`, `ja-store-local`, `ja-blob-s3`, `ja-sandbox-*`, `ja-skills*`, `ja-mcp`, `ja-protocol`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, `ja-testkit`).
 
 ### ALWAYS
 
@@ -48,11 +48,12 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 
 | Wrong / Hallucinated / Legacy | Correct Ja 0.3.5 API |
 | --- | --- |
-| `ja-agent-core`, `ja-agent-store-jdbc`, `ja-agent-spring-boot-starter`, etc. | **`ja-core`**, **`ja-store-jdbc`**, **`ja-store-local`**, **`ja-blob-s3`**, **`ja-sandbox-core`**, **`ja-sandbox-docker`**, **`ja-sandbox-k8s`**, **`ja-skills`**, **`ja-skills-jdbc`**, **`ja-mcp`**, **`ja-observability`**, **`ja-redis`**, **`ja-spring-boot-starter`**, **`ja-solon-starter`**, **`ja-testkit`** |
+| `ja-agent-core`, `ja-agent-store-jdbc`, `ja-agent-spring-boot-starter`, etc. | **`ja-core`**, **`ja-store-jdbc`**, **`ja-store-local`**, **`ja-blob-s3`**, **`ja-sandbox-core`**, **`ja-sandbox-docker`**, **`ja-sandbox-k8s`**, **`ja-skills`**, **`ja-skills-jdbc`**, **`ja-mcp`**, **`ja-protocol`**, **`ja-observability`**, **`ja-redis`**, **`ja-spring-boot-starter`**, **`ja-solon-starter`**, **`ja-testkit`** |
 | `ja.agent.store.type=jdbc` / `ja.agent.store.*` | **`ja.storage.mode: jdbc`** (`auto` \| `jdbc` \| `local` \| `ephemeral`), **`ja.storage.local.dir`**, **`ja.storage.jdbc.auto-install-schema`** |
 | `WorkspaceExtension` / `LocalWorkspaceProvider` / `DockerWorkspaceProvider` / `WorkspacePolicy` | **`SandboxExtension`**, **`LocalSandboxProvider`**, **`DockerSandboxProvider`**, **`KubernetesSandboxProvider`**, **`SandboxPolicy`** (`io.github.kongweiguang.ja.sandbox.*`) |
 | `JaAgentHealthIndicator` / `JaAgentSolonPlugin` | **`io.github.kongweiguang.ja.spring.actuator.JaHealthIndicator`** / **`io.github.kongweiguang.ja.solon.JaSolonPlugin`** |
-| `io.github.kongweiguang.ja.agent.store.jdbc.*` / `.store.local.*` / `.skills.*` / `.mcp.*` / `.observability.*` / `.spring.*` / `.solon.*` / `.testkit.*` | Drop `.agent`: **`io.github.kongweiguang.ja.store.jdbc.*`**, **`.store.local.*`**, **`.blob.s3.*`**, **`.sandbox.*`**, **`.skills.*`**, **`.mcp.*`**, **`.observability.*`**, **`.redis.*`**, **`.spring.*`**, **`.solon.*`**, **`.testkit.*`** |
+| `io.github.kongweiguang.ja.agent.store.jdbc.*` / `.store.local.*` / `.skills.*` / `.mcp.*` / `.protocol.*` / `.observability.*` / `.spring.*` / `.solon.*` / `.testkit.*` | Drop `.agent`: **`io.github.kongweiguang.ja.store.jdbc.*`**, **`.store.local.*`**, **`.blob.s3.*`**, **`.sandbox.*`**, **`.skills.*`**, **`.mcp.*`**, **`.protocol.*`**, **`.observability.*`**, **`.redis.*`**, **`.spring.*`**, **`.solon.*`**, **`.testkit.*`** |
+| `new McpServerConfig(id, uri)` (removed 2-arg ctor) | **`McpServerConfig.http(id, uri)`** or **`McpServerConfig.builder(id, uri)...build()`** (supports `.deferTools(boolean)` & `.trustReadOnlyAnnotations(boolean)`) |
 | `AccessScope.fromLegacyAllowlist(...)` | **Removed.** Use **`AccessScope.all()`**, **`AccessScope.none()`**, **`AccessScope.only(ids)`** (empty set → `NONE`) |
 | `.sessionStore(store)` | **`.store(store)`** on `AgentRuntime.Builder` |
 | `new FileSystemSkillSource(Path.of("skills"))` | **`new FileSystemSkillSource("fs", Path.of("skills"))`** |
@@ -72,13 +73,13 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 
 ## Maven Coordinates (v0.3.5)
 
-Group ID for all modules: `io.github.kongweiguang`. Reactor: **18 Maven projects / 17 child modules** across 4 layers.
+Group ID for all modules: `io.github.kongweiguang`. Reactor: **19 Maven projects / 18 child modules** across 4 layers.
 
 | Layer | Artifact ID | Root Package | Purpose |
 | --- | --- | --- | --- |
 | Core | `ja-bom` | — | BOM aligning all Ja modules |
 | Core | `ja-ai` | `io.github.kongweiguang.ja.ai` | `ModelRef`, `Message`, `AttachmentLimits`, `OkHttpTransportOptions`, `ModelEventSink`, `JsonCodec`, 5 streaming adapters |
-| Core | `ja-core` | `io.github.kongweiguang.ja.agent` | `Ja`, `AgentRuntime`, `AgentSession`, `RunEngine`, `@JaTool`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `RunState.PAUSED`, `EXTERNAL_CALL`, `AccessScope`, `OffloadingToolOutputProjector`, stateless `BlobToolOutputStore`, `ReadToolOutputTool`, `InMemoryAgentStore` |
+| Core | `ja-core` | `io.github.kongweiguang.ja.agent` | `Ja`, `AgentRuntime`, `AgentSession`, `RunEngine`, `@JaTool`, Deferred Tool Search (`ToolSearchOptions`, `Bm25ToolSearchStrategy`), `WireEventTranslator`, `TurnContext.latestUserText()`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `RunState.PAUSED`, `EXTERNAL_CALL`, `AccessScope`, `OffloadingToolOutputProjector`, stateless `BlobToolOutputStore`, `ReadToolOutputTool`, `InMemoryAgentStore` |
 | Core | `ja-testkit` | `io.github.kongweiguang.ja.testkit` | `ScriptedModelScenario`, `RecordingTool`, `ApprovalScenario`, `ManualClock`, `FaultInjectingStore`, `StoreContract`, `RunCommandStoreContract`, `ExternalSuspensionStoreContract` |
 | Storage | `ja-store-local` | `io.github.kongweiguang.ja.store.local` | `LocalStorageBundle` (`sessions/`, `blobs/`, `tool-outputs/`), single-hash 64-char SHA-256 dirs |
 | Storage | `ja-store-jdbc` | `io.github.kongweiguang.ja.store.jdbc` | 12-table zero-BLOB JDBC store (incl. `ja_run_command`, scalar cost columns + `idx_ja_run_cost`, `SKIP LOCKED`) |
@@ -88,11 +89,12 @@ Group ID for all modules: `io.github.kongweiguang`. Reactor: **18 Maven projects
 | Sandbox | `ja-sandbox-k8s` | `io.github.kongweiguang.ja.sandbox.k8s` | Fabric8 `6.13.4` `KubernetesSandboxProvider`, `KubernetesSandboxBackend` |
 | Capabilities | `ja-skills` | `io.github.kongweiguang.ja.skills` | `SkillsExtension`, `SkillCatalog`, `SkillScope`, `FileSystemSkillSource`, `ClasspathSkillSource` |
 | Capabilities | `ja-skills-jdbc` | `io.github.kongweiguang.ja.skills.jdbc` | `ja_skill` (`updated_at_ms BIGINT NOT NULL`), `JdbcSkillSchema`, `JdbcSkillSource`, `JdbcSkillWriter` |
-| Capabilities | `ja-mcp` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP & stdio `McpExtension`, `McpEndpointPolicy`, `DispatchState`, `StdioMcpClient` |
+| Capabilities | `ja-mcp` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP & stdio `McpExtension`, `McpServerConfig.withDeferTools(...)`, `McpEndpointPolicy`, `DispatchState`, `StdioMcpClient` |
+| Capabilities | `ja-protocol` | `io.github.kongweiguang.ja.protocol` | Zero-framework `ProtocolAdapter`, `ProtocolAdapters`, `ProtocolAdapterRegistry`, `ProtocolMediaPolicy` (OpenAI Chat, Anthropic Messages, Gemini, AG-UI 1.0, Vercel AI SDK v1) |
 | Capabilities | `ja-observability` | `io.github.kongweiguang.ja.observability` | `JaObservability` (37 Micrometer metrics + 7 `Observation` spans + optional `OtelExecutionTraceBridge`) |
 | Capabilities | `ja-redis` | `io.github.kongweiguang.ja.redis` | Jedis `5.2.0` `RedisOptions`, `RedisLiveEventChannel`, `RedisExecutionAdmission` (server `TIME` Lua + `EVALSHA`) |
-| Starters | `ja-spring-boot-starter` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` auto-config (22 `Ja*Properties`), `ja.storage.*`, `JaHealthIndicator`, `AgentSseBridge` |
-| Starters | `ja-solon-starter` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` `JaSolonPlugin` mirroring Spring Boot 1:1, `solon-web-sse` `AgentSseBridge` |
+| Starters | `ja-spring-boot-starter` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` auto-config, `ja.storage.*`, `ja.agent.tool-search.*` / `protocol.*` / `context.contributor-timeout`, `JaHealthIndicator`, `AgentSseBridge` / `ProtocolSseBridge` |
+| Starters | `ja-solon-starter` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` `JaSolonPlugin` mirroring Spring Boot 1:1, `solon-web-sse` `AgentSseBridge` / `ProtocolSseBridge` |
 
 ---
 
@@ -155,6 +157,16 @@ ja:
     tool-output:
       offload:
         enabled: false
+    tool-search:
+      enabled: false
+      default-limit: 8
+      max-limit: 20
+    context:
+      contributor-timeout: 5s
+    protocol:
+      enabled: true
+      allow-remote-media-urls: false
+      max-inline-bytes: 20971520
     redis:
       enabled: false # fails fast if true without ja-redis
       host: localhost
@@ -203,9 +215,41 @@ var obs = JaObservability.create(meterRegistry, observationRegistry, JaObservabi
 // On AgentRuntime.Builder:
 //   .extension(new SandboxExtension(sandbox))
 //   .extension(new SkillsExtension(new FileSystemSkillSource("fs", Path.of("skills"))))
-//   .extension(new McpExtension(new McpServerConfig("docs", URI.create("https://mcp.example.com/mcp"))))
+//   .extension(new McpExtension(McpServerConfig.http("docs", URI.create("https://mcp.example.com/mcp"))))
 //   .middleware(obs)
 //   .operationalMetrics(obs.metrics())
 //   .liveEventChannel(new RedisLiveEventChannel(RedisOptions.defaults()))
 //   .executionAdmission(new RedisExecutionAdmission(RedisOptions.defaults(), admissionPolicy))
+```
+
+### 5. Deferred Tool Search, `TurnContext.latestUserText()` & `ja-protocol`
+
+```java
+import io.github.kongweiguang.ja.agent.middleware.ContextContribution;
+import io.github.kongweiguang.ja.agent.middleware.ContextContributor;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
+import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
+import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
+import io.github.kongweiguang.ja.protocol.ProtocolAdapters;
+import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+// 1. Long-term memory / retrieval via TurnContext.latestUserText() + contributorTimeout
+ContextContributor memory = (turnCtx, cancel) -> {
+    String q = turnCtx.latestUserText().orElse("");
+    return CompletableFuture.completedFuture(q.isEmpty() ? List.of()
+            : List.of(new ContextContribution("memory", "Query: " + q, 50, 512, "mem")));
+};
+
+// 2. Enable Deferred Tool Search on AgentRuntime.Builder (pair with @JaTool(deferred = true, tags = ...) or McpServerConfig.withDeferTools(true))
+//    .toolSearch(ToolSearchOptions.defaults())
+//    .contributorTimeout(Duration.ofSeconds(3))
+
+// 3. Wire ProtocolAdapter (openai-chat | anthropic-messages | google-gemini | ag-ui | vercel-ai-sdk)
+ProtocolAdapterRegistry adapters = ProtocolAdapters.defaults();
+ProtocolAdapter openAi = adapters.require("openai-chat");
+// Stream via EventDelivery.open(runKey, cursor, sink, timeout, openAi.streamTranslator(ProtocolStreamOptions.defaults()))
+// or via starter ProtocolSseBridge (sets x-vercel-ai-ui-message-stream: v1 for vercel-ai-sdk automatically).
 ```

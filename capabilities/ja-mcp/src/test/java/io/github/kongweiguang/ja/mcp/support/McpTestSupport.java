@@ -33,13 +33,11 @@ public final class McpTestSupport {
     /** Creates a configuration targeting the server's /mcp endpoint. */
     public static McpServerConfig config(
             MockWebServer server, String id, Duration timeout, boolean requiresApproval) {
-        return new McpServerConfig(
-                id,
-                URI.create(server.url("/mcp").toString()),
-                Map.of("X-Test-Tenant", "mcp-test"),
-                timeout,
-                requiresApproval,
-                null);
+        return McpServerConfig.builder(id, URI.create(server.url("/mcp").toString()))
+                .headers(Map.of("X-Test-Tenant", "mcp-test"))
+                .timeout(timeout)
+                .requiresApproval(requiresApproval)
+                .build();
     }
 
     /** Creates a JSON response with an optional MCP session header. */

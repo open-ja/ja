@@ -654,7 +654,8 @@ class Phase10LifecycleHardeningTest {
                 parentCp.turn(),
                 parentCp.accounting(),
                 parentCp.output(),
-                parentCp.queues());
+                parentCp.queues(),
+                parentCp.discoveredTools());
         store.commit(new RunCommit.PrepareToolBatch(
                 parentRunKey,
                 parentRun.revision(),
@@ -838,7 +839,8 @@ class Phase10LifecycleHardeningTest {
                 parentCp.turn(),
                 parentCp.accounting(),
                 parentCp.output(),
-                parentCp.queues());
+                parentCp.queues(),
+                parentCp.discoveredTools());
         store.commit(new RunCommit.PrepareToolBatch(
                 parentRunKey,
                 parentRun.revision(),
@@ -946,7 +948,8 @@ class Phase10LifecycleHardeningTest {
                 parentCp.turn(),
                 parentCp.accounting(),
                 parentCp.output(),
-                parentCp.queues());
+                parentCp.queues(),
+                parentCp.discoveredTools());
         backing.commit(new RunCommit.PrepareToolBatch(
                 parentRunKey,
                 parentRun.revision(),
@@ -1069,7 +1072,8 @@ class Phase10LifecycleHardeningTest {
                 parentCp.turn(),
                 parentCp.accounting(),
                 parentCp.output(),
-                parentCp.queues());
+                parentCp.queues(),
+                parentCp.discoveredTools());
         backing.commit(new RunCommit.PrepareToolBatch(
                 parentRunKey,
                 parentRun.revision(),
@@ -1171,7 +1175,8 @@ class Phase10LifecycleHardeningTest {
                 parentCp.turn(),
                 parentCp.accounting(),
                 parentCp.output(),
-                parentCp.queues());
+                parentCp.queues(),
+                parentCp.discoveredTools());
         backing.commit(new RunCommit.PrepareToolBatch(
                 parentRunKey,
                 parentRun.revision(),
@@ -1258,7 +1263,8 @@ class Phase10LifecycleHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 childSessionKey,
                 0L,
@@ -1626,7 +1632,8 @@ class Phase10LifecycleHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 sessionKey,
                 0L,
@@ -1671,7 +1678,8 @@ class Phase10LifecycleHardeningTest {
                     TurnSnapshot.initial(0),
                     RunAccounting.ZERO,
                     OutputProgress.none(),
-                    PendingQueues.empty());
+                    PendingQueues.empty(),
+                    List.of());
             store.commit(new RunCommit.PrepareToolBatch(
                     runKey,
                     running.revision(),
@@ -1755,7 +1763,8 @@ class Phase10LifecycleHardeningTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 childSessionKey,
                 0L,

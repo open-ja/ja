@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.agent.store.codec;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
-import io.github.kongweiguang.ja.agent.tool.ToolResult;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
@@ -45,51 +44,6 @@ import java.util.Objects;
 public final class MessageCodec {
     /** Prevents instantiation of this codec holder. */
     private MessageCodec() {
-    }
-
-    /**
-     * Decoded {@code result_json} envelope separating the durable business receipt from an optional
-     * bounded safe projected output without requiring JDBC schema changes.
-     *
-     * @param result durable business tool result stored at the envelope top level
-     * @param projectedResult optional bounded safe projected result, or {@code null} when absent
-     */
-    public record DecodedIntentResult(ToolResult result, ToolResult projectedResult) {
-    }
-
-    /**
-     * Encodes a tool intent's durable business receipt and optional bounded safe projected output
-     * into a backward-compatible JSON envelope reusing {@link StoreRecordCodec#toolResultToJson}.
-     *
-     * <p>The {@code projectedResult} key is written only when non-null so existing {@code result_json}
-     * rows and legacy readers remain 100% compatible with zero JDBC DDL change.
-     */
-    public static JsonObject encodeIntentResultEnvelope(
-            ToolResult result, ToolResult projectedResult) {
-        Objects.requireNonNull(result, "result");
-        JsonObject base = StoreRecordCodec.toolResultToJson(result);
-        if (projectedResult == null) {
-            return base;
-        }
-        JsonObject.Builder builder = JsonObject.builder();
-        base.fields().forEach(builder::put);
-        builder.put("projectedResult", StoreRecordCodec.toolResultToJson(projectedResult));
-        return builder.build();
-    }
-
-    /**
-     * Decodes a backward-compatible {@code result_json} envelope reusing
-     * {@link StoreRecordCodec#toolResultFromJson}, returning {@code null} for
-     * {@link DecodedIntentResult#projectedResult()} when the optional field is absent or null.
-     */
-    public static DecodedIntentResult decodeIntentResultEnvelope(JsonObject json) {
-        Objects.requireNonNull(json, "json");
-        ToolResult result = StoreRecordCodec.toolResultFromJson(json);
-        JsonValue projectedValue = json.get("projectedResult");
-        ToolResult projectedResult = (projectedValue == null || projectedValue instanceof JsonNull)
-                ? null
-                : StoreRecordCodec.toolResultFromJson(projectedValue);
-        return new DecodedIntentResult(result, projectedResult);
     }
 
     /** Encodes every sealed message and content variant inline without vendor-specific types. */
@@ -159,7 +113,22 @@ public final class MessageCodec {
 
     /** Decodes a persisted message with inline attachments and translates malformed data into a protocol failure. */
     public static Message fromJson(JsonValue value) {
-        return fromJson(value, null);
+        return fromJson(value, null, false);
+    }
+
+    /**
+     * Decodes a persisted message without materializing externalized {@code type=attachment}
+     * binary payloads, keeping all text, thinking, inline, and tool-call blocks intact.
+     *
+     * <p>Intended for planning, context-contributor inspection, and audit paths that need message
+     * text without triggering blob-store I/O. External attachment references are still structurally
+     * validated before being omitted.
+     *
+     * @param value persisted message JSON
+     * @return decoded message with externalized attachment references omitted
+     */
+    public static Message fromJsonWithoutAttachments(JsonValue value) {
+        return fromJson(value, null, true);
     }
 
     /**
@@ -174,18 +143,30 @@ public final class MessageCodec {
      * @return decoded message
      */
     public static Message fromJson(JsonValue value, AttachmentResolver resolver) {
+        return fromJson(value, resolver, false);
+    }
+
+    /** Internal decoder supporting both strict attachment resolution and zero-I/O omission. */
+    private static Message fromJson(
+            JsonValue value, AttachmentResolver resolver, boolean omitExternalAttachments) {
         try {
             JsonObject object = requireObject(value, "message");
             String type = requiredString(object, "type");
             return switch (type) {
                 case "user" -> new UserMessage(
-                        contentFromJson(requiredArray(object, "content"), resolver),
+                        contentFromJson(
+                                requiredArray(object, "content"),
+                                resolver,
+                                omitExternalAttachments),
                         Instant.parse(requiredString(object, "timestamp")));
-                case "assistant" -> decodeAssistant(object, resolver);
+                case "assistant" -> decodeAssistant(object, resolver, omitExternalAttachments);
                 case "tool-result" -> new ToolResultMessage(
                         requiredString(object, "toolCallId"),
                         requiredString(object, "toolName"),
-                        contentFromJson(requiredArray(object, "content"), resolver),
+                        contentFromJson(
+                                requiredArray(object, "content"),
+                                resolver,
+                                omitExternalAttachments),
                         requiredBoolean(object, "isError"),
                         Instant.parse(requiredString(object, "timestamp")),
                         Duration.parse(requiredString(object, "duration")));
@@ -200,9 +181,11 @@ public final class MessageCodec {
     }
 
     /** Decodes assistant metadata and usage while retaining nullable provider fields. */
-    private static AssistantMessage decodeAssistant(JsonObject object, AttachmentResolver resolver) {
+    private static AssistantMessage decodeAssistant(
+            JsonObject object, AttachmentResolver resolver, boolean omitExternalAttachments) {
         return new AssistantMessage(
-                contentFromJson(requiredArray(object, "content"), resolver),
+                contentFromJson(
+                        requiredArray(object, "content"), resolver, omitExternalAttachments),
                 requiredString(object, "api"),
                 requiredString(object, "provider"),
                 requiredString(object, "model"),
@@ -285,8 +268,9 @@ public final class MessageCodec {
         return JsonArray.of(values);
     }
 
-    /** Decodes content blocks at the persistence trust boundary, resolving external references when needed. */
-    private static List<ContentBlock> contentFromJson(JsonArray array, AttachmentResolver resolver) {
+    /** Decodes content blocks at the persistence trust boundary, resolving or omitting external refs. */
+    private static List<ContentBlock> contentFromJson(
+            JsonArray array, AttachmentResolver resolver, boolean omitExternalAttachments) {
         List<ContentBlock> content = new ArrayList<>();
         for (JsonValue value : array.values()) {
             JsonObject object = requireObject(value, "content block");
@@ -306,6 +290,9 @@ public final class MessageCodec {
                         requiredString(object, "fileName")));
                 case "attachment" -> {
                     AttachmentRef reference = attachmentRefFromJson(object);
+                    if (omitExternalAttachments) {
+                        continue;
+                    }
                     if (resolver == null) {
                         throw JaException.protocolError(
                                 "AttachmentResolver is required to materialize attachment reference: "

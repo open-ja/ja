@@ -46,6 +46,7 @@ import io.github.kongweiguang.ja.ai.provider.MockModelProvider;
 import io.github.kongweiguang.ja.skills.source.InMemorySkillSource;
 import java.util.List;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -144,7 +145,7 @@ class SkillsExtensionIntegrationTest {
         InMemorySkillSource source = new InMemorySkillSource(
                 "memory", List.of(document("alpha", "Alpha guide", "ALPHA_BODY", false)));
         SkillsExtension extension = new SkillsExtension(new SkillCatalog(source), ResourceOwnership.OWNED);
-        ExtensionRegistry registry = new ExtensionRegistry();
+        ExtensionRegistry registry = new ExtensionRegistry(Set.of(), Set.of());
         registry.register(extension);
 
         ExtensionSnapshot inFlight = registry.findSnapshot(SkillsExtension.SECTION_NAME).orElseThrow();

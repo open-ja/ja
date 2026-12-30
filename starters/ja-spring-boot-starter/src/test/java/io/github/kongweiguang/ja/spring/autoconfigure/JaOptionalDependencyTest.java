@@ -30,6 +30,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 class JaOptionalDependencyTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
+                    JaToolSearchAutoConfiguration.class,
                     JaAutoConfiguration.class,
                     JaObservabilityAutoConfiguration.class,
                     JaTracingAutoConfiguration.class,
@@ -37,6 +38,7 @@ class JaOptionalDependencyTest {
                     JaJdbcStoreAutoConfiguration.class,
                     JaLocalStoreAutoConfiguration.class,
                     JaWebAutoConfiguration.class,
+                    JaProtocolAutoConfiguration.class,
                     JaActuatorAutoConfiguration.class));
 
     /** Loads the runtime and shared delivery beans without observability, OTel, local/JDBC stores, S3, MVC, or Actuator. */
@@ -46,6 +48,7 @@ class JaOptionalDependencyTest {
                 .withPropertyValues("ja.agent.blob.s3.enabled=true", "ja.agent.blob.s3.bucket=test-bucket")
                 .withClassLoader(new FilteredClassLoader(
                         "io.github.kongweiguang.ja.observability.",
+                        "io.github.kongweiguang.ja.protocol.",
                         "io.github.kongweiguang.ja.store.local.",
                         "io.github.kongweiguang.ja.store.jdbc.",
                         "io.github.kongweiguang.ja.blob.s3.",
@@ -70,6 +73,8 @@ class JaOptionalDependencyTest {
                     assertThat(context.containsBean("jdbcAgentStore")).isFalse();
                     assertThat(context.containsBean("localStorageBundle")).isFalse();
                     assertThat(context.containsBean("agentSseBridge")).isFalse();
+                    assertThat(context.containsBean("protocolAdapterRegistry")).isFalse();
+                    assertThat(context.containsBean("protocolSseBridge")).isFalse();
                     assertThat(context).doesNotHaveBean(AgentSseBridge.class);
                     assertThat(context).doesNotHaveBean(JaHealthIndicator.class);
 

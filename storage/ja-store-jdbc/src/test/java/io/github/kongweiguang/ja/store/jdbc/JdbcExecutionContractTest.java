@@ -163,15 +163,18 @@ class JdbcExecutionContractTest {
                 ToolIntentState.PREPARED,
                 store.findIntents(runKey, "b-1").get(1).state());
 
-        // Already-RUNNING non-SAFE intent 0 MUST be allowed to persist its confirmed result.
-        ToolResult confirmed = JdbcV1TestFixtures.toolResult("refund confirmed", false);
+        // Already-RUNNING non-SAFE intent 0 MUST be allowed to persist its confirmed result and projected result.
+        ToolResult confirmed = JdbcV1TestFixtures.toolResult("refund confirmed full receipt", false);
+        ToolResult projected = JdbcV1TestFixtures.toolResult("refund confirmed summary", false);
         CommitResult resultCommitted = store.commit(new RunCommit.CommitToolIntentResult(
                 runKey, revisionBeforeCancel, intent0Running.session().tipEntryId(),
-                renewed.fence(), "b-1", 0, ToolIntentState.SUCCEEDED, confirmed, List.of(), null));
+                renewed.fence(), "b-1", 0, ToolIntentState.SUCCEEDED, confirmed, List.of(), projected));
         assertTrue(resultCommitted.run().isCancelRequested());
         assertEquals("op-c1", resultCommitted.run().cancellation().operationKey());
         List<ToolIntent> persisted = store.findIntents(runKey, "b-1");
         assertEquals(ToolIntentState.SUCCEEDED, persisted.get(0).state());
+        assertEquals(confirmed, persisted.get(0).result());
+        assertEquals(projected, persisted.get(0).projectedResult());
         assertEquals(mcpOrigin, persisted.get(0).origin());
         assertEquals(extOrigin, persisted.get(1).origin());
 

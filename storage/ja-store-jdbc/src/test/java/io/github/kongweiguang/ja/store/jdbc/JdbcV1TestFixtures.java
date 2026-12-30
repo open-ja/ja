@@ -146,10 +146,11 @@ final class JdbcV1TestFixtures {
                 assistantEntryId,
                 batchId,
                 profile(runKey.sessionKey()),
-                new TurnSnapshot(turnIndex, "att-" + turnIndex, null, null, false, 0, null, false),
+                new TurnSnapshot(turnIndex, "att-" + turnIndex, null, null, false, 0, null, false, Set.of()),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
     }
 
     /** Builds a {@link StartRunCommand} appending one initial user entry and one milestone draft. */

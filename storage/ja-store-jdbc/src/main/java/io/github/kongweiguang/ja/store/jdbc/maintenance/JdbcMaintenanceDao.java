@@ -16,10 +16,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
 /**
  * JDBC DAO for paginated administrative session listing across single or all tenant partitions.
@@ -32,7 +32,10 @@ import java.util.Optional;
  * @author kongweiguang
  */
 public final class JdbcMaintenanceDao {
-    private static final int MAX_RETENTION_PAGE_SIZE = 256;
+    /** Minimum scan page size used during retention purging to avoid 2-tx-per-row storms on skipped rows. */
+    public static final int MIN_RETENTION_PAGE_SIZE = 32;
+    /** Maximum number of archived sessions locked and deleted inside one bounded retention transaction. */
+    public static final int MAX_RETENTION_PAGE_SIZE = 256;
 
     private static final String SELECT_COLUMNS =
             "tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, "
@@ -118,23 +121,6 @@ public final class JdbcMaintenanceDao {
     }
 
     /**
-     * Selects up to {@code limit} archived session keys strictly older than {@code cutoff} in
-     * oldest-first deterministic order for safe retention purging.
-     */
-    public List<SessionKey> findArchivedSessionsBefore(
-            Connection connection, Instant cutoff, int limit) throws SQLException {
-        List<ArchivedSessionCursor> page = findArchivedSessionsPage(connection, cutoff, null, limit);
-        if (page.isEmpty()) {
-            return List.of();
-        }
-        List<SessionKey> keys = new ArrayList<>(page.size());
-        for (ArchivedSessionCursor entry : page) {
-            keys.add(entry.sessionKey());
-        }
-        return List.copyOf(keys);
-    }
-
-    /**
      * Selects up to {@code limit} archived session cursors strictly older than {@code cutoff} and
      * strictly after {@code after} in deterministic
      * {@code archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC} order so retention
@@ -153,7 +139,7 @@ public final class JdbcMaintenanceDao {
         String sql = after == null ? SELECT_ARCHIVED_BEFORE : SELECT_ARCHIVED_BEFORE_AFTER;
         List<ArchivedSessionCursor> page = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setLong(1, cutoff.toEpochMilli());
+            statement.setLong(1, JdbcValues.exclusiveCutoffMillis(cutoff));
             int limitParam = 2;
             if (after != null) {
                 long afterMs = after.archivedAtMs();
@@ -183,77 +169,75 @@ public final class JdbcMaintenanceDao {
     }
 
     /**
-     * Purges up to {@code batchSize} archived sessions strictly older than {@code cutoff}, locking
-     * candidates in canonical {@code keyOrder} to prevent deadlocks with child admission.
+     * Locks all candidates in {@code lockOrder} (canonical session-key order) inside a single
+     * bounded transaction, then evaluates and deletes eligible sessions in original
+     * {@code cursorOrderedPage} order stopping once {@code maxPurge} sessions are deleted.
      *
-     * <p>Returns the exact deleted session keys alongside aggregate counts so callers can perform
-     * post-commit blob cleanup without any unbounded pre-scan query.
+     * <p>Locking in canonical session-key order eliminates AB-BA deadlocks with child admission
+     * while evaluating in cursor order preserves oldest-first retention semantics and exact
+     * {@code batchSize} bounds, returning the last inspected cursor so callers never advance past
+     * unexamined entries.
      */
-    public PurgeOutcome purgeArchivedSessionsBefore(
+    public PurgeOutcome purgeCandidatePage(
             Connection connection,
             Instant cutoff,
-            int batchSize,
+            List<ArchivedSessionCursor> cursorOrderedPage,
+            List<SessionKey> lockOrder,
+            int maxPurge,
             boolean forUpdate,
-            Comparator<SessionKey> keyOrder,
             JdbcRunDao runDao,
             JdbcSuspensionDao suspensionDao,
             JdbcToolIntentDao intentDao) throws SQLException {
+        Objects.requireNonNull(cutoff, "cutoff");
+        Objects.requireNonNull(cursorOrderedPage, "cursorOrderedPage");
+        Objects.requireNonNull(lockOrder, "lockOrder");
+        if (maxPurge <= 0 || cursorOrderedPage.isEmpty()) {
+            return new PurgeOutcome(RetentionBatchResult.EMPTY, List.of(), null);
+        }
+        Map<SessionKey, SessionSnapshot> lockedSnapshots = new HashMap<>(lockOrder.size());
+        for (SessionKey key : lockOrder) {
+            sessionDao.lock(connection, key, forUpdate)
+                    .ifPresent(snapshot -> lockedSnapshots.put(key, snapshot));
+        }
         int inspected = 0;
         int purged = 0;
         int skipped = 0;
         List<SessionKey> purgedSessions = new ArrayList<>();
-        ArchivedSessionCursor cursor = null;
-        while (purged < batchSize) {
-            int remaining = batchSize - purged;
-            int pageSize = Math.min(remaining, MAX_RETENTION_PAGE_SIZE);
-            List<ArchivedSessionCursor> page =
-                    findArchivedSessionsPage(connection, cutoff, cursor, pageSize);
-            if (page.isEmpty()) {
+        ArchivedSessionCursor lastInspected = null;
+        for (ArchivedSessionCursor entry : cursorOrderedPage) {
+            if (purged >= maxPurge) {
                 break;
             }
-            ArchivedSessionCursor pageEnd = page.getLast();
-            if (cursor != null && cursor.equals(pageEnd)) {
-                break;
+            lastInspected = entry;
+            inspected++;
+            SessionKey candidate = entry.sessionKey();
+            SessionSnapshot session = lockedSnapshots.get(candidate);
+            if (session == null
+                    || session.archivedAt() == null
+                    || !session.archivedAt().isBefore(cutoff)
+                    || session.activeRunId() != null
+                    || runDao.hasNonTerminalRun(connection, candidate)
+                    || suspensionDao.hasNonTerminalSuspension(connection, candidate)
+                    || intentDao.hasOutcomeUnknownForSession(connection, candidate)
+                    || runDao.hasBlockedChildOutsideSession(connection, candidate, cutoff)) {
+                skipped++;
+                continue;
             }
-            List<SessionKey> candidates = new ArrayList<>(page.size());
-            for (ArchivedSessionCursor entry : page) {
-                candidates.add(entry.sessionKey());
-            }
-            candidates.sort(keyOrder);
-            for (SessionKey candidate : candidates) {
-                inspected++;
-                Optional<SessionSnapshot> locked = sessionDao.lock(connection, candidate, forUpdate);
-                if (locked.isEmpty()) {
-                    skipped++;
-                    continue;
-                }
-                SessionSnapshot session = locked.get();
-                if (session.archivedAt() == null
-                        || !session.archivedAt().isBefore(cutoff)
-                        || session.activeRunId() != null
-                        || runDao.hasNonTerminalRun(connection, candidate)
-                        || suspensionDao.hasNonTerminalSuspension(connection, candidate)
-                        || intentDao.hasOutcomeUnknownForSession(connection, candidate)
-                        || runDao.hasBlockedChildOutsideSession(connection, candidate, cutoff)) {
-                    skipped++;
-                    continue;
-                }
-                sessionDao.delete(connection, candidate);
-                purgedSessions.add(candidate);
-                purged++;
-            }
-            if (page.size() < pageSize) {
-                break;
-            }
-            cursor = pageEnd;
+            sessionDao.delete(connection, candidate);
+            purgedSessions.add(candidate);
+            purged++;
         }
         return new PurgeOutcome(
                 new RetentionBatchResult(inspected, purged, skipped),
-                List.copyOf(purgedSessions));
+                List.copyOf(purgedSessions),
+                lastInspected);
     }
 
-    /** Retention batch result paired with the exact session keys deleted in that transaction. */
-    public record PurgeOutcome(RetentionBatchResult result, List<SessionKey> purgedSessions) {
+    /** Retention batch result paired with deleted session keys and the last inspected cursor. */
+    public record PurgeOutcome(
+            RetentionBatchResult result,
+            List<SessionKey> purgedSessions,
+            ArchivedSessionCursor lastInspected) {
         /** Validates required purge outcome fields and defensively copies deleted session keys. */
         public PurgeOutcome {
             Objects.requireNonNull(result, "result");

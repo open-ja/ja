@@ -14,19 +14,24 @@ import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.profile.PlannedRequest;
+import io.github.kongweiguang.ja.agent.profile.RunProfile;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.profile.TurnPlanningInput;
 import io.github.kongweiguang.ja.agent.run.TurnContext;
 import io.github.kongweiguang.ja.agent.session.EntryBatch;
+import io.github.kongweiguang.ja.agent.session.EntryType;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionTree;
+import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
@@ -34,7 +39,10 @@ import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -75,9 +83,10 @@ final class PrepareTurnPhase {
         if (RunSupport.pauseIfRequested(deps, segment)) {
             return;
         }
+        RunProfile activeProfile = null;
         if (deps.profileResolver() != null) {
             // A retryable registry failure escapes as a pause signal; permanent revocation fails closed.
-            RunSupport.refreshActiveAuthorization(deps, segment);
+            activeProfile = RunSupport.refreshActiveAuthorization(deps, segment);
         }
         segment.budgetTracker.checkDeadline(segment.currentActiveDuration());
         int turnIndex = segment.checkpoint.turnIndex();
@@ -107,7 +116,8 @@ final class PrepareTurnPhase {
                 segment.budgetTracker.snapshot(segment.currentActiveDuration()).consumedUsage(),
                 profile.profileId(),
                 null,
-                List.of());
+                List.of(),
+                resolveTurnInputMessages(persistedView, segment.pendingTurnMessages));
 
         RunEngine.TurnCatalogSnapshot turnCatalog = segment.ensureTurnCatalog();
         if (segment.cachedContributions == null) {
@@ -115,7 +125,8 @@ final class PrepareTurnPhase {
                     .collectContributions(turnContext, segment.cancelToken, turnCatalog.contextContributors());
         }
 
-        PlannedRequest planned = planTurnRequest(segment, turnContext, planningView, turnCatalog);
+        PlannedRequest planned =
+                planTurnRequest(segment, turnContext, planningView, turnCatalog, activeProfile);
         if (segment.resolvedProfile.effectiveContextPolicy().autoEnabled()
                 && !segment.thresholdCompactionAttempted
                 && planned.estimatedUsage().exceedsTrigger()) {
@@ -140,14 +151,14 @@ final class PrepareTurnPhase {
                 segment.session = refreshed.session();
                 SessionReadView refreshedPlanning =
                         augmentWithPendingMessages(refreshed, segment.pendingTurnMessages);
-                planned = planTurnRequest(segment, turnContext, refreshedPlanning, turnCatalog);
+                planned = planTurnRequest(
+                        segment, turnContext, refreshedPlanning, turnCatalog, activeProfile);
             }
         }
 
         segment.currentPlannedRequest = planned;
-        segment.handle.emit(new AgentEvent.ContextUsageUpdated(segment.runKey, planned.estimatedUsage()));
+        syncActiveDeferredCandidates(segment, planned);
         RunAccounting accounting = segment.budgetTracker.snapshot(segment.currentActiveDuration());
-        segment.handle.emit(new AgentEvent.BudgetUpdated(segment.runKey, accounting, profile.budget()));
 
         TurnSnapshot nextTurn = new TurnSnapshot(
                 turnIndex,
@@ -157,7 +168,8 @@ final class PrepareTurnPhase {
                 false,
                 segment.checkpoint.turn().overflowRecoveryAttempts(),
                 planned.executableTools(),
-                false);
+                false,
+                extractDeferredCandidateNames(planned.deferredCandidates()));
         RunCheckpoint nextCheckpoint = new RunCheckpoint(
                 segment.runKey,
                 segment.run.revision() + 1L,
@@ -170,7 +182,8 @@ final class PrepareTurnPhase {
                 nextTurn,
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         segment.commit(new RunCommit.AdvancePhase(
                 segment.runKey,
                 segment.run.revision(),
@@ -186,6 +199,9 @@ final class PrepareTurnPhase {
                                 .put("effectiveInputTokens", planned.estimatedUsage().effectiveInputTokens())
                                 .put("inputLimitTokens", planned.estimatedUsage().inputLimitTokens())
                                 .build())), List.of()));
+        // Emit after AdvancePhase commits so live delivery consumes the committed journal cursor.
+        segment.handle.emit(new AgentEvent.ContextUsageUpdated(segment.runKey, planned.estimatedUsage()));
+        segment.handle.emit(new AgentEvent.BudgetUpdated(segment.runKey, accounting, profile.budget()));
     }
 
     /** Rebuilds the {@link PlannedRequest} when a segment recovers directly into {@code CALL_MODEL}. */
@@ -201,8 +217,9 @@ final class PrepareTurnPhase {
         ModelRef model = segment.checkpoint.turn().model() != null
                 ? segment.checkpoint.turn().model()
                 : profile.defaultModel();
+        RunProfile activeProfile = null;
         if (deps.profileResolver() != null) {
-            RunSupport.refreshActiveAuthorization(deps, segment);
+            activeProfile = RunSupport.refreshActiveAuthorization(deps, segment);
         }
         RunSupport.verifyModelAuthorization(deps, segment, model);
         TurnContext turnContext = new TurnContext(
@@ -215,14 +232,17 @@ final class PrepareTurnPhase {
                 segment.budgetTracker.snapshot(segment.currentActiveDuration()).consumedUsage(),
                 profile.profileId(),
                 null,
-                List.of());
+                List.of(),
+                resolveTurnInputMessages(persistedView, segment.pendingTurnMessages));
         RunEngine.TurnCatalogSnapshot turnCatalog = segment.ensureTurnCatalog();
         if (segment.cachedContributions == null) {
             segment.cachedContributions = deps.requestPlanner()
                     .collectContributions(turnContext, segment.cancelToken, turnCatalog.contextContributors());
         }
-        PlannedRequest planned = planTurnRequest(segment, turnContext, planningView, turnCatalog);
+        PlannedRequest planned =
+                planTurnRequest(segment, turnContext, planningView, turnCatalog, activeProfile);
         segment.currentPlannedRequest = planned;
+        syncActiveDeferredCandidates(segment, planned);
         return planned;
     }
 
@@ -310,9 +330,14 @@ final class PrepareTurnPhase {
                 && outcome.summaryUsage().totalTokens() > 0) {
             segment.budgetTracker.recordCompactionUsage(planned.request().model(), outcome.summaryUsage());
         }
-        segment.handle.emit(new AgentEvent.ContextCompactionEnded(segment.runKey, trigger, outcome));
         if (deadlineExceeded.get()) {
+            segment.handle.emit(new AgentEvent.ContextCompactionEnded(segment.runKey, trigger, outcome));
             throw JaException.budgetExceeded("Run budget deadline exceeded during compaction");
+        }
+        // Applied compactions emit ContextCompactionEnded in commitCompaction after CommitCompaction
+        // appends the durable journal milestone, so live envelopes carry the exact journal cursor.
+        if (!outcome.isApplied() || segment.isCancelled()) {
+            segment.handle.emit(new AgentEvent.ContextCompactionEnded(segment.runKey, trigger, outcome));
         }
         return outcome;
     }
@@ -342,7 +367,8 @@ final class PrepareTurnPhase {
                         false,
                         currentTurn.overflowRecoveryAttempts() + 1,
                         currentTurn.executableTools(),
-                        false)
+                        false,
+                        currentTurn.deferredCandidateTools())
                 : currentTurn;
         RunAccounting accounting = segment.budgetTracker.snapshot(segment.currentActiveDuration());
         RunCheckpoint nextCheckpoint = new RunCheckpoint(
@@ -357,7 +383,8 @@ final class PrepareTurnPhase {
                 nextTurn,
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         segment.commit(new RunCommit.CommitCompaction(
                 segment.runKey,
                 segment.run.revision(),
@@ -375,6 +402,38 @@ final class PrepareTurnPhase {
                                 .put("tokensBefore", outcome.payload().tokensBefore())
                                 .put("tokensAfter", outcome.payload().tokensAfter())
                                 .build()))));
+        segment.handle.emit(new AgentEvent.ContextCompactionEnded(segment.runKey, trigger, outcome));
+    }
+
+    /**
+     * Resolves the current turn's active user inputs: uncommitted steering/follow-up messages when
+     * queued for this turn, otherwise contiguous trailing user messages from the active path in
+     * chronological order.
+     */
+    private static List<Message> resolveTurnInputMessages(
+            SessionReadView persistedView, List<UserMessage> pendingTurnMessages) {
+        if (!pendingTurnMessages.isEmpty()) {
+            return List.copyOf(pendingTurnMessages);
+        }
+        List<SessionEntry> entries = persistedView.activeEntries();
+        List<Message> trailing = new ArrayList<>();
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            SessionEntry entry = entries.get(i);
+            if (entry.type() != EntryType.MESSAGE) {
+                break;
+            }
+            // Skip externalized attachment blob I/O: contributors only inspect text/turn metadata.
+            Message decoded = MessageCodec.fromJsonWithoutAttachments(entry.payload());
+            if (decoded instanceof UserMessage) {
+                trailing.add(decoded);
+            } else {
+                break;
+            }
+        }
+        if (trailing.size() > 1) {
+            Collections.reverse(trailing);
+        }
+        return List.copyOf(trailing);
     }
 
     /** Appends uncommitted turn messages onto an in-memory read view solely for accurate planning. */
@@ -402,7 +461,8 @@ final class PrepareTurnPhase {
             RunSegmentContext segment,
             TurnContext turnContext,
             SessionReadView planningView,
-            RunEngine.TurnCatalogSnapshot turnCatalog) {
+            RunEngine.TurnCatalogSnapshot turnCatalog,
+            RunProfile activeProfile) {
         OutputContract<?> contract = segment.handle.outputContract();
         long schemaTokens = contract == null
                 ? 0L
@@ -429,7 +489,13 @@ final class PrepareTurnPhase {
                 schemaTokens,
                 segment.cancelToken);
         PlannedRequest planned = deps.requestPlanner().prepare(
-                input, segment.contextManager(), turnCatalog.contextContributors());
+                input,
+                segment.contextManager(),
+                turnCatalog.contextContributors(),
+                deps.toolSearchOptions(),
+                segment.checkpoint.discoveredTools(),
+                deps.profileCeiling(),
+                activeProfile);
         // TurnPlanner and ModelRouter are untrusted narrowing hooks. Re-check their actual
         // output before the planned request can reach a provider stream or tool preflight.
         try {
@@ -437,6 +503,9 @@ final class PrepareTurnPhase {
             for (var definition : planned.request().tools()) {
                 AgentTool tool = turnCatalog.toolCatalog().find(definition.name()).orElse(null);
                 if (tool != null) {
+                    if (RunSupport.isBuiltInToolSearch(deps, tool)) {
+                        continue;
+                    }
                     RunSupport.verifyToolAuthorization(deps, segment, tool);
                 }
             }
@@ -449,5 +518,22 @@ final class PrepareTurnPhase {
             }
             throw error;
         }
+    }
+
+    /** Publishes the active turn's authorized deferred candidates for {@code tool_search} lookup. */
+    private void syncActiveDeferredCandidates(RunSegmentContext segment, PlannedRequest planned) {
+        deps.deferredCandidateUpdater().accept(segment.runKey, planned.deferredCandidates());
+    }
+
+    /** Extracts frozen deferred candidate tool names for durable checkpoint persistence. */
+    static Set<String> extractDeferredCandidateNames(List<ToolSearchCandidate> candidates) {
+        if (candidates == null || candidates.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> names = new HashSet<>(candidates.size());
+        for (ToolSearchCandidate candidate : candidates) {
+            names.add(candidate.name());
+        }
+        return Set.copyOf(names);
     }
 }

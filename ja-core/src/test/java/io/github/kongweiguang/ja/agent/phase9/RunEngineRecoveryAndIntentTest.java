@@ -290,7 +290,8 @@ class RunEngineRecoveryAndIntentTest {
                     TurnSnapshot.initial(0),
                     RunAccounting.ZERO,
                     OutputProgress.none(),
-                    PendingQueues.empty());
+                    PendingQueues.empty(),
+                    List.of());
             SuspensionBatch batch = new SuspensionBatch(
                     "batch-1",
                     runKey,
@@ -354,7 +355,8 @@ class RunEngineRecoveryAndIntentTest {
                             TurnSnapshot.initial(0),
                             RunAccounting.ZERO,
                             OutputProgress.none(),
-                            PendingQueues.empty()),
+                            PendingQueues.empty(),
+                            List.of()),
                     List.of(), List.of()));
 
             // Advance past lease expiry so resolution must reconcile without an active lease.
@@ -537,7 +539,8 @@ class RunEngineRecoveryAndIntentTest {
                 suspStart.checkpoint().turn(),
                 suspStart.checkpoint().accounting(),
                 suspStart.checkpoint().output(),
-                suspStart.checkpoint().queues());
+                suspStart.checkpoint().queues(),
+                suspStart.checkpoint().discoveredTools());
         store.commit(new RunCommit.PrepareToolBatch(
                 suspStart.run().key(),
                 suspStart.run().revision(),
@@ -658,7 +661,8 @@ class RunEngineRecoveryAndIntentTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         return store.start(new StartRunCommand(
                 sessionKey,
                 header.version(),
@@ -687,7 +691,8 @@ class RunEngineRecoveryAndIntentTest {
                 base.turn(),
                 base.accounting(),
                 base.output(),
-                base.queues());
+                base.queues(),
+                base.discoveredTools());
     }
 
     /** Verifies non-suspended tool batches persist intents and keep the run fence active. */
@@ -733,7 +738,8 @@ class RunEngineRecoveryAndIntentTest {
                 started.checkpoint().turn(),
                 started.checkpoint().accounting(),
                 started.checkpoint().output(),
-                started.checkpoint().queues());
+                started.checkpoint().queues(),
+                started.checkpoint().discoveredTools());
 
         CommitResult committed = store.commit(new RunCommit.PrepareToolBatch(
                 started.run().key(),

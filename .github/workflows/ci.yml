@@ -86,7 +86,7 @@ jobs:
               (
                   Path("storage/ja-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT.xml"),
                   "io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT",
-                  8,
+                  10,
               ),
               (
                   Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
@@ -230,7 +230,7 @@ jobs:
               (
                   Path("storage/ja-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT.xml"),
                   "io.github.kongweiguang.ja.store.jdbc.ExternalJdbcDatabaseIT",
-                  8,
+                  10,
               ),
               (
                   Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),

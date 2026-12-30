@@ -3,9 +3,7 @@ package io.github.kongweiguang.ja.store.jdbc;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -118,6 +116,19 @@ public final class JdbcValues {
         return Instant.ofEpochMilli(row.getLong(column));
     }
 
+    /**
+     * Converts an exclusive {@link Instant} cutoff into the exact epoch-millisecond upper bound
+     * for {@code BIGINT} millisecond columns so {@code stored_ms < exclusiveCutoffMillis(cutoff)}
+     * and {@code stored_ms >= exclusiveCutoffMillis(cutoff)} match {@link Instant#isBefore(Instant)}
+     * identically even when {@code cutoff} carries sub-millisecond nanoseconds.
+     */
+    public static long exclusiveCutoffMillis(Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        return cutoff.getNano() % 1_000_000 != 0
+                ? Math.addExact(cutoff.toEpochMilli(), 1L)
+                : cutoff.toEpochMilli();
+    }
+
     /** Reads a CLOB/TEXT/LONGTEXT column portably without leaking open character streams. */
     public static String readLargeText(ResultSet row, String column) throws SQLException {
         String value = row.getString(column);
@@ -140,26 +151,7 @@ public final class JdbcValues {
         }
     }
 
-    /** Reads a BLOB/BYTEA/LONGBLOB column portably into a byte array. */
-    public static byte[] readBinary(ResultSet row, String column) throws SQLException {
-        try (InputStream stream = row.getBinaryStream(column)) {
-            if (stream != null) {
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                byte[] buffer = new byte[IO_BUFFER_SIZE];
-                int count;
-                while ((count = stream.read(buffer)) >= 0) {
-                    output.write(buffer, 0, count);
-                }
-                return output.toByteArray();
-            }
-        } catch (IOException error) {
-            throw new SQLException("Failed to read binary column", error);
-        }
-        byte[] bytes = row.getBytes(column);
-        return bytes == null ? new byte[0] : bytes;
-    }
-
-    /** Delegates unique-constraint detection across H2, PostgreSQL, MySQL, and MariaDB. */
+    /** Delegates unique-constraint detection across H2, PostgreSQL, and MySQL 8+. */
     public static boolean isDuplicateKey(Throwable error) {
         return JdbcTransactions.isDuplicateKey(error);
     }

@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -119,8 +120,11 @@ class McpExtensionResilienceTest {
     void ownershipControlsClientCloseLifecycle() {
         AtomicBoolean borrowedClosed = new AtomicBoolean();
         AtomicBoolean ownedClosed = new AtomicBoolean();
-        McpServerConfig serverConfig = new McpServerConfig(
-                "srv", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(1L), false, null);
+        McpServerConfig serverConfig = McpServerConfig.builder(
+                        "srv", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(1L))
+                .requiresApproval(false)
+                .build();
 
         McpClient borrowedClient = stubClient(borrowedClosed, new AtomicReference<>(), new AtomicInteger(), "t1");
         McpExtension borrowed = new McpExtension(serverConfig, borrowedClient);
@@ -142,8 +146,11 @@ class McpExtensionResilienceTest {
         AtomicReference<Runnable> listener = new AtomicReference<>();
         AtomicInteger listCalls = new AtomicInteger();
         AtomicReference<String> toolName = new AtomicReference<>("v1_tool");
-        McpServerConfig serverConfig = new McpServerConfig(
-                "dyn", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(2L), false, null);
+        McpServerConfig serverConfig = McpServerConfig.builder(
+                        "dyn", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(2L))
+                .requiresApproval(false)
+                .build();
 
         try (McpExtension extension = new McpExtension(
                 List.of(serverConfig),
@@ -156,7 +163,7 @@ class McpExtensionResilienceTest {
                     public List<McpToolDescriptor> listTools(CancellationToken cancellation) {
                         listCalls.incrementAndGet();
                         return List.of(new McpToolDescriptor(
-                                toolName.get(), "Dynamic tool", JsonObject.empty()));
+                                toolName.get(), "Dynamic tool", JsonObject.empty(), McpToolAnnotations.empty()));
                     }
 
                     @Override
@@ -220,8 +227,11 @@ class McpExtensionResilienceTest {
         AtomicBoolean closed = new AtomicBoolean();
         AtomicReference<Runnable> listChanged = new AtomicReference<>();
         AtomicReference<String> toolName = new AtomicReference<>("v1");
-        McpServerConfig serverConfig = new McpServerConfig(
-                "reg", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(2L), false, null);
+        McpServerConfig serverConfig = McpServerConfig.builder(
+                        "reg", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(2L))
+                .requiresApproval(false)
+                .build();
 
         McpExtension extension = new McpExtension(
                 List.of(serverConfig),
@@ -233,7 +243,7 @@ class McpExtensionResilienceTest {
                     @Override
                     public List<McpToolDescriptor> listTools(CancellationToken cancellation) {
                         return List.of(new McpToolDescriptor(
-                                toolName.get(), "Dynamic tool", JsonObject.empty()));
+                                toolName.get(), "Dynamic tool", JsonObject.empty(), McpToolAnnotations.empty()));
                     }
 
                     @Override
@@ -263,7 +273,7 @@ class McpExtensionResilienceTest {
                 null,
                 Duration.ofMillis(30L));
 
-        ExtensionRegistry registry = new ExtensionRegistry();
+        ExtensionRegistry registry = new ExtensionRegistry(Set.of(), Set.of());
         registry.register(extension);
         ExtensionRegistry.CatalogView frozenTurnView = registry.currentView();
         ToolCatalog frozenCatalog = registry.mergeToolCatalog(new ToolCatalog().freeze(), frozenTurnView);
@@ -325,7 +335,8 @@ class McpExtensionResilienceTest {
             @Override
             public List<McpToolDescriptor> listTools(CancellationToken cancellation) {
                 listCalls.incrementAndGet();
-                return List.of(new McpToolDescriptor(toolName, "Stub", JsonObject.empty()));
+                return List.of(new McpToolDescriptor(
+                        toolName, "Stub", JsonObject.empty(), McpToolAnnotations.empty()));
             }
 
             @Override

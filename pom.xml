@@ -211,6 +211,11 @@
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
+                <artifactId>ja-protocol</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.kongweiguang</groupId>
                 <artifactId>ja-spring-boot-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -462,6 +467,7 @@
         <module>capabilities/ja-mcp</module>
         <module>capabilities/ja-observability</module>
         <module>capabilities/ja-redis</module>
+        <module>capabilities/ja-protocol</module>
         <module>starters/ja-spring-boot-starter</module>
         <module>starters/ja-solon-starter</module>
         <module>ja-testkit</module>

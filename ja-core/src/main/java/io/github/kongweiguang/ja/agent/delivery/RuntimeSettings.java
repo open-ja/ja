@@ -50,6 +50,7 @@ import java.util.Objects;
  * @param provider optional provider label override
  * @param credentialId optional explicit credential lookup id
  * @param anonymous whether the primary route intentionally sends no credential
+ * @param contributorTimeout optional per-context-contributor timeout (strictly positive when set)
  */
 public record RuntimeSettings(
         String model,
@@ -77,7 +78,8 @@ public record RuntimeSettings(
         Duration ttftTimeout,
         String provider,
         String credentialId,
-        boolean anonymous) {
+        boolean anonymous,
+        Duration contributorTimeout) {
     /** Validates bounds, rejects missing required policies, and normalizes optional strings. */
     public RuntimeSettings {
         model = normalizeOptional(model);
@@ -126,6 +128,10 @@ public record RuntimeSettings(
                                 + credentialId + "'");
             }
         }
+        if (contributorTimeout != null
+                && (contributorTimeout.isZero() || contributorTimeout.isNegative())) {
+            throw JaException.invalidArgument("contributorTimeout must be positive");
+        }
     }
 
     /** Returns validated defaults suitable for local tests and thin starter fallbacks. */
@@ -166,7 +172,8 @@ public record RuntimeSettings(
                 .ttftTimeout(ttftTimeout)
                 .provider(provider)
                 .credentialId(credentialId)
-                .anonymous(anonymous);
+                .anonymous(anonymous)
+                .contributorTimeout(contributorTimeout);
     }
 
     /** Redacts {@link #apiKey()} so diagnostic logs never expose credentials. */
@@ -193,6 +200,7 @@ public record RuntimeSettings(
                 + ", sseMaxTimeout=" + sseMaxTimeout
                 + ", httpOptions=" + httpOptions
                 + ", ttftTimeout=" + ttftTimeout
+                + ", contributorTimeout=" + contributorTimeout
                 + "]";
     }
 
@@ -252,6 +260,7 @@ public record RuntimeSettings(
         private String provider;
         private String credentialId;
         private boolean anonymous;
+        private Duration contributorTimeout;
 
         /** Sets the optional default model identifier. */
         public Builder model(String value) {
@@ -409,6 +418,12 @@ public record RuntimeSettings(
             return this;
         }
 
+        /** Sets the optional per-context-contributor timeout ({@code null} retains the default 5s). */
+        public Builder contributorTimeout(Duration value) {
+            contributorTimeout = value;
+            return this;
+        }
+
         /** Builds an immutable validated {@link RuntimeSettings} snapshot. */
         public RuntimeSettings build() {
             ContextPolicy resolvedPolicy = contextPolicy != null
@@ -440,7 +455,8 @@ public record RuntimeSettings(
                     ttftTimeout,
                     provider,
                     credentialId,
-                    anonymous);
+                    anonymous,
+                    contributorTimeout);
         }
     }
 }

@@ -196,6 +196,9 @@ public final class JdbcSuspensionDao {
             JdbcValues.setNullableInstantMs(insertBatch, 10, batch.readyAt());
             insertBatch.executeUpdate();
         }
+        if (batch.items().isEmpty()) {
+            return;
+        }
         try (PreparedStatement insertItem = connection.prepareStatement(INSERT_ITEM)) {
             for (SuspensionItem item : batch.items()) {
                 JdbcValues.bindRunKey(insertItem, 1, batch.run());
@@ -216,8 +219,9 @@ public final class JdbcSuspensionDao {
                 insertItem.setLong(16, batch.createdAt().toEpochMilli());
                 JdbcValues.setNullableInstantMs(insertItem, 17, item.decidedAt());
                 insertItem.setLong(18, now.toEpochMilli());
-                insertItem.executeUpdate();
+                insertItem.addBatch();
             }
+            insertItem.executeBatch();
         }
     }
 

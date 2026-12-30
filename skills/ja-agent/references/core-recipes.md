@@ -118,3 +118,12 @@ Register `contract` on `AgentRuntime.Builder.outputContract(contract)` for cross
 - **Tree Session**: `new SessionKey(tenantId, userId, sessionId)`, zero-copy `session.branch(entryId)`, `new PromptSection(name, order, content)`.
 - **Sub-runs**: `session.spawnChild(parentRunId, ChildRunRequest.isolated("..."))` → `child.result().toCompletableFuture().join().summaryText()`.
 - **Transport/Queue/Budget**: `OkHttpTransportOptions.defaults()`, `PendingQueuePolicy.defaults()` (64 items, 2 MiB), `RunBudget.builder().costPolicy(CostPolicy.REQUIRE_PRICING).build()`.
+
+## 9. Deferred Tool Search & `TurnContext` Memory Hooks
+
+- Mark deferred tools via `@JaTool(deferred = true, tags = {"crm", "ticket"})` or `McpServerConfig.withDeferTools(true)`.
+- Enable on `AgentRuntime.Builder`: `.toolSearch(ToolSearchOptions.defaults())` (default `defaultLimit = 8`, `maxLimit = 20`, pure-JDK `Bm25ToolSearchStrategy` with camelCase/snake_case + CJK unigram/bigram tokenization and schema indexing).
+- **Prompt Cache prefix invariant**: visible tools = `[eager tools + tool_search (alphabetical)]` + `[discovered tools (first-discovery append order)]`; `tool_search` hides automatically when zero deferred tools exist; `AnthropicMessagesProvider` anchors `cache_control` on the last eager tool via `stableToolPrefixCount`.
+- **Security & recovery**: every turn exposes `RunCheckpoint.discoveredTools ∩ AccessScope` (zero-DDL JSON persistence across HITL pauses, restarts, and compaction); calling an authorized-but-unloaded deferred tool prompts the model to call `tool_search`, while unauthorized tools return standard denial.
+- **Long-term memory / retrieval contributors**: `ContextContributor` receives `TurnContext.turnInputMessages()` and `TurnContext.latestUserText()` (joins non-blank text blocks of the latest `UserMessage`); configure per-turn timeout via `AgentRuntime.Builder.contributorTimeout(Duration)` (default `5s`).
+- **Pluggable stream wire translation**: `EventDelivery.open(runKey, cursor, sink, timeout, WireEventTranslator)` supports per-connection stateful `WireTranslationSession` emitting `WireFrame.Kind` (`NAMED_EVENT`, `DATA`, `RAW_DATA`, `COMMENT`).

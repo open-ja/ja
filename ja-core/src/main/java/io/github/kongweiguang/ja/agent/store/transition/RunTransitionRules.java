@@ -590,13 +590,12 @@ public final class RunTransitionRules {
                 run.fence().generation(),
                 newLeaseUntil.truncatedTo(ChronoUnit.MILLIS));
         if (run.isCancelRequested()) {
-            CancellationIntent intent = run.cancellation() != null
-                    ? run.cancellation()
-                    : new CancellationIntent(
-                            "legacy-cancel",
-                            "system",
-                            "legacy CANCEL_REQUESTED state",
-                            run.updatedAt());
+            CancellationIntent intent = run.cancellation();
+            if (intent == null) {
+                throw JaException.protocolError(
+                        "Run '" + run.runId()
+                                + "' is in CANCEL_REQUESTED state without a durable CancellationIntent");
+            }
             return RenewResult.cancelRequested(renewed, intent);
         }
         return RenewResult.renewed(renewed);

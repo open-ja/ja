@@ -42,6 +42,13 @@ import java.util.UUID;
  * @author kongweiguang
  */
 public final class JdbcEntryDao {
+    /**
+     * Maximum recursion hops per CTE query, safely below MySQL 8.4's default
+     * {@code cte_max_recursion_depth=1000} so long uncompacted histories chunk cleanly while
+     * ordinary paths finish in a single round-trip.
+     */
+    private static final int MAX_CTE_DEPTH = 500;
+
     private static final String SELECT_COLUMNS =
             "entry_id, session_id, parent_id, revision, entry_kind, payload_json, created_at_ms";
 
@@ -60,6 +67,30 @@ public final class JdbcEntryDao {
             "SELECT " + SELECT_COLUMNS
                     + " FROM ja_entry WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
                     + "ORDER BY revision ASC";
+
+    private static final String SELECT_ACTIVE_PATH_CTE =
+            "WITH RECURSIVE active_path ("
+                    + "tenant_id, user_id, session_id, entry_id, parent_id, depth"
+                    + ") AS ("
+                    + "SELECT tenant_id, user_id, session_id, entry_id, parent_id, 0 "
+                    + "FROM ja_entry "
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND entry_id = ? "
+                    + "UNION ALL "
+                    + "SELECT e.tenant_id, e.user_id, e.session_id, e.entry_id, e.parent_id, "
+                    + "p.depth + 1 "
+                    + "FROM ja_entry e "
+                    + "INNER JOIN active_path p "
+                    + "ON e.tenant_id = p.tenant_id AND e.user_id = p.user_id "
+                    + "AND e.session_id = p.session_id AND e.entry_id = p.parent_id "
+                    + "WHERE p.parent_id IS NOT NULL AND p.depth < " + MAX_CTE_DEPTH
+                    + ") "
+                    + "SELECT e.entry_id, e.session_id, e.parent_id, e.revision, "
+                    + "e.entry_kind, e.payload_json, e.created_at_ms "
+                    + "FROM active_path p "
+                    + "INNER JOIN ja_entry e "
+                    + "ON e.tenant_id = p.tenant_id AND e.user_id = p.user_id "
+                    + "AND e.session_id = p.session_id AND e.entry_id = p.entry_id "
+                    + "ORDER BY p.depth ASC";
 
     private final JdbcCodec codec;
 
@@ -85,8 +116,9 @@ public final class JdbcEntryDao {
                 statement.setString(7, entry.type().name());
                 statement.setString(8, codec.encodeJsonValue(entry.payload()));
                 statement.setLong(9, entry.createdAt().toEpochMilli());
-                statement.executeUpdate();
+                statement.addBatch();
             }
+            statement.executeBatch();
         }
     }
 
@@ -126,8 +158,9 @@ public final class JdbcEntryDao {
     }
 
     /**
-     * Walks parent pointers backwards from {@code session.tipEntryId()} and stops immediately at
-     * the effective compaction boundary so dead branches and pre-compaction history are never read.
+     * Walks parent pointers backwards from {@code session.tipEntryId()} using a portable
+     * {@code WITH RECURSIVE} CTE and slices at the effective compaction boundary so dead branches
+     * are never scanned and typical paths finish in a single query.
      */
     public SessionReadView readActive(Connection connection, SessionSnapshot session)
             throws SQLException {
@@ -139,37 +172,74 @@ public final class JdbcEntryDao {
         List<SessionEntry> reversed = new ArrayList<>();
         Set<String> visited = new HashSet<>();
         List<PendingCompaction> pendingCompactions = new ArrayList<>();
-        String currentId = tipId;
-        while (currentId != null) {
-            if (!visited.add(currentId)) {
+        String startId = tipId;
+        while (startId != null) {
+            List<SessionEntry> chunk = selectActivePathChunk(connection, session.key(), startId);
+            if (chunk.isEmpty()) {
                 throw JaException.protocolError(
-                        "Cycle detected at session entry: " + currentId);
+                        "Missing session entry on active path: " + tipId);
             }
-            SessionEntry entry = findById(connection, session.key(), currentId)
-                    .orElseThrow(() -> JaException.protocolError(
-                            "Missing session entry on active path: " + tipId));
-            int currentIdx = reversed.size();
-            reversed.add(entry);
+            for (SessionEntry entry : chunk) {
+                if (!visited.add(entry.id())) {
+                    throw JaException.protocolError(
+                            "Cycle detected at session entry: " + entry.id());
+                }
+                int currentIdx = reversed.size();
+                reversed.add(entry);
 
-            for (PendingCompaction pending : pendingCompactions) {
-                if (pending.payload.firstKeptEntryId().equals(entry.id())) {
-                    return buildReadView(
-                            session, pending.payload, reversed, pending.reversedIndex, currentIdx);
+                for (int pendingIdx = 0; pendingIdx < pendingCompactions.size(); pendingIdx++) {
+                    PendingCompaction pending = pendingCompactions.get(pendingIdx);
+                    if (!pending.resolved
+                            && pending.payload.firstKeptEntryId().equals(entry.id())) {
+                        pending.resolve(currentIdx);
+                        if (pendingIdx == 0) {
+                            return buildReadView(
+                                    session,
+                                    pending.payload,
+                                    reversed,
+                                    pending.reversedIndex,
+                                    pending.inclusiveOldestReversedIndex);
+                        }
+                    }
+                }
+
+                if (entry.type() == EntryType.COMPACTION) {
+                    CompactionPayload payload = CompactionPayload.fromJson(entry.payload());
+                    if (payload.firstKeptEntryId().equals(entry.id())) {
+                        if (pendingCompactions.isEmpty()) {
+                            return buildReadView(
+                                    session, payload, reversed, currentIdx, currentIdx - 1);
+                        }
+                        PendingCompaction selfResolved = new PendingCompaction(currentIdx, payload);
+                        selfResolved.resolve(currentIdx - 1);
+                        pendingCompactions.add(selfResolved);
+                    } else {
+                        pendingCompactions.add(new PendingCompaction(currentIdx, payload));
+                    }
                 }
             }
-
-            if (entry.type() == EntryType.COMPACTION) {
-                CompactionPayload payload = CompactionPayload.fromJson(entry.payload());
-                if (payload.firstKeptEntryId().equals(entry.id())) {
-                    return buildReadView(
-                            session, payload, reversed, currentIdx, currentIdx - 1);
-                }
-                pendingCompactions.add(new PendingCompaction(currentIdx, payload));
+            SessionEntry last = chunk.getLast();
+            if (last.parentId() == null) {
+                break;
             }
-            currentId = entry.parentId();
+            if (chunk.size() <= MAX_CTE_DEPTH) {
+                throw JaException.protocolError(
+                        "Missing session entry on active path: " + tipId);
+            }
+            startId = last.parentId();
         }
 
         if (!pendingCompactions.isEmpty()) {
+            for (PendingCompaction pending : pendingCompactions) {
+                if (pending.resolved) {
+                    return buildReadView(
+                            session,
+                            pending.payload,
+                            reversed,
+                            pending.reversedIndex,
+                            pending.inclusiveOldestReversedIndex);
+                }
+            }
             PendingCompaction fallback = pendingCompactions.getFirst();
             return buildReadView(
                     session,
@@ -181,6 +251,22 @@ public final class JdbcEntryDao {
 
         Collections.reverse(reversed);
         return new SessionReadView(session, null, List.copyOf(reversed), session.version());
+    }
+
+    /** Executes one bounded {@code WITH RECURSIVE} CTE walk from {@code startEntryId} toward root. */
+    private List<SessionEntry> selectActivePathChunk(
+            Connection connection, SessionKey key, String startEntryId) throws SQLException {
+        List<SessionEntry> chunk = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(SELECT_ACTIVE_PATH_CTE)) {
+            JdbcValues.bindSessionKey(statement, 1, key);
+            statement.setString(4, startEntryId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    chunk.add(mapRow(rows));
+                }
+            }
+        }
+        return chunk;
     }
 
     /** Builds a root-to-tip active slice from {@code inclusiveOldestIdx} down to tip, skipping the boundary node. */
@@ -358,7 +444,21 @@ public final class JdbcEntryDao {
         }
     }
 
-    /** Tracks a newer compaction node while searching backward for its {@code firstKeptEntryId}. */
-    private record PendingCompaction(int reversedIndex, CompactionPayload payload) {
+    /** Tracks a compaction node while searching backward for its {@code firstKeptEntryId}. */
+    private static final class PendingCompaction {
+        private final int reversedIndex;
+        private final CompactionPayload payload;
+        private boolean resolved;
+        private int inclusiveOldestReversedIndex;
+
+        private PendingCompaction(int reversedIndex, CompactionPayload payload) {
+            this.reversedIndex = reversedIndex;
+            this.payload = payload;
+        }
+
+        private void resolve(int oldestReversedIndex) {
+            this.resolved = true;
+            this.inclusiveOldestReversedIndex = oldestReversedIndex;
+        }
     }
 }

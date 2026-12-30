@@ -16,6 +16,11 @@ import io.github.kongweiguang.ja.agent.run.TurnContext;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchTool;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -34,8 +39,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -244,17 +251,21 @@ public final class RequestPlanner {
      * @return validated, metered, fingerprinted, and optionally budget-reserved request plan
      */
     public PlannedRequest prepare(TurnPlanningInput input) {
-        return prepare(input, null, null);
+        return prepare(input, null, null, ToolSearchOptions.disabled(), List.of(), null, null);
     }
 
     /**
-     * Runs request planning against an optional per-session {@link ContextManager} override and
-     * optional turn-frozen contributor snapshot, preventing cross-tenant anchor/calibration leakage.
+     * Runs request planning with deferred tool partitioning, prompt-cache stable prefix anchoring,
+     * and full ceiling/active-profile authorization filtering.
      */
     public PlannedRequest prepare(
             TurnPlanningInput input,
             ContextManager sessionContextManager,
-            List<ContextContributor> overrideContributors) {
+            List<ContextContributor> overrideContributors,
+            ToolSearchOptions toolSearchOptions,
+            List<String> discoveredTools,
+            ProfileCeiling profileCeiling,
+            RunProfile activeProfile) {
         Objects.requireNonNull(input, "input");
         ContextManager effectiveContextManager =
                 sessionContextManager != null ? sessionContextManager : this.contextManager;
@@ -271,7 +282,15 @@ public final class RequestPlanner {
         TurnPlan turnPlan = resolveTurnPlan(turnContext, profile);
         ModelRef effectiveModel = selectEffectiveModel(turnPlan, profile);
 
-        List<ToolDefinition> visibleTools = filterAndSortTools(input, profile, turnPlan);
+        ToolPartition toolPartition = partitionAndOrderTools(
+                input.toolCatalog(),
+                profile,
+                profileCeiling,
+                activeProfile,
+                turnPlan,
+                toolSearchOptions,
+                discoveredTools);
+        List<ToolDefinition> visibleTools = toolPartition.orderedTools();
         Set<String> executableTools = extractToolNames(visibleTools);
 
         List<ContextContribution> contributions = input.cachedContributions() != null
@@ -331,6 +350,15 @@ public final class RequestPlanner {
 
         BudgetReservation reservation = reserveBudget(input, effectiveModel, usage, contextPolicy);
         PromptCachePolicy effectiveCachePolicy = scopeCachePolicy(turnPlan.cachePolicy(), profile);
+        boolean deferredSearchActive = toolSearchOptions != null
+                && toolSearchOptions.enabled()
+                && !toolPartition.deferredCandidates().isEmpty();
+        if (deferredSearchActive
+                && effectiveCachePolicy.isEnabled()
+                && effectiveCachePolicy.cacheTools()) {
+            effectiveCachePolicy = effectiveCachePolicy.withStableToolPrefixCount(
+                    toolPartition.stablePrefixCount());
+        }
 
         CompletionRequest request = CompletionRequest.builder()
                 .model(effectiveModel)
@@ -359,7 +387,9 @@ public final class RequestPlanner {
                 usage,
                 fingerprint,
                 reservation,
-                contributions);
+                contributions,
+                toolPartition.deferredCandidates(),
+                toolPartition.hiddenDeferredTools());
     }
 
     /**
@@ -423,20 +453,151 @@ public final class RequestPlanner {
     }
 
     /**
-     * Intersects catalog tools with profile (authoritative name and {@code ToolOrigin}) and turn
-     * limits, projecting to {@link ToolDefinition} only after authorization succeeds.
+     * Resolves deterministically ordered deferred tool candidates authorized for a turn, reused
+     * when a resumed segment re-enters {@code EXECUTE_TOOLS} directly without re-running planning.
      */
-    private static List<ToolDefinition> filterAndSortTools(
-            TurnPlanningInput input, RunProfileSnapshot profile, TurnPlan turnPlan) {
-        List<ToolDefinition> filtered = new ArrayList<>();
-        for (AgentTool tool : input.toolCatalog().tools()) {
-            String name = tool.definition().name();
-            if (profile.permits(tool) && turnPlan.isToolVisible(name)) {
-                filtered.add(tool.definition());
+    public static List<ToolSearchCandidate> resolveDeferredCandidates(
+            ToolCatalog catalog,
+            RunProfileSnapshot profile,
+            ProfileCeiling ceiling,
+            RunProfile activeProfile) {
+        Objects.requireNonNull(catalog, "catalog");
+        Objects.requireNonNull(profile, "profile");
+        ProfileCeiling effectiveCeiling = ceiling == null ? ProfileCeiling.unrestricted() : ceiling;
+        List<AgentTool> authorizedDeferred = new ArrayList<>();
+        for (AgentTool tool : catalog.tools()) {
+            if (isBuiltInToolSearch(tool) || !tool.flags().deferred()) {
+                continue;
+            }
+            if (isToolAuthorized(tool, profile, effectiveCeiling, activeProfile, null)) {
+                authorizedDeferred.add(tool);
             }
         }
-        filtered.sort(Comparator.comparing(ToolDefinition::name));
-        return List.copyOf(filtered);
+        if (authorizedDeferred.isEmpty()) {
+            return List.of();
+        }
+        authorizedDeferred.sort(Comparator.comparing(tool -> tool.definition().name()));
+        List<ToolSearchCandidate> candidates = new ArrayList<>(authorizedDeferred.size());
+        for (AgentTool tool : authorizedDeferred) {
+            candidates.add(ToolSearchCandidate.from(tool));
+        }
+        return List.copyOf(candidates);
+    }
+
+    /**
+     * Partitions authorized tools into a cache-stable alphabetically sorted eager prefix followed
+     * by discovered deferred tools in strict first-discovery order.
+     *
+     * <p>Omits {@code tool_search} completely whenever deferred search is disabled or no deferred
+     * tools are authorized for the turn so baseline prompts incur zero token overhead.
+     */
+    private static ToolPartition partitionAndOrderTools(
+            ToolCatalog catalog,
+            RunProfileSnapshot profile,
+            ProfileCeiling ceiling,
+            RunProfile activeProfile,
+            TurnPlan turnPlan,
+            ToolSearchOptions searchOptions,
+            List<String> discoveredTools) {
+        ProfileCeiling effectiveCeiling = ceiling == null ? ProfileCeiling.unrestricted() : ceiling;
+        ToolSearchOptions effectiveOptions =
+                searchOptions == null ? ToolSearchOptions.disabled() : searchOptions;
+        AgentTool toolSearchTool = null;
+        List<ToolDefinition> eagerTools = new ArrayList<>();
+        List<AgentTool> authorizedDeferred = new ArrayList<>();
+        for (AgentTool tool : catalog.tools()) {
+            if (effectiveOptions.enabled() && isBuiltInToolSearch(tool)) {
+                toolSearchTool = tool;
+                continue;
+            }
+            if (!isToolAuthorized(tool, profile, effectiveCeiling, activeProfile, turnPlan)) {
+                continue;
+            }
+            if (effectiveOptions.enabled() && tool.flags().deferred()) {
+                authorizedDeferred.add(tool);
+            } else {
+                eagerTools.add(tool.definition());
+            }
+        }
+        if (!effectiveOptions.enabled() || authorizedDeferred.isEmpty()) {
+            eagerTools.sort(Comparator.comparing(ToolDefinition::name));
+            return new ToolPartition(
+                    List.copyOf(eagerTools),
+                    PromptCachePolicy.DEFAULT_STABLE_TOOL_PREFIX_COUNT,
+                    List.of(),
+                    Set.of());
+        }
+        if (toolSearchTool != null) {
+            eagerTools.add(toolSearchTool.definition());
+        }
+        eagerTools.sort(Comparator.comparing(ToolDefinition::name));
+        authorizedDeferred.sort(Comparator.comparing(tool -> tool.definition().name()));
+
+        Map<String, AgentTool> deferredByName = new LinkedHashMap<>(authorizedDeferred.size());
+        List<ToolSearchCandidate> candidates = new ArrayList<>(authorizedDeferred.size());
+        for (AgentTool tool : authorizedDeferred) {
+            deferredByName.put(tool.definition().name(), tool);
+            candidates.add(ToolSearchCandidate.from(tool));
+        }
+
+        List<ToolDefinition> effectiveDiscovered = new ArrayList<>();
+        Set<String> discoveredNames = new LinkedHashSet<>();
+        if (discoveredTools != null) {
+            for (String name : discoveredTools) {
+                AgentTool deferred = deferredByName.get(name);
+                if (deferred != null && discoveredNames.add(name)) {
+                    effectiveDiscovered.add(deferred.definition());
+                }
+            }
+        }
+
+        Set<String> hidden = new LinkedHashSet<>();
+        for (String name : deferredByName.keySet()) {
+            if (!discoveredNames.contains(name)) {
+                hidden.add(name);
+            }
+        }
+
+        List<ToolDefinition> ordered =
+                new ArrayList<>(eagerTools.size() + effectiveDiscovered.size());
+        ordered.addAll(eagerTools);
+        ordered.addAll(effectiveDiscovered);
+        return new ToolPartition(
+                List.copyOf(ordered),
+                eagerTools.size(),
+                List.copyOf(candidates),
+                Collections.unmodifiableSet(hidden));
+    }
+
+    /**
+     * Identifies the framework-provided local {@code tool_search} tool so external or MCP tools
+     * colliding on that name cannot bypass authorization checks or hijack deferred search.
+     */
+    private static boolean isBuiltInToolSearch(AgentTool tool) {
+        return tool.origin() instanceof ToolOrigin.Local
+                && ToolSearchTool.TOOL_NAME.equals(tool.definition().name());
+    }
+
+    /** Checks frozen profile, ceiling, active profile, and turn visibility boundaries together. */
+    private static boolean isToolAuthorized(
+            AgentTool tool,
+            RunProfileSnapshot profile,
+            ProfileCeiling ceiling,
+            RunProfile activeProfile,
+            TurnPlan turnPlan) {
+        String name = tool.definition().name();
+        return profile.permits(tool)
+                && ceiling.permits(name, tool.origin())
+                && (activeProfile == null || activeProfile.permits(tool))
+                && (turnPlan == null || turnPlan.isToolVisible(name));
+    }
+
+    /** Immutable result of partitioning a turn's authorized tools for cache-stable dispatch. */
+    private record ToolPartition(
+            List<ToolDefinition> orderedTools,
+            int stablePrefixCount,
+            List<ToolSearchCandidate> deferredCandidates,
+            Set<String> hiddenDeferredTools) {
     }
 
     /** Extracts an immutable ordered set of tool names from sorted tool definitions. */
@@ -699,7 +860,8 @@ public final class RequestPlanner {
                 turnContext.totalUsage(),
                 turnContext.profileId(),
                 turnContext.assistantMessage(),
-                turnContext.toolResults());
+                turnContext.toolResults(),
+                turnContext.turnInputMessages());
     }
 
     /** Resolves schema token overhead from explicit input or estimates it from canonical JSON Schema. */
@@ -742,7 +904,8 @@ public final class RequestPlanner {
                 policy.retention(),
                 policy.cacheSystemPrompt(),
                 policy.cacheTools(),
-                policy.cacheHistoryBreakpoint());
+                policy.cacheHistoryBreakpoint(),
+                policy.stableToolPrefixCount());
     }
 
     /** Stably orders middleware instances by ascending {@link AgentMiddleware#order()}. */

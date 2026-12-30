@@ -23,7 +23,7 @@ import javax.sql.DataSource;
  *
  * <p>Declarative {@link TableSpec} metadata drives both live installation and
  * {@link #ddlScript(Dialect)} from a single source of truth so no hand-duplicated DDL can drift.
- * Standard ANSI SQL is used for H2 and PostgreSQL while MySQL/MariaDB explicitly declares
+ * Standard ANSI SQL is used for H2 and PostgreSQL while MySQL 8+ explicitly declares
  * {@code LONGTEXT} and {@code utf8mb4_0900_bin} {@code NO PAD} collation so distinct tenant,
  * namespace, skill, and component identifiers never collapse under case-insensitive or
  * {@code PAD SPACE} comparisons, keeping this module completely independent of
@@ -52,9 +52,15 @@ public final class JdbcSkillSchema {
         H2,
         /** PostgreSQL server. */
         POSTGRESQL,
-        /** MySQL or MariaDB server. */
+        /** MySQL 8+ server. */
         MYSQL
     }
+
+    /** Minimum physical character capacity (10 MiB) accepted for {@code ja_skill.body}. */
+    private static final long MIN_LARGE_COLUMN_SIZE = 10L * 1024L * 1024L;
+    private static final String[] TABLE_TYPES = {"TABLE"};
+    private static final String MYSQL_TABLE_OPTIONS =
+            "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin";
 
     private static final int COMPONENT_WIDTH = 64;
     private static final int TENANT_ID_WIDTH = 128;
@@ -65,27 +71,26 @@ public final class JdbcSkillSchema {
     private static final TableSpec SCHEMA_VERSION_SPEC = new TableSpec(
             SCHEMA_VERSION_TABLE,
             List.of(
-                    new ColumnSpec("component", ColumnKind.VARCHAR, COMPONENT_WIDTH, false, false),
-                    new ColumnSpec("schema_version", ColumnKind.INTEGER, 0, false, false),
-                    new ColumnSpec("installed_at_ms", ColumnKind.BIGINT, 0, false, false)),
+                    new ColumnSpec("component", ColumnKind.VARCHAR, COMPONENT_WIDTH, false),
+                    new ColumnSpec("schema_version", ColumnKind.INT, 0, false),
+                    new ColumnSpec("installed_at_ms", ColumnKind.BIGINT, 0, false)),
             List.of("component"),
             List.of("component"),
-            "DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin");
+            MYSQL_TABLE_OPTIONS);
 
     private static final TableSpec SKILL_SPEC = new TableSpec(
             TABLE_NAME,
             List.of(
-                    new ColumnSpec("tenant_id", ColumnKind.VARCHAR, TENANT_ID_WIDTH, false, true),
-                    new ColumnSpec("namespace", ColumnKind.VARCHAR, NAMESPACE_WIDTH, false, true),
-                    new ColumnSpec("name", ColumnKind.VARCHAR, NAME_WIDTH, false, true),
-                    new ColumnSpec("description", ColumnKind.VARCHAR, DESCRIPTION_WIDTH, false, false),
-                    new ColumnSpec("body", ColumnKind.LONG_TEXT, 0, false, false),
-                    new ColumnSpec(
-                            "disable_model_invocation", ColumnKind.BOOLEAN_DEFAULT_FALSE, 0, false, false),
-                    new ColumnSpec("updated_at_ms", ColumnKind.BIGINT, 0, false, false)),
+                    new ColumnSpec("tenant_id", ColumnKind.VARCHAR, TENANT_ID_WIDTH, false),
+                    new ColumnSpec("namespace", ColumnKind.VARCHAR, NAMESPACE_WIDTH, false),
+                    new ColumnSpec("name", ColumnKind.VARCHAR, NAME_WIDTH, false),
+                    new ColumnSpec("description", ColumnKind.VARCHAR, DESCRIPTION_WIDTH, false),
+                    new ColumnSpec("body", ColumnKind.LONG_TEXT, 0, false),
+                    new ColumnSpec("disable_model_invocation", ColumnKind.BOOLEAN_DEFAULT_FALSE, 0, false),
+                    new ColumnSpec("updated_at_ms", ColumnKind.BIGINT, 0, false)),
             List.of("tenant_id", "namespace", "name"),
             List.of("tenant_id", "namespace", "name"),
-            "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin");
+            MYSQL_TABLE_OPTIONS);
 
     private static final List<TableSpec> TABLES = List.of(SCHEMA_VERSION_SPEC, SKILL_SPEC);
     private static final Map<String, TableSpec> TABLES_BY_NAME = indexTables(TABLES);
@@ -136,7 +141,7 @@ public final class JdbcSkillSchema {
                 restoreAutoCommitQuietly(connection, originalAutoCommit);
             }
         } catch (SQLException error) {
-            throw new SkillSourceException(safeSqlMessage("install ja_skill schema", error), error);
+            throw storageException("install ja_skill schema", error);
         }
     }
 
@@ -157,7 +162,7 @@ public final class JdbcSkillSchema {
             verifySchema(connection, dialect, true);
             return true;
         } catch (SQLException error) {
-            throw new SkillSourceException(safeSqlMessage("verify ja_skill schema", error), error);
+            throw storageException("verify ja_skill schema", error);
         }
     }
 
@@ -190,8 +195,8 @@ public final class JdbcSkillSchema {
     /**
      * Selects the {@code CREATE TABLE IF NOT EXISTS ja_skill} DDL for the given database product.
      *
-     * <p>MySQL and MariaDB require {@code LONGTEXT} and explicit {@code utf8mb4_0900_bin} binary
-     * collation on all identity columns as well as the table default charset.
+     * <p>MySQL 8+ uses {@code LONGTEXT} and explicit {@code ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+     * COLLATE=utf8mb4_0900_bin} so every identity column inherits {@code NO PAD} binary collation.
      */
     static String createTableSql(String productName) {
         return createTableSql(dialectFromProductName(productName), TABLE_NAME);
@@ -219,22 +224,25 @@ public final class JdbcSkillSchema {
         return sql.toString();
     }
 
-    /** Maps a JDBC database product name to a {@link Dialect} without external dependencies. */
+    /** Maps a JDBC database product name to a supported {@link Dialect}, failing fast if unsupported. */
     static Dialect dialectFromProductName(String productName) {
-        if (isMysqlFamily(productName)) {
-            return Dialect.MYSQL;
-        }
         String normalized = productName == null ? "" : productName.toLowerCase(Locale.ROOT);
+        if (normalized.contains("h2")) {
+            return Dialect.H2;
+        }
         if (normalized.contains("postgres")) {
             return Dialect.POSTGRESQL;
         }
-        return Dialect.H2;
+        if (normalized.contains("mysql")) {
+            return Dialect.MYSQL;
+        }
+        throw new SkillSourceException("Unsupported JDBC database product: " + productName);
     }
 
-    /** Returns whether the JDBC database product name identifies MySQL or MariaDB. */
-    static boolean isMysqlFamily(String productName) {
+    /** Returns whether the JDBC database product name identifies MySQL 8+. */
+    static boolean isMysql(String productName) {
         String normalized = productName == null ? "" : productName.toLowerCase(Locale.ROOT);
-        return normalized.contains("mysql") || normalized.contains("mariadb");
+        return normalized.contains("mysql");
     }
 
     /**
@@ -262,22 +270,22 @@ public final class JdbcSkillSchema {
                     + " installed_at_ms = EXCLUDED.installed_at_ms;";
             case MYSQL -> "INSERT INTO " + SCHEMA_VERSION_TABLE
                     + " (component, schema_version, installed_at_ms) VALUES ('"
-                    + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0)"
+                    + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0) AS new_row"
                     + " ON DUPLICATE KEY UPDATE"
-                    + " schema_version = VALUES(schema_version),"
-                    + " installed_at_ms = VALUES(installed_at_ms);";
+                    + " schema_version = new_row.schema_version,"
+                    + " installed_at_ms = new_row.installed_at_ms;";
             default -> throw new IllegalStateException("Unexpected skill schema dialect: " + dialect);
         };
     }
 
-    /** Verifies every declared table, required NOT NULL columns, PK order, collation, and version. */
+    /** Verifies every declared table, required columns, large-text types, PK order, collation, and version. */
     private static void verifySchema(
             Connection connection, Dialect dialect, boolean requireVersionRow)
             throws SQLException {
         boolean mysql = dialect == Dialect.MYSQL;
         for (TableSpec spec : TABLES) {
-            TableRef tableRef = resolveTable(connection, spec.name(), mysql);
-            verifyColumns(connection, tableRef, spec);
+            TableRef tableRef = resolveTable(connection, spec.name(), dialect);
+            verifyColumns(connection, tableRef, spec, dialect);
             verifyPrimaryKey(connection, tableRef, spec);
             if (mysql) {
                 verifyMysqlExactIdentityCollation(connection, tableRef, spec);
@@ -289,11 +297,11 @@ public final class JdbcSkillSchema {
     /** Fails fast before DDL if an already-installed {@code ja_schema_version} row diverges. */
     private static void rejectMismatchedSchemaVersion(Connection connection, Dialect dialect)
             throws SQLException {
-        TableRef existing = findTable(connection, SCHEMA_VERSION_TABLE, dialect == Dialect.MYSQL);
+        TableRef existing = findTable(connection, SCHEMA_VERSION_TABLE, dialect);
         if (existing == null) {
             return;
         }
-        verifyColumns(connection, existing, SCHEMA_VERSION_SPEC);
+        verifyColumns(connection, existing, SCHEMA_VERSION_SPEC, dialect);
         verifyPrimaryKey(connection, existing, SCHEMA_VERSION_SPEC);
         if (dialect == Dialect.MYSQL) {
             verifyMysqlExactIdentityCollation(connection, existing, SCHEMA_VERSION_SPEC);
@@ -361,9 +369,9 @@ public final class JdbcSkillSchema {
     }
 
     /** Resolves a required physical table within the connection's active namespace. */
-    private static TableRef resolveTable(Connection connection, String tableName, boolean mysql)
+    private static TableRef resolveTable(Connection connection, String tableName, Dialect dialect)
             throws SQLException {
-        TableRef ref = findTable(connection, tableName, mysql);
+        TableRef ref = findTable(connection, tableName, dialect);
         if (ref == null) {
             String expectedName = storedIdentifier(connection.getMetaData(), tableName);
             throw new SkillSourceException(
@@ -372,15 +380,49 @@ public final class JdbcSkillSchema {
         return ref;
     }
 
-    /** Probes for a physical table within the connection's active namespace, returning {@code null} if absent. */
-    private static TableRef findTable(Connection connection, String tableName, boolean mysql)
+    /**
+     * Probes for a physical table strictly within the connection's active catalog/schema using
+     * scoped {@link DatabaseMetaData#getTables}, returning {@code null} when absent.
+     */
+    private static TableRef findTable(Connection connection, String tableName, Dialect dialect)
             throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         String currentCatalog = connection.getCatalog();
         String currentSchema = connection.getSchema();
+        boolean catalogPresent = hasText(currentCatalog);
+        boolean schemaPresent = hasText(currentSchema);
+        boolean mysql = dialect == Dialect.MYSQL;
+        if (!mysql && !schemaPresent) {
+            throw new SkillSourceException(
+                    "Cannot resolve table " + tableName
+                            + ": JDBC connection reports no active schema");
+        }
+        if (mysql && !schemaPresent && !catalogPresent) {
+            throw new SkillSourceException(
+                    "Cannot resolve table " + tableName
+                            + ": JDBC connection reports no active database namespace");
+        }
         String expectedName = storedIdentifier(metadata, tableName);
+        String tablePattern = escapePattern(expectedName, metadata);
+        String catalogArg;
+        String schemaPatternArg;
+        if (mysql) {
+            if (catalogPresent) {
+                catalogArg = currentCatalog;
+                schemaPatternArg = null;
+            } else {
+                catalogArg = null;
+                schemaPatternArg = hasText(currentSchema)
+                        ? escapePattern(currentSchema, metadata)
+                        : null;
+            }
+        } else {
+            catalogArg = catalogPresent ? currentCatalog : null;
+            schemaPatternArg = escapePattern(currentSchema, metadata);
+        }
         Map<TableRef, TableRef> matches = new LinkedHashMap<>();
-        try (ResultSet rows = metadata.getTables(null, null, null, null)) {
+        try (ResultSet rows = metadata.getTables(
+                catalogArg, schemaPatternArg, tablePattern, TABLE_TYPES)) {
             while (rows.next()) {
                 String candidate = rows.getString("TABLE_NAME");
                 if (candidate == null || !candidate.equals(expectedName)) {
@@ -403,38 +445,82 @@ public final class JdbcSkillSchema {
         return matches.values().iterator().next();
     }
 
-    /** Ensures every required column exists on {@code spec.name()} and enforces {@code NOT NULL}. */
+    /** Ensures every required column exists, enforces {@code NOT NULL}, and validates large-text capacity. */
     private static void verifyColumns(
-            Connection connection, TableRef tableRef, TableSpec spec) throws SQLException {
+            Connection connection, TableRef tableRef, TableSpec spec, Dialect dialect)
+            throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
+        String schemaPattern = tableRef.schema() == null
+                ? null
+                : escapePattern(tableRef.schema(), metadata);
         String pattern = escapePattern(tableRef.table(), metadata);
-        Map<String, Boolean> nullableByColumn = new LinkedHashMap<>();
+        Map<String, ColumnInfo> actualByColumn = new LinkedHashMap<>();
         try (ResultSet rows = metadata.getColumns(
-                tableRef.catalog(), tableRef.schema(), pattern, null)) {
+                tableRef.catalog(), schemaPattern, pattern, null)) {
             while (rows.next()) {
                 if (!isExactTableIdentity(rows, "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", tableRef)) {
                     continue;
                 }
                 String columnName = rows.getString("COLUMN_NAME");
                 if (columnName != null) {
-                    nullableByColumn.putIfAbsent(
+                    actualByColumn.putIfAbsent(
                             normalize(columnName),
-                            rows.getInt("NULLABLE") == DatabaseMetaData.columnNullable);
+                            new ColumnInfo(
+                                    rows.getString("TYPE_NAME"),
+                                    rows.getLong("COLUMN_SIZE"),
+                                    rows.getInt("NULLABLE") == DatabaseMetaData.columnNullable));
                 }
             }
         }
         for (ColumnSpec required : spec.columns()) {
-            Boolean nullable = nullableByColumn.get(required.name());
-            if (nullable == null) {
+            ColumnInfo info = actualByColumn.get(required.name());
+            if (info == null) {
                 throw new SkillSourceException(
                         "Missing required column on " + spec.name() + ": " + required.name());
             }
-            if (!required.nullable() && nullable) {
+            if (!required.nullable() && info.nullable()) {
                 throw new SkillSourceException(
                         "Invalid nullable column on " + spec.name() + ": "
                                 + required.name() + " must be NOT NULL");
             }
+            if (required.kind() == ColumnKind.LONG_TEXT) {
+                verifyLargeTextColumn(spec.name(), required.name(), info, dialect);
+            }
         }
+    }
+
+    /** Requires large-text columns such as {@code ja_skill.body} to use a dialect-proven unbounded type. */
+    private static void verifyLargeTextColumn(
+            String table, String column, ColumnInfo info, Dialect dialect) {
+        String type = info.typeName() == null ? "" : info.typeName().toLowerCase(Locale.ROOT);
+        boolean provenUnbounded = isDialectProvenUnboundedType(type, dialect);
+        boolean sufficientSize = info.size() >= MIN_LARGE_COLUMN_SIZE
+                || (info.size() <= 0L && provenUnbounded);
+        if (!provenUnbounded || !sufficientSize) {
+            String expectedType = switch (dialect) {
+                case H2 -> "CLOB";
+                case POSTGRESQL -> "TEXT";
+                case MYSQL -> "LONGTEXT";
+            };
+            throw new SkillSourceException(
+                    "Invalid large text column type on " + table + "." + column
+                            + ": expected " + expectedType + " with at least "
+                            + MIN_LARGE_COLUMN_SIZE + " bytes or an unbounded declaration but found "
+                            + info.typeName() + "(" + info.size() + ")");
+        }
+    }
+
+    /** Returns whether the physical SQL type is proven unbounded for {@code dialect}. */
+    private static boolean isDialectProvenUnboundedType(String type, Dialect dialect) {
+        return switch (dialect) {
+            case H2 -> type.equals("clob")
+                    || type.equals("nclob")
+                    || type.equals("character large object")
+                    || type.equals("text");
+            case POSTGRESQL -> type.equals("text");
+            case MYSQL -> type.equals("longtext");
+            default -> throw new IllegalStateException("Unexpected skill schema dialect: " + dialect);
+        };
     }
 
     /** Requires the table's primary key columns to match {@code spec.primaryKey()} in order. */
@@ -559,6 +645,9 @@ public final class JdbcSkillSchema {
             if (hasText(candidate.schema())) {
                 return exactIdentifier(candidate.schema(), currentSchema);
             }
+            if (mysql && !catalogPresent) {
+                return exactIdentifier(candidate.catalog(), currentSchema);
+            }
             // MySQL reports databases as catalogs with a null schema while some drivers mirror the
             // database in getSchema(); accept that pair only when both names match exactly.
             return mysql && catalogPresent && exactIdentifier(currentCatalog, currentSchema);
@@ -613,11 +702,19 @@ public final class JdbcSkillSchema {
         return identifier == null ? "" : identifier.toLowerCase(Locale.ROOT);
     }
 
-    /** Formats a safe SQL error summary without exposing connection strings or credentials. */
-    static String safeSqlMessage(String action, SQLException error) {
-        String sqlState = error.getSQLState();
+    /**
+     * Wraps a {@link SQLException} into a {@link SkillSourceException} with a sanitized cause
+     * retaining only SQLState and vendor error code so raw SQL statements, bound values, and
+     * driver messages never leak.
+     */
+    static SkillSourceException storageException(String action, SQLException error) {
+        String sqlState = error == null ? null : error.getSQLState();
         String state = sqlState == null || sqlState.isBlank() ? "unknown" : sqlState;
-        return "Failed to " + action + " (sqlState=" + state + ", errorCode=" + error.getErrorCode() + ")";
+        int vendorCode = error == null ? 0 : error.getErrorCode();
+        String detail = "sqlState=" + state + ", errorCode=" + vendorCode;
+        SQLException sanitized = new SQLException(
+                "Database error (" + detail + ")", sqlState, vendorCode);
+        return new SkillSourceException("Failed to " + action + " (" + detail + ")", sanitized);
     }
 
     /** Rolls back without hiding the triggering persistence or schema verification failure. */
@@ -643,7 +740,7 @@ public final class JdbcSkillSchema {
     /** Physical column kind used to derive dialect-specific DDL from a single declaration. */
     private enum ColumnKind {
         VARCHAR,
-        INTEGER,
+        INT,
         BIGINT,
         LONG_TEXT,
         BOOLEAN_DEFAULT_FALSE
@@ -654,20 +751,18 @@ public final class JdbcSkillSchema {
             String name,
             ColumnKind kind,
             int width,
-            boolean nullable,
-            boolean mysqlExplicitIdentityCollation) {
+            boolean nullable) {
         private String ddl(Dialect dialect) {
             StringBuilder builder = new StringBuilder(name).append(' ');
             switch (kind) {
-                case VARCHAR -> {
-                    builder.append("VARCHAR(").append(width).append(')');
-                    if (dialect == Dialect.MYSQL && mysqlExplicitIdentityCollation) {
-                        builder.append(" CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin");
-                    }
-                }
-                case INTEGER -> builder.append("INTEGER");
+                case VARCHAR -> builder.append("VARCHAR(").append(width).append(')');
+                case INT -> builder.append("INT");
                 case BIGINT -> builder.append("BIGINT");
-                case LONG_TEXT -> builder.append(dialect == Dialect.MYSQL ? "LONGTEXT" : "TEXT");
+                case LONG_TEXT -> builder.append(switch (dialect) {
+                    case H2 -> "CLOB";
+                    case POSTGRESQL -> "TEXT";
+                    case MYSQL -> "LONGTEXT";
+                });
                 case BOOLEAN_DEFAULT_FALSE -> {
                     builder.append("BOOLEAN NOT NULL DEFAULT FALSE");
                     return builder.toString();
@@ -679,6 +774,10 @@ public final class JdbcSkillSchema {
             }
             return builder.toString();
         }
+    }
+
+    /** Column metadata read from JDBC metadata for nullability and large-text verification. */
+    private record ColumnInfo(String typeName, long size, boolean nullable) {
     }
 
     /** Declarative table specification driving DDL generation, installation, and verification. */

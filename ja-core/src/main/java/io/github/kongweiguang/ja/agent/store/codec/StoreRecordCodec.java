@@ -388,15 +388,13 @@ public final class StoreRecordCodec {
                 .build();
     }
 
-    /** Decodes and validates a run budget, defaulting absent {@code costPolicy} to {@code TRACK_IF_AVAILABLE}. */
+    /** Decodes and validates a run budget. */
     public static RunBudget runBudgetFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "runBudget");
         try {
             JsonValue maxCost = object.get("maxCost");
-            String costPolicyName = nullableString(object, "costPolicy");
-            CostPolicy costPolicy = costPolicyName == null
-                    ? CostPolicy.TRACK_IF_AVAILABLE
-                    : parseEnum(CostPolicy.class, costPolicyName, "cost policy");
+            CostPolicy costPolicy = parseEnum(
+                    CostPolicy.class, requiredString(object, "costPolicy"), "cost policy");
             return new RunBudget(
                     nullableInt(object, "maxModelCalls"),
                     nullableInt(object, "maxToolCalls"),
@@ -508,7 +506,7 @@ public final class StoreRecordCodec {
         }
     }
 
-    /** Encodes a prompt caching policy. */
+    /** Encodes a prompt caching policy including optional stable tool-prefix anchor count. */
     public static JsonObject promptCachePolicyToJson(PromptCachePolicy policy) {
         Objects.requireNonNull(policy, "policy");
         return JsonObject.builder()
@@ -518,6 +516,7 @@ public final class StoreRecordCodec {
                 .put("cacheSystemPrompt", policy.cacheSystemPrompt())
                 .put("cacheTools", policy.cacheTools())
                 .put("cacheHistoryBreakpoint", policy.cacheHistoryBreakpoint())
+                .put("stableToolPrefixCount", policy.stableToolPrefixCount())
                 .build();
     }
 
@@ -525,13 +524,15 @@ public final class StoreRecordCodec {
     public static PromptCachePolicy promptCachePolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "promptCachePolicy");
         try {
+            int prefixCount = requiredInt(object, "stableToolPrefixCount");
             return new PromptCachePolicy(
                     parseEnum(PromptCachePolicy.Mode.class, requiredString(object, "mode"), "cache mode"),
                     nullableString(object, "cacheKey"),
                     nullableString(object, "retention"),
                     requiredBoolean(object, "cacheSystemPrompt"),
                     requiredBoolean(object, "cacheTools"),
-                    requiredBoolean(object, "cacheHistoryBreakpoint"));
+                    requiredBoolean(object, "cacheHistoryBreakpoint"),
+                    prefixCount);
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -551,18 +552,16 @@ public final class StoreRecordCodec {
                 .build();
     }
 
-    /** Decodes and validates a sub-run policy, defaulting absent {@code forwardChildLiveEvents} to {@code true}. */
+    /** Decodes and validates a sub-run policy. */
     public static SubRunPolicy subRunPolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "subRunPolicy");
         try {
-            boolean forwardChildLiveEvents = isAbsent(object.get("forwardChildLiveEvents"))
-                    || requiredBoolean(object, "forwardChildLiveEvents");
             return new SubRunPolicy(
                     requiredInt(object, "maxDepth"),
                     requiredInt(object, "maxConcurrentChildren"),
                     requiredBoolean(object, "inheritAttachments"),
                     stringSetFromJson(requireArray(object.get("allowedTools"), "allowedTools")),
-                    forwardChildLiveEvents);
+                    requiredBoolean(object, "forwardChildLiveEvents"));
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -798,10 +797,8 @@ public final class StoreRecordCodec {
             ContextPolicy contextPolicy = isAbsent(contextValue)
                     ? null
                     : contextPolicyFromJson(contextValue);
-            JsonValue approvalValue = object.get("approvalConstraints");
-            ApprovalConstraints approvalConstraints = isAbsent(approvalValue)
-                    ? ApprovalConstraints.none()
-                    : approvalConstraintsFromJson(approvalValue);
+            ApprovalConstraints approvalConstraints =
+                    approvalConstraintsFromJson(object.get("approvalConstraints"));
             Integer maxTurns = nullableInt(object, "maxTurns");
             if (maxTurns != null && maxTurns <= 0) {
                 throw JaException.protocolError("maxTurns must be positive");
@@ -850,6 +847,7 @@ public final class StoreRecordCodec {
                         ? JsonNull.INSTANCE
                         : stringArray(turn.executableTools()))
                 .put("returnDirectRequested", turn.returnDirectRequested())
+                .put("deferredCandidateTools", stringArray(turn.deferredCandidateTools()))
                 .build();
     }
 
@@ -859,7 +857,6 @@ public final class StoreRecordCodec {
         try {
             JsonValue model = object.get("model");
             JsonValue executableTools = object.get("executableTools");
-            JsonValue returnDirect = object.get("returnDirectRequested");
             return new TurnSnapshot(
                     requiredInt(object, "turnIndex"),
                     nullableString(object, "attemptId"),
@@ -870,7 +867,11 @@ public final class StoreRecordCodec {
                     isAbsent(executableTools)
                             ? null
                             : stringSetFromJson(requireArray(executableTools, "executableTools")),
-                    !isAbsent(returnDirect) && requiredBoolean(object, "returnDirectRequested"));
+                    requiredBoolean(object, "returnDirectRequested"),
+                    stringSetFromJson(
+                            requireArray(
+                                    object.get("deferredCandidateTools"),
+                                    "deferredCandidateTools")));
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -892,7 +893,7 @@ public final class StoreRecordCodec {
                 .build();
     }
 
-    /** Decodes structured-output progress while treating absent policy fields as legacy metadata. */
+    /** Decodes structured-output progress. */
     public static OutputProgress outputProgressFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "outputProgress");
         try {
@@ -974,6 +975,7 @@ public final class StoreRecordCodec {
                 .put("accounting", runAccountingToJson(checkpoint.accounting()))
                 .put("output", outputProgressToJson(checkpoint.output()))
                 .put("queues", pendingQueuesToJson(checkpoint.queues(), writer))
+                .put("discoveredTools", stringArray(checkpoint.discoveredTools()))
                 .build();
     }
 
@@ -986,6 +988,8 @@ public final class StoreRecordCodec {
     public static RunCheckpoint runCheckpointFromJson(JsonValue value, AttachmentResolver resolver) {
         JsonObject object = requireObject(value, "runCheckpoint");
         try {
+            List<String> discoveredTools = List.copyOf(stringSetFromJson(
+                    requireArray(object.get("discoveredTools"), "discoveredTools")));
             return new RunCheckpoint(
                     runKeyFromJson(object.get("key")),
                     requiredLong(object, "revision"),
@@ -998,7 +1002,8 @@ public final class StoreRecordCodec {
                     turnSnapshotFromJson(object.get("turn")),
                     runAccountingFromJson(object.get("accounting")),
                     outputProgressFromJson(object.get("output")),
-                    pendingQueuesFromJson(object.get("queues"), resolver));
+                    pendingQueuesFromJson(object.get("queues"), resolver),
+                    discoveredTools);
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -1112,7 +1117,7 @@ public final class StoreRecordCodec {
         }
     }
 
-    /** Encodes a durable tool intent ledger row. */
+    /** Encodes a durable tool intent ledger row with {@code projectedResult} as a top-level nullable sibling. */
     public static JsonObject toolIntentToJson(ToolIntent intent) {
         Objects.requireNonNull(intent, "intent");
         return JsonObject.builder()
@@ -1130,7 +1135,10 @@ public final class StoreRecordCodec {
                 .put("generation", intent.generation())
                 .put("result", intent.result() == null
                         ? JsonNull.INSTANCE
-                        : MessageCodec.encodeIntentResultEnvelope(intent.result(), intent.projectedResult()))
+                        : toolResultToJson(intent.result()))
+                .put("projectedResult", intent.projectedResult() == null
+                        ? JsonNull.INSTANCE
+                        : toolResultToJson(intent.projectedResult()))
                 .put("resolutionActor", nullable(intent.resolutionActor()))
                 .put("resolutionReason", nullable(intent.resolutionReason()))
                 .put("updatedAt", intent.updatedAt().toString())
@@ -1138,16 +1146,15 @@ public final class StoreRecordCodec {
                 .build();
     }
 
-    /** Decodes and validates a durable tool intent ledger row, defaulting absent {@code origin} to local. */
+    /** Decodes and validates a durable tool intent ledger row, failing closed when {@code origin} is absent. */
     public static ToolIntent toolIntentFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "toolIntent");
         try {
             JsonValue result = object.get("result");
-            MessageCodec.DecodedIntentResult decodedResult = isAbsent(result)
-                    ? null
-                    : MessageCodec.decodeIntentResultEnvelope(requireObject(result, "result"));
-            JsonValue originValue = object.get("origin");
-            ToolOrigin origin = isAbsent(originValue) ? ToolOrigin.local() : toolOriginFromJson(originValue);
+            ToolResult decodedResult = isAbsent(result) ? null : toolResultFromJson(result);
+            JsonValue projected = object.get("projectedResult");
+            ToolResult decodedProjected = isAbsent(projected) ? null : toolResultFromJson(projected);
+            ToolOrigin origin = toolOriginFromJson(object.get("origin"));
             return new ToolIntent(
                     runKeyFromJson(object.get("run")),
                     requiredString(object, "batchId"),
@@ -1161,12 +1168,12 @@ public final class StoreRecordCodec {
                     parseEnum(ToolIntentState.class, requiredString(object, "state"), "tool intent state"),
                     requiredInt(object, "attempt"),
                     requiredLong(object, "generation"),
-                    decodedResult == null ? null : decodedResult.result(),
+                    decodedResult,
                     nullableString(object, "resolutionActor"),
                     nullableString(object, "resolutionReason"),
                     Instant.parse(requiredString(object, "updatedAt")),
                     origin,
-                    decodedResult == null ? null : decodedResult.projectedResult());
+                    decodedProjected);
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {

@@ -172,7 +172,8 @@ public final class JdbcRunDao {
 
     private static final String EXISTS_NON_TERMINAL_RUN =
             "SELECT 1 FROM ja_run WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
-                    + "AND run_state NOT IN ('COMPLETED', 'CANCELLED', 'FAILED') LIMIT 1";
+                    + "AND run_state IN ('ACCEPTED', 'RUNNING', 'SUSPENDED', 'PAUSED', "
+                    + "'OUTCOME_UNKNOWN', 'CANCEL_REQUESTED') LIMIT 1";
 
     private static final String EXISTS_BLOCKED_CHILD_OUTSIDE_SESSION =
             "SELECT 1 FROM ja_run parent "
@@ -200,7 +201,8 @@ public final class JdbcRunDao {
                     + "AND run_state NOT IN ('COMPLETED', 'CANCELLED', 'FAILED')";
 
     private static final String RECOVERABLE_PREDICATE =
-            "(r.lease_until_ms IS NULL OR r.lease_until_ms <= ?) "
+            "r.run_state IN ('ACCEPTED', 'RUNNING', 'CANCEL_REQUESTED', 'PAUSED', 'SUSPENDED') "
+                    + "AND (r.lease_until_ms IS NULL OR r.lease_until_ms <= ?) "
                     + "AND (r.run_state IN ('ACCEPTED', 'RUNNING', 'CANCEL_REQUESTED') "
                     + "OR (r.run_state = 'PAUSED' AND EXISTS ("
                     + "SELECT 1 FROM ja_run_command c "
@@ -457,14 +459,16 @@ public final class JdbcRunDao {
     }
 
     private static String buildRunStatusesSql(int batchSize) {
-        StringBuilder sql = new StringBuilder(128 + batchSize * 68);
-        sql.append("SELECT ").append(SELECT_RUN_STATUS_COLUMNS).append(" FROM ja_run WHERE ");
+        StringBuilder sql = new StringBuilder(160 + batchSize * 14);
+        sql.append("SELECT ").append(SELECT_RUN_STATUS_COLUMNS)
+                .append(" FROM ja_run WHERE (tenant_id, user_id, session_id, run_id) IN (");
         for (int i = 0; i < batchSize; i++) {
             if (i > 0) {
-                sql.append(" OR ");
+                sql.append(", ");
             }
-            sql.append("(tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?)");
+            sql.append("(?, ?, ?, ?)");
         }
+        sql.append(')');
         return sql.toString();
     }
 
@@ -612,7 +616,7 @@ public final class JdbcRunDao {
         try (PreparedStatement statement = connection.prepareStatement(
                 EXISTS_BLOCKED_CHILD_OUTSIDE_SESSION)) {
             JdbcValues.bindSessionKey(statement, 1, parentSessionKey);
-            statement.setLong(4, cutoff.toEpochMilli());
+            statement.setLong(4, JdbcValues.exclusiveCutoffMillis(cutoff));
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next();
             }

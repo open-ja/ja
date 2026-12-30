@@ -63,6 +63,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -105,6 +106,7 @@ public final class JdbcAgentStore implements AgentStore {
     private final JdbcRunCommandDao commandDao;
     private final JdbcMaintenanceDao maintenanceDao;
     private final JdbcRunCommitExecutor commitExecutor;
+    private volatile JdbcDialect cachedDialect;
 
     /**
      * Creates a JDBC store using the default Jackson JSON codec, UTC system clock, and an
@@ -196,21 +198,21 @@ public final class JdbcAgentStore implements AgentStore {
                 dataSource, "find session", connection -> sessionDao.find(connection, key));
     }
 
-    /** Reads the session header and active path back to the effective compaction boundary in one transaction. */
+    /** Reads the session header and active path back to the effective compaction boundary in one snapshot. */
     @Override
     public SessionReadView readActive(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        return JdbcTransactions.execute(dataSource, "read active session", connection -> {
+        return JdbcTransactions.readSnapshot(dataSource, "read active session", connection -> {
             SessionSnapshot session = sessionDao.requireSession(connection, key, false);
             return entryDao.readActive(connection, session);
         });
     }
 
-    /** Loads the complete session tree including dead branches in one consistent transaction. */
+    /** Loads the complete session tree including dead branches in one consistent read-only snapshot. */
     @Override
     public SessionTree readTree(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        return JdbcTransactions.execute(dataSource, "read session tree", connection -> {
+        return JdbcTransactions.readSnapshot(dataSource, "read session tree", connection -> {
             SessionSnapshot session = sessionDao.requireSession(connection, key, false);
             List<SessionEntry> entries = entryDao.readTree(connection, key);
             return new SessionTree(session, entries);
@@ -223,7 +225,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(targetEntryId, "targetEntryId");
         return JdbcTransactions.execute(dataSource, "branch session", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             SessionSnapshot session = sessionDao.requireSession(connection, key, forUpdate);
             ensureNotBusyForHeaderMutation(connection, session);
             RunTransitionRules.verifyVersion(session, expectedVersion);
@@ -242,7 +244,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(metadata, "metadata");
         return JdbcTransactions.execute(dataSource, "update session metadata", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             SessionSnapshot session = sessionDao.requireSession(connection, key, forUpdate);
             ensureNotBusyForHeaderMutation(connection, session);
             RunTransitionRules.verifyVersion(session, expectedVersion);
@@ -267,7 +269,7 @@ public final class JdbcAgentStore implements AgentStore {
     public void delete(SessionKey key) {
         Objects.requireNonNull(key, "key");
         boolean deleted = Boolean.TRUE.equals(JdbcTransactions.execute(dataSource, "delete session", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             Optional<SessionSnapshot> existing = sessionDao.lock(connection, key, forUpdate);
             if (existing.isEmpty()) {
                 return false;
@@ -318,7 +320,7 @@ public final class JdbcAgentStore implements AgentStore {
         OperationKeys.requireValidOperationKey(command.operationKey());
         return attachmentDao.runWithCompensation(() ->
                 JdbcTransactions.execute(dataSource, "start run", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             SessionKey sessionKey = command.sessionKey();
             SessionSnapshot session = sessionDao.requireSession(connection, sessionKey, forUpdate);
 
@@ -400,8 +402,9 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(now, "now");
         Objects.requireNonNull(leaseUntil, "leaseUntil");
         return JdbcTransactions.execute(dataSource, "claim run", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
-            boolean skipLocked = forUpdate && JdbcDialect.detect(connection).supportsSkipLocked();
+            JdbcDialect dialect = dialect(connection);
+            boolean forUpdate = JdbcTransactions.supportsForUpdate(dialect);
+            boolean skipLocked = forUpdate && dialect.supportsSkipLocked();
             // Skip rows already locked by a competing replica on dialects supporting SKIP LOCKED
             // so recovery claims fail fast without blocking worker connection pool threads.
             if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate, skipLocked).isEmpty()) {
@@ -455,7 +458,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(newLeaseUntil, "newLeaseUntil");
         return JdbcTransactions.execute(dataSource, "renew run lease", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate).isEmpty()) {
                 return RenewResult.fenceLost();
             }
@@ -483,7 +486,7 @@ public final class JdbcAgentStore implements AgentStore {
     public CancelResult requestCancel(CancelRequest request) {
         Objects.requireNonNull(request, "request");
         return JdbcTransactions.execute(dataSource, "request run cancel", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             RunKey runKey = request.runKey();
             SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
             JdbcRunDao.RunRecord record = runDao.lockRun(connection, runKey, forUpdate)
@@ -556,7 +559,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(commit, "commit");
         return attachmentDao.runWithCompensation(() ->
                 JdbcTransactions.execute(dataSource, "commit run transition", connection -> {
-                    boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+                    boolean forUpdate = supportsForUpdate(connection);
                     RunKey runKey = commit.runKey();
                     SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
                     JdbcRunDao.RunRecord record = runDao.lockRun(connection, runKey, forUpdate)
@@ -656,7 +659,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(admission, "admission");
         return attachmentDao.runWithCompensation(() ->
                 JdbcTransactions.execute(dataSource, "admit child run", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             SessionKey parentKey = admission.parentKey();
             SessionKey childKey = admission.childKey();
             SessionSnapshot existingChild = lockParentAndChild(
@@ -777,7 +780,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(submission, "submission");
         Objects.requireNonNull(now, "now");
         return JdbcTransactions.execute(dataSource, "submit suspension answer", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
             runDao.lockRun(connection, runKey, forUpdate)
                     .orElseThrow(() -> JaException.suspensionConflict(
@@ -794,7 +797,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(now, "now");
         Instant timestamp = now.truncatedTo(ChronoUnit.MILLIS);
         return JdbcTransactions.execute(dataSource, "cancel open suspension", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate).isEmpty()) {
                 return Optional.empty();
             }
@@ -838,7 +841,7 @@ public final class JdbcAgentStore implements AgentStore {
     public RunCommandAck enqueueCommand(RunCommand command) {
         Objects.requireNonNull(command, "command");
         return JdbcTransactions.execute(dataSource, "enqueue run command", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             RunKey runKey = command.runKey();
             SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
             StoredRun run = runDao.lockRun(connection, runKey, forUpdate)
@@ -897,7 +900,7 @@ public final class JdbcAgentStore implements AgentStore {
             return;
         }
         JdbcTransactions.execute(dataSource, "mark run commands consumed", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
             StoredRun run = runDao.lockRun(connection, runKey, forUpdate)
                     .orElseThrow(() -> new SessionConflictException(
@@ -959,7 +962,7 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(now, "now");
         return JdbcTransactions.execute(dataSource, "archive session", connection -> {
-            boolean forUpdate = JdbcTransactions.supportsForUpdate(connection);
+            boolean forUpdate = supportsForUpdate(connection);
             SessionSnapshot session = sessionDao.requireSession(connection, key, forUpdate);
             ensureIdleForMaintenance(connection, session);
             return sessionDao.archiveHeader(connection, session, now);
@@ -976,8 +979,11 @@ public final class JdbcAgentStore implements AgentStore {
      * Safely purges up to {@code batchSize} archived sessions whose {@code archived_at_ms} is
      * strictly before {@code cutoff}.
      *
-     * <p>Candidates are sorted in canonical {@link #SESSION_KEY_ORDER} before locking to avoid
-     * deadlocks with {@link #admitChildRun(ChildRunAdmission)}.
+     * <p>Each page locks candidates in canonical {@link #SESSION_KEY_ORDER} inside its own bounded
+     * transaction (eliminating cross-page AB-BA deadlocks with
+     * {@link #admitChildRun(ChildRunAdmission)}), evaluates and deletes eligible rows in original
+     * cursor order up to the remaining budget, advances the cursor strictly to the last inspected
+     * entry, and deletes external blobs post-commit.
      */
     @Override
     public RetentionBatchResult purgeArchivedSessionsBefore(Instant cutoff, int batchSize) {
@@ -988,22 +994,74 @@ public final class JdbcAgentStore implements AgentStore {
         if (batchSize == 0) {
             return RetentionBatchResult.EMPTY;
         }
-        JdbcMaintenanceDao.PurgeOutcome outcome = JdbcTransactions.execute(
-                dataSource,
-                "purge archived sessions",
-                connection -> maintenanceDao.purgeArchivedSessionsBefore(
-                        connection,
-                        cutoff,
-                        batchSize,
-                        JdbcTransactions.supportsForUpdate(connection),
-                        SESSION_KEY_ORDER,
-                        runDao,
-                        suspensionDao,
-                        intentDao));
-        for (SessionKey purgedKey : outcome.purgedSessions()) {
-            deleteSessionBlobsBestEffort(purgedKey);
+        int inspected = 0;
+        int purged = 0;
+        int skipped = 0;
+        JdbcMaintenanceDao.ArchivedSessionCursor cursor = null;
+        while (purged < batchSize) {
+            int remaining = batchSize - purged;
+            int pageSize = Math.min(
+                    Math.max(remaining, JdbcMaintenanceDao.MIN_RETENTION_PAGE_SIZE),
+                    JdbcMaintenanceDao.MAX_RETENTION_PAGE_SIZE);
+            JdbcMaintenanceDao.ArchivedSessionCursor pageCursor = cursor;
+            List<JdbcMaintenanceDao.ArchivedSessionCursor> page = JdbcTransactions.read(
+                    dataSource,
+                    "scan archived sessions",
+                    connection -> maintenanceDao.findArchivedSessionsPage(
+                            connection, cutoff, pageCursor, pageSize));
+            if (page.isEmpty()) {
+                break;
+            }
+            List<SessionKey> lockOrder = new ArrayList<>(page.size());
+            for (JdbcMaintenanceDao.ArchivedSessionCursor entry : page) {
+                lockOrder.add(entry.sessionKey());
+            }
+            lockOrder.sort(SESSION_KEY_ORDER);
+            JdbcMaintenanceDao.PurgeOutcome outcome = JdbcTransactions.execute(
+                    dataSource,
+                    "purge archived session batch",
+                    connection -> maintenanceDao.purgeCandidatePage(
+                            connection,
+                            cutoff,
+                            page,
+                            lockOrder,
+                            remaining,
+                            supportsForUpdate(connection),
+                            runDao,
+                            suspensionDao,
+                            intentDao));
+            inspected += outcome.result().inspected();
+            purged += outcome.result().purged();
+            skipped += outcome.result().skipped();
+            for (SessionKey purgedKey : outcome.purgedSessions()) {
+                deleteSessionBlobsBestEffort(purgedKey);
+            }
+            JdbcMaintenanceDao.ArchivedSessionCursor lastInspected = outcome.lastInspected();
+            if (lastInspected == null || (cursor != null && cursor.equals(lastInspected))) {
+                break;
+            }
+            if (purged >= batchSize
+                    || (outcome.result().inspected() == page.size() && page.size() < pageSize)) {
+                break;
+            }
+            cursor = lastInspected;
         }
-        return outcome.result();
+        return new RetentionBatchResult(inspected, purged, skipped);
+    }
+
+    /** Detects and caches the relational dialect once per store instance to avoid per-tx metadata RPCs. */
+    private JdbcDialect dialect(Connection connection) throws SQLException {
+        JdbcDialect dialect = cachedDialect;
+        if (dialect == null) {
+            dialect = JdbcDialect.detect(connection);
+            cachedDialect = dialect;
+        }
+        return dialect;
+    }
+
+    /** Reports whether this store's dialect supports {@code SELECT ... FOR UPDATE} row locks. */
+    private boolean supportsForUpdate(Connection connection) throws SQLException {
+        return JdbcTransactions.supportsForUpdate(dialect(connection));
     }
 
     /** Deletes external blobs for a session strictly after its DB deletion has committed. */

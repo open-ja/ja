@@ -218,7 +218,8 @@ class JdbcDynamicProfileRecoveryTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         store.start(new StartRunCommand(
                 key,
                 0L,

@@ -15,6 +15,7 @@ import io.github.kongweiguang.ja.agent.context.DefaultCompactionStrategy;
 import io.github.kongweiguang.ja.agent.context.DefaultTokenEstimator;
 import io.github.kongweiguang.ja.agent.context.ModelSummaryGenerator;
 import io.github.kongweiguang.ja.agent.context.PromptSection;
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
 import io.github.kongweiguang.ja.agent.delivery.DeliverySubscription;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
@@ -278,7 +279,7 @@ class CoreHardeningRegressionTest {
             RunCheckpoint checkpoint = new RunCheckpoint(
                     runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null,
                     snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             runtime.store().start(new StartRunCommand(
                     session.key(), 0L, null, EntryBatch.of(List.of()), stored, checkpoint,
                     "op-1", "fp-1", fence, List.of()));
@@ -348,7 +349,7 @@ class CoreHardeningRegressionTest {
                 store,
                 store,
                 channel,
-                new AgentEventWireCodec(new JacksonJsonCodec()),
+                new DefaultWireEventTranslator(new AgentEventWireCodec(new JacksonJsonCodec())),
                 EventDeliveryOptions.defaults(),
                 77L);
         AtomicReference<IntSupplier> boundGauge = new AtomicReference<>();
@@ -468,7 +469,7 @@ class CoreHardeningRegressionTest {
                 store,
                 store,
                 sharedChannel,
-                new AgentEventWireCodec(new JacksonJsonCodec()),
+                new DefaultWireEventTranslator(new AgentEventWireCodec(new JacksonJsonCodec())),
                 EventDeliveryOptions.defaults(),
                 91L)) {
             try (AgentRuntime runtime = AgentRuntime.builder()
@@ -514,7 +515,7 @@ class CoreHardeningRegressionTest {
                 store,
                 store,
                 channel,
-                new AgentEventWireCodec(new JacksonJsonCodec()),
+                new DefaultWireEventTranslator(new AgentEventWireCodec(new JacksonJsonCodec())),
                 EventDeliveryOptions.defaults(),
                 epoch)) {
             try (AgentRuntime runtimeA = AgentRuntime.builder()
@@ -721,7 +722,7 @@ class CoreHardeningRegressionTest {
             RunCheckpoint checkpoint = new RunCheckpoint(
                     runKey, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, null, null, null,
                     snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             store.start(new StartRunCommand(
                     session.key(), 0L, null, EntryBatch.of(List.of()), stored, checkpoint,
                     "op-hitl", "fp-hitl", fence, List.of()));
@@ -739,7 +740,7 @@ class CoreHardeningRegressionTest {
             RunCheckpoint suspendedCheckpoint = new RunCheckpoint(
                     runKey, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, null, null, "batch-1",
                     snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             store.commit(new RunCommit.PrepareToolBatch(
                     runKey, 0L, null, fence, EntryBatch.of(List.of()), List.of(),
                     batch, RunState.SUSPENDED, ExecutionPhase.EXECUTE_TOOLS,
@@ -788,7 +789,7 @@ class CoreHardeningRegressionTest {
             RunCheckpoint checkpoint = new RunCheckpoint(
                     runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null,
                     snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             store.start(new StartRunCommand(
                     session.key(), 0L, null, EntryBatch.of(List.of()), stored, checkpoint,
                     "op-sec", "fp-sec", fence, List.of()));
@@ -859,7 +860,7 @@ class CoreHardeningRegressionTest {
                 store,
                 store,
                 channel,
-                new AgentEventWireCodec(new JacksonJsonCodec()),
+                new DefaultWireEventTranslator(new AgentEventWireCodec(new JacksonJsonCodec())),
                 EventDeliveryOptions.defaults(),
                 epoch);
                 DeliverySubscription sub = sharedDelivery.open(
@@ -1005,7 +1006,7 @@ class CoreHardeningRegressionTest {
      */
     @Test
     void ownedExtensionFailingDuringCatalogValidationIsClosedOnce() {
-        ExtensionRegistry registry = new ExtensionRegistry();
+        ExtensionRegistry registry = new ExtensionRegistry(Set.of(), Set.of());
         AgentExtension first = new AgentExtension() {
             @Override
             public String name() {
@@ -1079,7 +1080,7 @@ class CoreHardeningRegressionTest {
                 sameInstanceCloseCount.incrementAndGet();
             }
         };
-        ExtensionRegistry secondRegistry = new ExtensionRegistry();
+        ExtensionRegistry secondRegistry = new ExtensionRegistry(Set.of(), Set.of());
         secondRegistry.register(sameOwned);
         assertThrows(JaException.class, () -> secondRegistry.register(sameOwned));
         assertEquals(0, sameInstanceCloseCount.get());
@@ -1135,7 +1136,7 @@ class CoreHardeningRegressionTest {
             RunCheckpoint checkpoint = new RunCheckpoint(
                     runKey, 0L, ExecutionPhase.EXECUTE_TOOLS, 0, null, null, null,
                     snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             delegate.start(new StartRunCommand(
                     session.key(), 0L, null, EntryBatch.of(List.of()), stored, checkpoint,
                     "op-race", "fp-race", fence, List.of()));
@@ -1149,7 +1150,7 @@ class CoreHardeningRegressionTest {
             RunCheckpoint suspendedCheckpoint = new RunCheckpoint(
                     runKey, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, null, null, "batch-race",
                     snapshot, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                    OutputProgress.none(), PendingQueues.empty());
+                    OutputProgress.none(), PendingQueues.empty(), List.of());
             delegate.commit(new RunCommit.PrepareToolBatch(
                     runKey, 0L, null, fence, EntryBatch.of(List.of()), List.of(),
                     batch, RunState.SUSPENDED, ExecutionPhase.EXECUTE_TOOLS,
@@ -1218,7 +1219,7 @@ class CoreHardeningRegressionTest {
         RunCheckpoint checkpoint = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null,
                 snapshot, TurnSnapshot.initial(0), accounting,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         return store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.of(List.of()), run, checkpoint,
                 "op-" + runId, "fp-" + runId,

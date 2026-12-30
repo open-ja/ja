@@ -149,7 +149,8 @@ final class SessionOutcomeReconciler {
                 checkpoint.turn(),
                 checkpoint.accounting(),
                 checkpoint.output(),
-                checkpoint.queues());
+                checkpoint.queues(),
+                checkpoint.discoveredTools());
         String sanitizedReason = SensitiveDataSanitizer.sanitizeDiagnostic(
                 request.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS);
         JournalEventDraft resolutionDraft = new JournalEventDraft(

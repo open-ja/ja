@@ -101,6 +101,9 @@ final class PrepareToolsPhase {
                 tool = AskUserTool.instance();
             }
             if (tool != null) {
+                if (RunSupport.isBuiltInToolSearch(deps, tool)) {
+                    continue;
+                }
                 RunSupport.verifyToolAuthorization(deps, segment, tool);
             }
         }
@@ -113,7 +116,9 @@ final class PrepareToolsPhase {
                 batchId,
                 segment.checkpoint.turn().executableTools(),
                 segment.cancelToken,
-                segment.resolvedProfile.effectiveApprovalPolicy());
+                segment.resolvedProfile.effectiveApprovalPolicy(),
+                deps.toolSearchOptions().enabled(),
+                segment.checkpoint.turn().deferredCandidateTools());
         if (segment.lease.isFenceLost()) {
             return;
         }
@@ -139,7 +144,8 @@ final class PrepareToolsPhase {
                 segment.checkpoint.turn(),
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         List<JournalEventDraft> drafts = suspending
                 ? List.of(
                         RunCommitSupport.milestoneDraft(
@@ -274,13 +280,6 @@ final class PrepareToolsPhase {
     /** Result of applying a {@code READY} suspension batch onto its linked tool intents. */
     record SuspensionResolutionOutcome(
             List<ToolIntent> intents, List<SuspensionItem> pendingExternalItems) {
-    }
-
-    /** Translates resolved {@link SuspensionItem} payloads onto their linked {@link ToolIntent}s. */
-    List<ToolIntent> applySuspensionAnswers(
-            RunSegmentContext segment, List<ToolIntent> intents, SuspensionBatch batch) {
-        return resolveSuspensionAnswers(
-                segment, intents, batch, segment.ensureTurnCatalog().toolCatalog()).intents();
     }
 
     /**
@@ -564,7 +563,8 @@ final class PrepareToolsPhase {
                 segment.checkpoint.turn(),
                 accounting,
                 segment.checkpoint.output(),
-                segment.checkpoint.queues());
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
         RunState targetState = cancelled
                 ? (segment.run.state().canTransitionTo(RunState.CANCELLED)
                         ? segment.run.state()

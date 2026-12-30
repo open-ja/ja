@@ -386,7 +386,8 @@ class SessionTreeAndCompactionTest {
                 null, null, null, null, 0, null, null, null, NOW, NOW, null);
         RunCheckpoint checkpoint = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.CALL_MODEL, 0, expectedTip, null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         return new StartRunCommand(
                 key, expectedVersion, expectedTip, EntryBatch.single(initialEntry),
                 run, checkpoint, operationKey, fingerprint, fence, List.of());
@@ -399,7 +400,8 @@ class SessionTreeAndCompactionTest {
                 RunProfile.defaults("default", MODEL), "1.0", "fp-profile", runKey.sessionKey());
         RunCheckpoint checkpoint = new RunCheckpoint(
                 runKey, expectedRevision + 1L, ExecutionPhase.FINALIZE_TURN, 0, nextEntry.id(), null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         return new RunCommit.CommitModelResponse(
                 runKey, expectedRevision, expectedTip, fence, EntryBatch.single(nextEntry),
                 RunState.RUNNING, ExecutionPhase.FINALIZE_TURN, checkpoint, RunAccounting.ZERO, List.of());

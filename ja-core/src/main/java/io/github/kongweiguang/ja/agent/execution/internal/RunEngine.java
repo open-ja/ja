@@ -37,6 +37,8 @@ import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
 import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
@@ -56,6 +58,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -148,7 +151,9 @@ public final class RunEngine {
             ToolOutputProjector outputProjector,
             List<OutputGuardrail> outputGuardrails,
             int maxOutputGuardRetries,
-            ScheduledExecutorService leaseScheduler) {
+            ScheduledExecutorService leaseScheduler,
+            ToolSearchOptions toolSearchOptions,
+            BiConsumer<RunKey, List<ToolSearchCandidate>> deferredCandidateUpdater) {
         /** Validates required collaborators, fills safe defaults, and freezes middleware order. */
         public Dependencies {
             Objects.requireNonNull(sessionStore, "sessionStore");
@@ -191,7 +196,19 @@ public final class RunEngine {
             if (maxOutputGuardRetries < 0 || maxOutputGuardRetries > 5) {
                 throw JaException.invalidArgument("maxOutputGuardRetries must be between 0 and 5");
             }
+            toolSearchOptions = toolSearchOptions == null
+                    ? ToolSearchOptions.disabled()
+                    : toolSearchOptions;
+            deferredCandidateUpdater = deferredCandidateUpdater == null
+                    ? RunEngine::ignoreDeferredCandidates
+                    : deferredCandidateUpdater;
         }
+    }
+
+    /** No-op deferred candidate callback used when deferred tool search is disabled. */
+    private static void ignoreDeferredCandidates(
+            RunKey ignoredRunKey, List<ToolSearchCandidate> ignoredCandidates) {
+        // Intentionally empty when deferred tool search is disabled.
     }
 
     /**
@@ -440,6 +457,7 @@ public final class RunEngine {
             try {
                 driveLoop(segment);
             } finally {
+                deps.deferredCandidateUpdater().accept(runKey, List.of());
                 RunSegmentContext.captureUnpersistedAccounting(segment);
             }
             if (ownedResource instanceof ExecutionSegment execSegment) {

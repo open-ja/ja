@@ -13,7 +13,7 @@
 [![Agent Skill](https://img.shields.io/badge/Skill-npx%20skills%20add-10b981.svg)](#ai-编程-skillskillsja-agent-与-skillmd)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![JDK](https://img.shields.io/badge/JDK-21%2B-blue.svg)](#环境要求)
-[![Modules](https://img.shields.io/badge/Modules-17-blue.svg)](#模块总览)
+[![Modules](https://img.shields.io/badge/Modules-18-blue.svg)](#模块总览)
 [![Release](https://img.shields.io/github/v/release/open-ja/ja)](https://github.com/open-ja/ja/releases/latest)
 
 **极简、纯 Java 21 的后端 AI Agent 运行时框架，汲取 Pi 双层循环与树形会话设计精髓。**
@@ -41,12 +41,12 @@
 flowchart TB
     subgraph Starters["4. starters/（框架接入层）"]
         Direct["纯 Java API（Ja.agent() / AgentRuntime）"]
-        Boot["ja-spring-boot-starter（Spring Boot 3.5 · @JaTool · JaHealthIndicator · AgentSseBridge）"]
-        Solon["ja-solon-starter（Solon 4.1 · JaSolonPlugin · @JaTool · AgentSseBridge）"]
+        Boot["ja-spring-boot-starter（Spring Boot 3.5 · @JaTool · JaHealthIndicator · AgentSseBridge · ProtocolSseBridge）"]
+        Solon["ja-solon-starter（Solon 4.1 · JaSolonPlugin · @JaTool · AgentSseBridge · ProtocolSseBridge）"]
     end
 
     subgraph Core["核心层（ja-core + ja-ai）"]
-        Agent["ja-core（RunEngine · Tree Session · HITL/EXTERNAL_CALL · PAUSED · Guardrails · Offload）"]
+        Agent["ja-core（RunEngine · Tree Session · Tool Search · HITL/EXTERNAL_CALL · PAUSED · Guardrails · Offload）"]
         AI["ja-ai（OpenAI Completions / Responses · Anthropic · Gemini · Mock · EventStream · OkHttp 4.12）"]
     end
 
@@ -66,6 +66,7 @@ flowchart TB
         Skills["ja-skills（懒加载 SKILL.md 目录 + SkillScope）"]
         SkillsJdbc["ja-skills-jdbc（ja_skill Source & Writer）"]
         MCP["ja-mcp（Streamable HTTP & stdio MCP 客户端）"]
+        Protocol["ja-protocol（OpenAI · Anthropic · Gemini · AG-UI 1.0 · Vercel AI SDK v1）"]
         Obs["ja-observability（Micrometer 指标 · Observation · OTel Bridge）"]
         Redis["ja-redis（RedisLiveEventChannel · RedisExecutionAdmission）"]
     end
@@ -83,6 +84,7 @@ flowchart TB
     Agent <--> Skills
     Skills <--> SkillsJdbc
     Agent <--> MCP
+    Agent <--> Protocol
     Agent <--> Obs
     Agent <--> Redis
 ```
@@ -94,6 +96,7 @@ flowchart TB
 - **统一持久化运行命令、HITL 与 `EXTERNAL_CALL`**：活动运行控制命令（`STEER`、`FOLLOW_UP`、`PAUSE`、`RESUME`）经 `ja_run_command` 事务持久化与原子消费；`RunState.PAUSED` 与 `SuspensionKind.EXTERNAL_CALL`（`ToolExecutionTarget.EXTERNAL`）安全释放执行租约以支持人工暂停和客户端远程工具委派。
 - **默认拒绝权限与内置内容守卫**：三态 `AccessScope`（`ALL` / `NONE` / `ONLY`）将空白名单归一化为 `NONE`；内置 `PromptInjectionGuardrail`、`PiiRedactionGuardrail` 与 `ContentLengthGuardrail` 与 `ToolGuardrail` 协同生效。
 - **零 BLOB 关系存储与无状态工具输出卸载**：`ja-store-jdbc` 仅存元数据与 `storage_key`（零数据库 BLOB），使用标量列 `estimated_cost_currency` / `estimated_cost_amount` + `idx_ja_run_cost`，在 PostgreSQL 与 MySQL 启用 `FOR UPDATE SKIP LOCKED`；`BlobToolOutputStore` 经 `AttachmentBlobStore.resolveStorageKey` 与 `deleteByPrefix` 保持 100% 无状态。
+- **延迟工具搜索与可插拔多协议转接器**：支持 `@JaTool(deferred = true, tags = ...)` 与 `McpServerConfig.withDeferTools(true)` 按需通过纯 JDK 字段加权 BM25 `tool_search` 加载工具，具备 Prompt Cache 稳定前缀保护、`AccessScope` 交集校验与零 DDL `RunCheckpoint.discoveredTools` 断点恢复；搭配 `ja-core` `WireEventTranslator` 与零 Web 框架依赖的 `capabilities/ja-protocol`，原生对外输出 OpenAI Chat Completions、Anthropic Messages、Google Gemini、AG-UI 1.0 与 Vercel AI SDK v1 协议流。
 - **可选 Redis 集群协同**：`ja-redis` 提供 `RedisLiveEventChannel`（`JedisPubSubBridge` 断连对账与 PING 看门狗）与 `RedisExecutionAdmission`（基于 Redis 服务端 `TIME` 的 Lua + `EVALSHA` 分布式信号量，本地计数 O(1)）。
 
 ## 模块总览
@@ -102,7 +105,7 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | 核心 | `ja-bom` | `io.github.kongweiguang:ja-bom:0.3.5` | — | 独立 BOM，统一对齐 Ja 全系列模块版本（不覆盖第三方 BOM）。 |
 | 核心 | `ja-ai` | `io.github.kongweiguang:ja-ai:0.3.5` | `io.github.kongweiguang.ja.ai` | 厂商中立模型、消息、多模态附件、领域 JSON、`OkHttpTransportOptions`、`ModelEventSink` 与有界背压 `EventStream`；内置 5 种流式适配器。 |
-| 核心 | `ja-core` | `io.github.kongweiguang:ja-core:0.3.5` | `io.github.kongweiguang.ja.agent` | 统一 `RunEngine`、Pi 双层循环、Tree Session + CAS、持久化控制命令、`RunState.PAUSED`、`SuspensionKind.EXTERNAL_CALL`、`AccessScope`、`OutputContract<T>`、子任务、内置守卫、`OffloadingToolOutputProjector`、无状态 `BlobToolOutputStore`、`ReadToolOutputTool` 与 `InMemoryAgentStore`。 |
+| 核心 | `ja-core` | `io.github.kongweiguang:ja-core:0.3.5` | `io.github.kongweiguang.ja.agent` | 统一 `RunEngine`、Pi 双层循环、Tree Session + CAS、延迟工具搜索（`tool_search` / `Bm25ToolSearchStrategy`）、`WireEventTranslator`、`TurnContext.latestUserText()`、持久化控制命令、`RunState.PAUSED`、`SuspensionKind.EXTERNAL_CALL`、`AccessScope`、`OutputContract<T>`、子任务、内置守卫、`OffloadingToolOutputProjector`、无状态 `BlobToolOutputStore`、`ReadToolOutputTool` 与 `InMemoryAgentStore`。 |
 | 核心 | `ja-testkit` | `io.github.kongweiguang:ja-testkit:0.3.5` | `io.github.kongweiguang.ja.testkit` | `test` scope 测试 DSL：`ScriptedModelScenario`、`RecordingTool`、`ApprovalScenario`、`ManualClock`、`FaultInjectingStore`、`StoreContract`、`RunCommandStoreContract`、`ExternalSuspensionStoreContract`。 |
 | 存储 | `storage/ja-store-local` | `io.github.kongweiguang:ja-store-local:0.3.5` | `io.github.kongweiguang.ja.store.local` | 单机 `LocalStorageBundle`，统一 `JsonlAgentStore`（`sessions/`）、`LocalFileAttachmentBlobStore`（`blobs/`）与 `LocalFileToolOutputStore`（`tool-outputs/`），采用单层 64 字符 SHA-256 分区目录（兼容 Windows `MAX_PATH`）。 |
 | 存储 | `storage/ja-store-jdbc` | `io.github.kongweiguang:ja-store-jdbc:0.3.5` | `io.github.kongweiguang.ja.store.jdbc` | 12 表全新 `AgentStore`（`ja_schema_version` + 11 张存储表，含 `ja_run_command`），零数据库 BLOB、标量成本列 + `idx_ja_run_cost`、`ja_session` 与 `ja_run` 双表 `FOR UPDATE SKIP LOCKED`、`ddlScript(JdbcDialect)`，支持 PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin` / H2。 |
@@ -112,13 +115,14 @@ flowchart TB
 | 沙箱 | `sandbox/ja-sandbox-k8s` | `io.github.kongweiguang:ja-sandbox-k8s:0.3.5` | `io.github.kongweiguang.ja.sandbox.k8s` | 基于 Fabric8 `6.13.4` 的 `KubernetesSandboxProvider` 与 `KubernetesSandboxBackend`，提供无 `docker.sock` 暴露的隔离 Pod 沙箱。 |
 | 能力 | `capabilities/ja-skills` | `io.github.kongweiguang:ja-skills:0.3.5` | `io.github.kongweiguang.ja.skills` | 可插拔 `SKILL.md` 源（文件系统 / Classpath / 内存），支持 `SkillScope`、`SkillsExtension.scoped(...)`、`onSnapshotChanged`、懒加载目录注入与 `read_skill`。 |
 | 能力 | `capabilities/ja-skills-jdbc` | `io.github.kongweiguang:ja-skills-jdbc:0.3.5` | `io.github.kongweiguang.ja.skills.jdbc` | 单表 `ja_skill`（`updated_at_ms BIGINT NOT NULL`）`JdbcSkillSource`、`JdbcSkillSchema`（`ddlScript(Dialect)`）与读写分离的 `JdbcSkillWriter`（H2 / PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin`）。 |
-| 能力 | `capabilities/ja-mcp` | `io.github.kongweiguang:ja-mcp:0.3.5` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP 与 stdio MCP 客户端与 `McpExtension`，支持懒发现、`DispatchState` / `OUTCOME_UNKNOWN`、SSRF `McpEndpointPolicy`、引用计数会话与 `tools/list_changed` 刷新。 |
+| 能力 | `capabilities/ja-mcp` | `io.github.kongweiguang:ja-mcp:0.3.5` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP 与 stdio MCP 客户端与 `McpExtension`，支持懒发现、`McpServerConfig.http`/`builder`（`deferTools` / `trustReadOnlyAnnotations`）、`McpToolAnnotations`、`DispatchState` / `OUTCOME_UNKNOWN`、SSRF `McpEndpointPolicy`、引用计数会话与 `tools/list_changed` 刷新。 |
+| 能力 | `capabilities/ja-protocol` | `io.github.kongweiguang:ja-protocol:0.3.5` | `io.github.kongweiguang.ja.protocol` | 零 Web 框架依赖的可插拔多协议转接器（`ProtocolAdapter`、`ProtocolAdapters`、`ProtocolMediaPolicy`、统一 `requestConverter()`），覆盖 OpenAI Chat Completions、Anthropic Messages、Google Gemini、AG-UI 1.0 与 Vercel AI SDK UI Message Stream v1。 |
 | 能力 | `capabilities/ja-observability` | `io.github.kongweiguang:ja-observability:0.3.5` | `io.github.kongweiguang.ja.observability` | 低基数 Micrometer 指标（**37 项**指标名）、**7 项** `Observation` 跨度与可选 OpenTelemetry `OtelExecutionTraceBridge`。 |
 | 能力 | `capabilities/ja-redis` | `io.github.kongweiguang:ja-redis:0.3.5` | `io.github.kongweiguang.ja.redis` | 可选 Jedis `5.2.0` 集群模块：`RedisOptions`、`RedisLiveEventChannel`（`JedisPubSubBridge` 断连对账 + PING 看门狗）与 `RedisExecutionAdmission`（Redis 服务端 `TIME` Lua + `EVALSHA`，本地计数 O(1)）。 |
-| 启动器 | `starters/ja-spring-boot-starter` | `io.github.kongweiguang:ja-spring-boot-starter:0.3.5` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` 自动装配（22 个 `Ja*Properties` 类）、统一 `ja.storage.*`、可选 `ja.agent.redis.*` / 守卫 / 工具输出卸载 / S3、`@JaTool` 扫描、`JaHealthIndicator` 与 `AgentSseBridge`。 |
-| 启动器 | `starters/ja-solon-starter` | `io.github.kongweiguang:ja-solon-starter:0.3.5` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` SPI 插件（`JaSolonPlugin`），与 Spring Boot 自动装配及 `Ja*Properties` 1:1 镜像，含 `@JaTool` 扫描与 `solon-web-sse` `AgentSseBridge`。 |
+| 启动器 | `starters/ja-spring-boot-starter` | `io.github.kongweiguang:ja-spring-boot-starter:0.3.5` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` 自动装配（**25** 个 `Ja*Properties` 类）、统一 `ja.storage.*`、可选 `ja.agent.tool-search.*` / `protocol.*` / `context.contributor-timeout` / `redis.*` / 守卫 / 工具输出卸载 / S3、`@JaTool` 扫描、`JaHealthIndicator`、`AgentSseBridge` 与 `ProtocolSseBridge`。 |
+| 启动器 | `starters/ja-solon-starter` | `io.github.kongweiguang:ja-solon-starter:0.3.5` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` SPI 插件（`JaSolonPlugin`），与 Spring Boot 自动装配及 **25** 个 `Ja*Properties` 1:1 镜像，含 `@JaTool` 扫描与 `solon-web-sse` `AgentSseBridge` / `ProtocolSseBridge`。 |
 
-> 连同父 POM `io.github.kongweiguang:ja-parent:0.3.5`，完整构建共 **18 个 Maven 工程 / 17 个子模块**，按需引入即可。
+> 连同父 POM `io.github.kongweiguang:ja-parent:0.3.5`，完整构建共 **19 个 Maven 工程 / 18 个子模块**，按需引入即可。
 
 ## 安装依赖
 
@@ -169,6 +173,7 @@ flowchart TB
 <dependency><groupId>io.github.kongweiguang</groupId><artifactId>ja-skills</artifactId></dependency>
 <dependency><groupId>io.github.kongweiguang</groupId><artifactId>ja-skills-jdbc</artifactId></dependency>
 <dependency><groupId>io.github.kongweiguang</groupId><artifactId>ja-mcp</artifactId></dependency>
+<dependency><groupId>io.github.kongweiguang</groupId><artifactId>ja-protocol</artifactId></dependency>
 <dependency><groupId>io.github.kongweiguang</groupId><artifactId>ja-observability</artifactId></dependency>
 <dependency><groupId>io.github.kongweiguang</groupId><artifactId>ja-redis</artifactId></dependency>
 ```
@@ -190,6 +195,7 @@ dependencies {
     // implementation("io.github.kongweiguang:ja-skills")
     // implementation("io.github.kongweiguang:ja-skills-jdbc")
     // implementation("io.github.kongweiguang:ja-mcp")
+    // implementation("io.github.kongweiguang:ja-protocol")
     // implementation("io.github.kongweiguang:ja-observability")
     // implementation("io.github.kongweiguang:ja-redis")
 }
@@ -304,6 +310,16 @@ ja:
     tool-output:
       offload:
         enabled: false
+    tool-search:
+      enabled: false
+      default-limit: 8
+      max-limit: 20
+    context:
+      contributor-timeout: 5s
+    protocol:
+      enabled: true
+      allow-remote-media-urls: false
+      max-inline-bytes: 20971520
     redis:
       enabled: false # 为 true 且缺少 ja-redis 时启动快速失败
       host: localhost
@@ -386,6 +402,44 @@ try (LocalStorageBundle local = LocalStorageBundle.open(Path.of("./ja-data"))) {
 </details>
 
 <details>
+<summary><strong>HITL 审批、<code>EXTERNAL_CALL</code> 与持久化 <code>pause/resume</code></strong></summary>
+
+```java
+import io.github.kongweiguang.ja.agent.suspension.ApprovalAnswer;
+import io.github.kongweiguang.ja.agent.suspension.ApprovalRequest;
+import io.github.kongweiguang.ja.agent.suspension.ItemState;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
+
+// 经 ja_run_command 持久化的跨节点安全暂停与恢复：
+var pauseAck = session.pause(runId, "operator-alice", "manual inspection");
+var resumeAck = session.resume(runId, "operator-alice", "continue");
+
+// 有界审批恢复（切勿在审批提交前阻塞 run.result().join()）：
+Optional<SuspensionBatch> open = session.openSuspension(runId);
+if (open.isPresent() && open.get().state() == SuspensionState.OPEN) {
+    SuspensionBatch batch = open.get();
+    long revision = batch.revision();
+    for (SuspensionItem item : batch.items()) {
+        if (item.state() == ItemState.PENDING && item.request() instanceof ApprovalRequest approval) {
+            var submitted = session.submitSuspension(
+                    runId, batch.batchId(),
+                    new SuspensionSubmission(
+                            item.itemId(), revision, "approve-" + item.itemId(),
+                            "operator-alice", new ApprovalAnswer(true, "Approved " + approval.toolName())));
+            revision = submitted.batch().revision();
+        }
+    }
+}
+```
+
+标记 `ToolExecutionTarget.EXTERNAL` 的工具绝不在 JVM 内执行，而是以 `SuspensionKind.EXTERNAL_CALL` 挂起，等待客户端或远端 Worker 通过 `submitSuspension(...)` 回填结果。
+
+</details>
+
+<details>
 <summary><strong>MCP、懒加载 <code>SKILL.md</code>、沙箱与可观测性</strong></summary>
 
 ```java
@@ -411,7 +465,7 @@ ObservabilityMiddleware observability = JaObservability.create(
         meterRegistry, observationRegistry, JaObservabilityOptions.defaults());
 
 try (McpExtension mcp = new McpExtension(
-             new McpServerConfig("docs", URI.create("http://localhost:8090/mcp")));
+             McpServerConfig.http("docs", URI.create("http://localhost:8090/mcp")));
      AgentRuntime runtime = Ja.agent()
              .model(ModelRef.openAi("gpt-4.1-mini"))
              .extension(mcp)
@@ -458,7 +512,7 @@ npx skills add open-ja/ja
 .\mvnw.cmd --batch-mode clean verify
 ```
 
-`verify` 编译全部 **18 个 Maven 工程 / 17 个子模块**，执行单元测试、Checkstyle、SpotBugs 与 Maven Enforcer 检查。
+`verify` 编译全部 **19 个 Maven 工程 / 18 个子模块**，执行单元测试、Checkstyle、SpotBugs 与 Maven Enforcer 检查。
 
 ### 外部 PostgreSQL / MySQL / Redis 集成测试
 
@@ -490,7 +544,7 @@ npx skills add open-ja/ja
 ## CI 与发版
 
 - **CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 **Ubuntu、Windows、macOS** 三系统运行 Temurin JDK 21 `verify`，并在 **PostgreSQL 16** 与 **MySQL 8.4** 容器上运行 `ExternalJdbcDatabaseIT >= 8`、`ExternalJdbcSkillIT >= 3` 与 `ExternalMysqlSkillCollationIT >= 1`（`skipped == 0`）。
-- **发版**（[`.github/workflows/publish.yml`](.github/workflows/publish.yml)）：先通过 PostgreSQL 16、MySQL 8.4 与 **Redis 7**（`ExternalRedisIT >= 1`，`skipped == 0`）门禁，通过 `-Possrh` 签名并核验全部 **66 个** `.asc` 签名（`66` `.jar`/`.pom` + `66` `.asc` = `132` 个文件），校验 `central-bundle.zip` 清单后发布至 Sonatype Central Portal 并创建 GitHub Release。
+- **发版**（[`.github/workflows/publish.yml`](.github/workflows/publish.yml)）：先通过 PostgreSQL 16、MySQL 8.4 与 **Redis 7**（`ExternalRedisIT >= 1`，`skipped == 0`）门禁，通过 `-Possrh` 签名并核验全部 **70 个** `.asc` 签名（`70` `.jar`/`.pom` + `70` `.asc` = `140` 个文件），校验 `central-bundle.zip` 清单后发布至 Sonatype Central Portal 并创建 GitHub Release。
 
 ## 参考应用与社区生态
 

@@ -826,4 +826,15 @@
         </Or>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+    <!-- Compact constructors copy tags into a fresh LinkedHashSet wrapped with Collections.unmodifiableSet to preserve encounter order. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.tool.ToolFlags"/>
+        <Field name="tags"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate"/>
+        <Field name="tags"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
 </FindBugsFilter>

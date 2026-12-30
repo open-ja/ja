@@ -6,22 +6,42 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.kongweiguang.ja.agent.AgentRuntime;
+import io.github.kongweiguang.ja.agent.AgentSession;
+import io.github.kongweiguang.ja.agent.context.CompactionOutcome;
+import io.github.kongweiguang.ja.agent.context.CompactionPayload;
+import io.github.kongweiguang.ja.agent.context.CompactionStrategy;
+import io.github.kongweiguang.ja.agent.context.ContextBudget;
+import io.github.kongweiguang.ja.agent.context.ContextPolicy;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
+import io.github.kongweiguang.ja.agent.phase9.Phase9TestFixtures;
+import io.github.kongweiguang.ja.agent.run.AgentRun;
 import io.github.kongweiguang.ja.agent.run.RunKey;
+import io.github.kongweiguang.ja.agent.run.RunRequest;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.session.EntryType;
+import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.RunEventJournal;
 import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
+import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.tool.AgentTool;
+import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
+import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
+import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonNumber;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
+import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -37,6 +57,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,13 +88,13 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "run.completed");
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         EventDeliveryOptions options = new EventDeliveryOptions(
                 32, 2, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(30));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, 10L);
+                journal, stubRunStore(journal), channel, translator, options, 10L);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -99,14 +120,14 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "run.suspended");
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
                 journal,
                 stubRunStore(journal),
                 channel,
-                codec,
+                translator,
                 EventDeliveryOptions.defaults(),
                 10L);
                 DeliverySubscription ignored = delivery.open(
@@ -132,14 +153,14 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "run.completed");
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
                 journal,
                 stubRunStore(journal),
                 channel,
-                codec,
+                translator,
                 EventDeliveryOptions.defaults(),
                 10L);
                 DeliverySubscription ignored = delivery.open(
@@ -165,14 +186,14 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "run.outcome_unknown");
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
                 journal,
                 stubRunStore(journal),
                 channel,
-                codec,
+                translator,
                 EventDeliveryOptions.defaults(),
                 10L);
                 DeliverySubscription ignored = delivery.open(
@@ -204,13 +225,13 @@ class EventDeliveryTest {
         replayJournal.append(RUN_KEY, "run.outcome_unknown");
 
         InMemoryLiveEventChannel replayChannel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         RecordingSink replaySink = new RecordingSink();
         try (EventDelivery delivery = new EventDelivery(
                 replayJournal,
                 stubRunStore(replayJournal),
                 replayChannel,
-                codec,
+                translator,
                 EventDeliveryOptions.defaults(),
                 11L);
                 DeliverySubscription ignored = delivery.open(
@@ -240,7 +261,7 @@ class EventDeliveryTest {
         RecordingSink liveSink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
-                liveJournal, stubRunStore(liveJournal), liveChannel, codec, options, 22L);
+                liveJournal, stubRunStore(liveJournal), liveChannel, translator, options, 22L);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -292,13 +313,13 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "turn.started"); // cursor 2
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         EventDeliveryOptions options = new EventDeliveryOptions(
                 32, 100, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(30));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, 77L);
+                journal, stubRunStore(journal), channel, translator, options, 77L);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -423,13 +444,13 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "run.started");
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         EventDeliveryOptions options = new EventDeliveryOptions(
                 32, 100, Duration.ofMillis(40), Duration.ofSeconds(5), Duration.ofSeconds(10));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, 1L);
+                journal, stubRunStore(journal), channel, translator, options, 1L);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -453,14 +474,14 @@ class EventDeliveryTest {
     void maxSubscriptionLifetimeClampsLongerCallerTimeout() throws Exception {
         FakeJournal journal = new FakeJournal(RunState.RUNNING);
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         EventDeliveryOptions options = new EventDeliveryOptions(
                 16, 10, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofMillis(120));
         RecordingSink sink = new RecordingSink();
 
         long startNanos = System.nanoTime();
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, 1L);
+                journal, stubRunStore(journal), channel, translator, options, 1L);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -482,11 +503,11 @@ class EventDeliveryTest {
         journal.append(RUN_KEY, "turn.started");
 
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         RecordingSink sink = new RecordingSink();
 
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, EventDeliveryOptions.defaults());
+                journal, stubRunStore(journal), channel, translator, EventDeliveryOptions.defaults());
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -507,7 +528,7 @@ class EventDeliveryTest {
     void continuousLiveTrafficStillExpiresAtMaxSubscriptionLifetime() throws Exception {
         FakeJournal journal = new FakeJournal(RunState.RUNNING);
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         long epoch = 42L;
         EventDeliveryOptions options = new EventDeliveryOptions(
                 32, 10, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofMillis(120));
@@ -559,7 +580,7 @@ class EventDeliveryTest {
 
         long startNanos = System.nanoTime();
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, epoch);
+                journal, stubRunStore(journal), channel, translator, options, epoch);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -592,7 +613,7 @@ class EventDeliveryTest {
             journal.append(RUN_KEY, "turn.started");
         }
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         EventDeliveryOptions options = new EventDeliveryOptions(
                 16, 1, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofMillis(80));
         CountDownLatch completed = new CountDownLatch(1);
@@ -621,7 +642,7 @@ class EventDeliveryTest {
         };
 
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, 1L);
+                journal, stubRunStore(journal), channel, translator, options, 1L);
                 DeliverySubscription ignored = delivery.open(
                         RUN_KEY,
                         DeliveryCursor.START,
@@ -641,12 +662,12 @@ class EventDeliveryTest {
     void activeSubscriptionCountTracksCloseTerminalAndError() throws Exception {
         FakeJournal journal = new FakeJournal(RunState.RUNNING);
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        AgentEventWireCodec codec = new AgentEventWireCodec(JSON_CODEC);
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
         EventDeliveryOptions options = new EventDeliveryOptions(
                 16, 10, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(10));
 
         try (EventDelivery delivery = new EventDelivery(
-                journal, stubRunStore(journal), channel, codec, options, 1L)) {
+                journal, stubRunStore(journal), channel, translator, options, 1L)) {
             assertEquals(0, delivery.activeSubscriptionCount());
 
             // 1. Explicit close (including idempotent second close).
@@ -704,6 +725,293 @@ class EventDeliveryTest {
             }
             assertTrue(captured.get() instanceof IOException);
         }
+    }
+
+    /**
+     * Verifies {@code live_buffer_overflow} resets the live-sequence baseline so the following
+     * post-overflow live event does not emit a duplicate {@code live_sequence_gap}, while a later
+     * non-overflow sequence jump still emits {@code live_sequence_gap}.
+     */
+    @Test
+    void liveBufferOverflowEmitsSingleGapWithoutDuplicateLiveSequenceGap() throws Exception {
+        FakeJournal journal = new FakeJournal(RunState.RUNNING);
+        InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
+        long epoch = 88L;
+        EventDeliveryOptions options = new EventDeliveryOptions(
+                1, 100, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(10));
+
+        CountDownLatch firstFrameEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirstFrame = new CountDownLatch(1);
+        CopyOnWriteArrayList<WireFrame> frames = new CopyOnWriteArrayList<>();
+        CountDownLatch completed = new CountDownLatch(1);
+        EventSink gatedSink = new EventSink() {
+            @Override
+            public void send(WireFrame frame) {
+                frames.add(frame);
+                if ("message.delta".equals(frame.event()) && firstFrameEntered.getCount() > 0L) {
+                    firstFrameEntered.countDown();
+                    try {
+                        releaseFirstFrame.await(5L, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+
+            @Override
+            public void complete() {
+                completed.countDown();
+            }
+
+            @Override
+            public void fail(Throwable error) {
+                completed.countDown();
+            }
+        };
+
+        AssistantMessage partial = new AssistantMessage(
+                List.of(TextContent.of("x")),
+                ModelApi.MOCK,
+                "mock",
+                "m",
+                null,
+                Usage.ZERO,
+                StopReason.STOP,
+                null,
+                Instant.now(),
+                Duration.ZERO);
+        AgentEvent.MessageDelta delta = new AgentEvent.MessageDelta(
+                RUN_KEY, "att-1", new AssistantMessageEvent.TextDelta(0, "x", partial));
+
+        try (EventDelivery delivery = new EventDelivery(
+                journal, stubRunStore(journal), channel, translator, options, epoch);
+                DeliverySubscription ignored = delivery.open(
+                        RUN_KEY,
+                        DeliveryCursor.START,
+                        gatedSink,
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(5))) {
+            // 1. Sequence 1 blocks inside gatedSink while sequences 2 (queued) and 3 (dropped) arrive.
+            channel.publish(RUN_KEY, new LiveRunEvent(RUN_KEY, epoch, 1L, null, delta));
+            assertTrue(firstFrameEntered.await(5L, TimeUnit.SECONDS));
+            channel.publish(RUN_KEY, new LiveRunEvent(RUN_KEY, epoch, 2L, null, delta));
+            channel.publish(RUN_KEY, new LiveRunEvent(RUN_KEY, epoch, 3L, null, delta));
+            releaseFirstFrame.countDown();
+
+            awaitUntil(() -> frames.stream().anyMatch(frame -> "stream.gap".equals(frame.event())));
+            // 2. Sequence 4 arrives immediately after overflow: must NOT fire live_sequence_gap.
+            channel.publish(RUN_KEY, new LiveRunEvent(RUN_KEY, epoch, 4L, null, delta));
+            awaitUntil(() -> frames.stream().filter(frame -> "message.delta".equals(frame.event())).count() >= 3L);
+
+            List<String> gapReasonsAfterOverflow = frames.stream()
+                    .filter(frame -> "stream.gap".equals(frame.event()))
+                    .map(frame -> jsonString(frame.data(), "reason"))
+                    .toList();
+            assertEquals(List.of("live_buffer_overflow"), gapReasonsAfterOverflow);
+
+            // 3. A subsequent non-overflow producer jump (4 -> 6) still emits live_sequence_gap.
+            channel.publish(RUN_KEY, new LiveRunEvent(RUN_KEY, epoch, 6L, null, delta));
+            journal.setState(RUN_KEY, RunState.FAILED);
+            journal.append(RUN_KEY, "run.failed");
+            channel.publish(RUN_KEY, new LiveRunEvent(
+                    RUN_KEY, epoch, 7L, 1L,
+                    new AgentEvent.RunFailed(
+                            RUN_KEY,
+                            io.github.kongweiguang.ja.ai.error.JaException.internalError("done", null),
+                            RunState.FAILED)));
+            assertTrue(completed.await(5L, TimeUnit.SECONDS));
+        }
+
+        List<String> allGapReasons = frames.stream()
+                .filter(frame -> "stream.gap".equals(frame.event()))
+                .map(frame -> jsonString(frame.data(), "reason"))
+                .toList();
+        assertEquals(List.of("live_buffer_overflow", "live_sequence_gap"), allGapReasons);
+    }
+
+    /**
+     * Verifies {@code stream_epoch_changed} reports the fresh journal {@code highWatermark}
+     * observed after {@code replayPages} instead of a stale pre-replay watermark.
+     */
+    @Test
+    void streamEpochChangedReportsFreshHighWatermarkAfterReplay() throws Exception {
+        FakeJournal journal = new FakeJournal(RunState.RUNNING);
+        journal.append(RUN_KEY, "run.started"); // cursor 1
+        journal.append(RUN_KEY, "turn.started"); // cursor 2
+
+        InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
+        WireEventTranslator translator = new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
+        AtomicBoolean appendedDuringReplay = new AtomicBoolean(false);
+        RecordingSink recorded = new RecordingSink();
+        EventSink interceptingSink = new EventSink() {
+            @Override
+            public void send(WireFrame frame) {
+                recorded.send(frame);
+                if ("turn.started".equals(frame.event())
+                        && appendedDuringReplay.compareAndSet(false, true)) {
+                    // Advance journal watermark while replayPages is finishing so post-replay
+                    // highWatermark (3) strictly exceeds the pre-replay snapshot (2).
+                    journal.append(RUN_KEY, "context.usage_updated"); // cursor 3
+                }
+            }
+
+            @Override
+            public void complete() {
+                recorded.complete();
+            }
+
+            @Override
+            public void fail(Throwable error) {
+                recorded.fail(error);
+            }
+        };
+
+        try (EventDelivery delivery = new EventDelivery(
+                journal,
+                stubRunStore(journal),
+                channel,
+                translator,
+                new EventDeliveryOptions(
+                        16, 1, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                200L);
+                DeliverySubscription sub = delivery.open(
+                        RUN_KEY,
+                        new DeliveryCursor(0L, 100L, 5L),
+                        interceptingSink,
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(5))) {
+            awaitUntil(() -> recorded.eventTypes().contains("stream.gap"));
+            sub.close();
+        }
+
+        WireFrame gapFrame = recorded.frames.stream()
+                .filter(frame -> "stream.gap".equals(frame.event()))
+                .findFirst()
+                .orElseThrow();
+        JsonObject gapData = (JsonObject) JSON_CODEC.parse(gapFrame.data());
+        assertEquals("stream_epoch_changed", ((JsonString) gapData.get("reason")).value());
+        assertEquals(3L, ((JsonNumber) gapData.get("highWatermark")).value().longValueExact());
+    }
+
+    /**
+     * Verifies {@link EventDelivery#open} supplies a live {@link WireHistoryLookup} resolving
+     * active messages, compacted historical messages via full tree fallback, durable run snapshots,
+     * and currently open suspension batches.
+     */
+    @Test
+    void openProvidesLiveWireHistoryLookupForActiveCompactedRunAndSuspension() throws Exception {
+        InMemoryAgentStore store = new InMemoryAgentStore();
+        AgentTool approvalTool = Tools.define(
+                "needs_approval",
+                "Requires approval",
+                Phase9TestFixtures.openObjectSchema(),
+                ToolFlags.builder()
+                        .readOnly(false)
+                        .requiresApproval(true)
+                        .replayPolicy(ReplayPolicy.NEVER)
+                        .build(),
+                (ctx, args, updates, cancel) ->
+                        CompletableFuture.completedFuture(ToolResult.text("approved")));
+
+        AtomicBoolean compacted = new AtomicBoolean(false);
+        ContextPolicy tightPolicy = ContextPolicy.fromBudget(new ContextBudget(1_024, 256, 0.01, 1));
+        CompactionStrategy oneShotCompaction = (tree, policy, req, fixed, current, source, cancel) -> {
+            if (tree.activePath().size() >= 3 && compacted.compareAndSet(false, true)) {
+                String lastId = tree.activePath().getLast().id();
+                CompactionPayload payload = new CompactionPayload(
+                        lastId, "Compacted summary", current, 16L, null);
+                return CompactionOutcome.applied(payload, Usage.ZERO, Duration.ZERO);
+            }
+            return CompactionOutcome.skipped("already compacted");
+        };
+
+        Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
+                .enqueueText("first-turn-reply")
+                .enqueueToolCall("call-approve", "needs_approval", JsonObject.empty())
+                .enqueueText("unreachable");
+
+        SessionKey sessionKey = new SessionKey("t", "u", "s-lookup");
+        RunKey suspendedRunKey;
+        String compactedMessageEntryId;
+        String activeMessageEntryId;
+        try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
+                .store(store)
+                .compaction(tightPolicy, oneShotCompaction)
+                .enableAskUserTool(false)
+                .tool(approvalTool)
+                .autoRecovery(false)
+                .build()) {
+            AgentSession session = runtime.openSession(sessionKey);
+            Phase9TestFixtures.await(session.prompt("earlier compacted message ".repeat(25)));
+
+            // Capture the first message entry id (which will be compacted away on run 2).
+            List<SessionEntry> afterRun1 = store.readTree(sessionKey).allEntries().stream()
+                    .filter(entry -> entry.type() == EntryType.MESSAGE)
+                    .toList();
+            compactedMessageEntryId = afterRun1.getFirst().id();
+
+            AgentRun<String> run2 = session.start(RunRequest.<String>builder()
+                    .text("second turn triggering compaction and approval")
+                    .operationKey("op-lookup-2")
+                    .build());
+            Phase9TestFixtures.awaitUntil(
+                    "run2 suspended on approval", () -> run2.state() == RunState.SUSPENDED);
+            suspendedRunKey = run2.runKey();
+
+            // Capture an active post-compaction message entry id.
+            activeMessageEntryId = store.readActive(sessionKey).activeEntries().stream()
+                    .filter(entry -> entry.type() == EntryType.MESSAGE)
+                    .findFirst()
+                    .orElseThrow()
+                    .id();
+            assertTrue(compacted.get());
+            assertTrue(store.readActive(sessionKey).activeEntries().stream()
+                    .noneMatch(entry -> entry.id().equals(compactedMessageEntryId)));
+        }
+
+        AtomicReference<WireSessionContext> capturedContext = new AtomicReference<>();
+        WireEventTranslator baseTranslator =
+                new DefaultWireEventTranslator(new AgentEventWireCodec(JSON_CODEC));
+        WireEventTranslator capturingTranslator = context -> {
+            capturedContext.set(context);
+            return baseTranslator.open(context);
+        };
+
+        RecordingSink sink = new RecordingSink();
+        try (EventDelivery delivery = new EventDelivery(
+                store,
+                store,
+                new InMemoryLiveEventChannel(),
+                capturingTranslator,
+                EventDeliveryOptions.defaults(),
+                50L);
+                DeliverySubscription ignored = delivery.open(
+                        suspendedRunKey,
+                        DeliveryCursor.START,
+                        sink,
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(5))) {
+            assertTrue(sink.awaitComplete(Duration.ofSeconds(5)));
+        }
+
+        WireHistoryLookup lookup = capturedContext.get().historyLookup();
+        assertTrue(lookup.findMessage(null).isEmpty());
+        assertTrue(lookup.findMessage("   ").isEmpty());
+        assertTrue(lookup.findMessage("non-existent-id").isEmpty());
+
+        Optional<Message> activeMsg = lookup.findMessage(activeMessageEntryId);
+        assertTrue(activeMsg.isPresent());
+        Optional<Message> compactedMsg = lookup.findMessage(compactedMessageEntryId);
+        assertTrue(compactedMsg.isPresent());
+
+        Optional<StoredRun> runOpt = lookup.findRun();
+        assertTrue(runOpt.isPresent());
+        assertEquals(RunState.SUSPENDED, runOpt.get().state());
+
+        Optional<SuspensionBatch> openSuspension = lookup.findOpenSuspension();
+        assertTrue(openSuspension.isPresent());
+        assertEquals(1, openSuspension.get().items().size());
     }
 
     /** Reads a top-level string field from a serialized wire JSON payload. */

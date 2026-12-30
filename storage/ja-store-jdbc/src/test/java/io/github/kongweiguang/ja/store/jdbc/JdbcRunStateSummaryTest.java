@@ -288,10 +288,11 @@ class JdbcRunStateSummaryTest {
                 null,
                 null,
                 snapshot,
-                new TurnSnapshot(0, "att-0", null, null, false, 0, null, false),
+                new TurnSnapshot(0, "att-0", null, null, false, 0, null, false, Set.of()),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
 
         store.start(new StartRunCommand(
                 sessionKey,

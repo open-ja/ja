@@ -60,10 +60,23 @@ class PromptCachePolicyTest {
     void validatesModeAndNormalizesDisabledFlags() {
         assertThrows(
                 NullPointerException.class,
-                () -> new PromptCachePolicy(null, "key", "1h", true, true, true));
+                () -> new PromptCachePolicy(
+                        null,
+                        "key",
+                        "1h",
+                        true,
+                        true,
+                        true,
+                        PromptCachePolicy.DEFAULT_STABLE_TOOL_PREFIX_COUNT));
 
         PromptCachePolicy disabled = new PromptCachePolicy(
-                PromptCachePolicy.Mode.OFF, " ", " ", true, true, true);
+                PromptCachePolicy.Mode.OFF,
+                " ",
+                " ",
+                true,
+                true,
+                true,
+                PromptCachePolicy.DEFAULT_STABLE_TOOL_PREFIX_COUNT);
         assertNull(disabled.cacheKey());
         assertNull(disabled.retention());
         assertFalse(disabled.isEnabled());

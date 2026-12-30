@@ -331,6 +331,7 @@ final class RunCommandStoreContract {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
     }
 }

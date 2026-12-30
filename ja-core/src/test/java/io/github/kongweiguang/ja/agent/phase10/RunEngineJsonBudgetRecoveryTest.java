@@ -68,6 +68,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
+import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
@@ -541,7 +542,8 @@ class RunEngineJsonBudgetRecoveryTest {
                 TurnSnapshot.initial(0),
                 RunAccounting.ZERO,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         return store.start(new StartRunCommand(
                 sessionKey,
                 header.version(),
@@ -575,7 +577,8 @@ class RunEngineJsonBudgetRecoveryTest {
                 TurnSnapshot.initial(0),
                 accounting,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         CommitResult prepared = store.commit(new RunCommit.PrepareToolBatch(
                 started.run().key(),
                 started.run().revision(),
@@ -608,7 +611,8 @@ class RunEngineJsonBudgetRecoveryTest {
                 TurnSnapshot.initial(0),
                 accounting,
                 OutputProgress.none(),
-                PendingQueues.empty());
+                PendingQueues.empty(),
+                List.of());
         return store.commit(new RunCommit.AdvancePhase(
                 started.run().key(),
                 prepared.run().revision(),
@@ -682,6 +686,8 @@ class RunEngineJsonBudgetRecoveryTest {
                 null,
                 List.of(),
                 2,
+                null,
+                ToolSearchOptions.disabled(),
                 null));
     }
 

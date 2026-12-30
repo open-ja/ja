@@ -4,17 +4,21 @@ package io.github.kongweiguang.ja.mcp.transport;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
+import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.spi.HttpResponseSpec;
 import io.github.kongweiguang.ja.mcp.McpCallResult;
+import io.github.kongweiguang.ja.mcp.McpToolAnnotations;
+import io.github.kongweiguang.ja.mcp.McpToolDescriptor;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -171,6 +175,80 @@ class McpResponseDecoderTest {
         assertTrue(failure.getMessage().contains("[redacted]"));
         assertFalse(failure.getMessage().contains("sk-live-secret123"));
         assertFalse(failure.getMessage().contains("Bearer secret-xyz"));
+    }
+
+    /** Verifies {@code tools/list} decoding preserves full, partial, and absent tool annotations. */
+    @Test
+    void toolDescriptorDecodesFullPartialAndAbsentAnnotations() {
+        McpResponseDecoder decoder = new McpResponseDecoder(codec);
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":["
+                + "{\"name\":\"get_order\",\"description\":\"Fetch order\","
+                + "\"inputSchema\":{\"type\":\"object\"},"
+                + "\"annotations\":{\"title\":\"  Get Order \",\"readOnlyHint\":true,"
+                + "\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false,"
+                + "\"vendorExtension\":{\"ignored\":123}}},"
+                + "{\"name\":\"delete_order\",\"description\":\"Delete order\","
+                + "\"inputSchema\":{\"type\":\"object\"},"
+                + "\"annotations\":{\"destructiveHint\":true,\"title\":\"   \"}},"
+                + "{\"name\":\"ping\",\"description\":\"Ping\","
+                + "\"inputSchema\":{\"type\":\"object\"}},"
+                + "{\"name\":\"noop\",\"description\":\"Noop\","
+                + "\"inputSchema\":{\"type\":\"object\"},\"annotations\":null},"
+                + "{\"name\":\"blank_ann\",\"description\":\"Blank annotations\","
+                + "\"inputSchema\":{\"type\":\"object\"},"
+                + "\"annotations\":{\"title\":\"  \",\"unknownKey\":\"ignored\"}}"
+                + "]}}";
+        HttpResponseSpec response = new HttpResponseSpec(
+                200, Map.of("Content-Type", "application/json"), body);
+
+        JsonObject envelope = decoder.decode(response, 7L);
+        JsonObject result = decoder.resultObject(envelope, "tools/list");
+        JsonArray tools = result.getArray("tools");
+        assertEquals(5, tools.values().size());
+
+        McpToolDescriptor full = decoder.toolDescriptor(tools.values().get(0));
+        assertEquals("get_order", full.name());
+        assertEquals(
+                new McpToolAnnotations(
+                        "Get Order", Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE),
+                full.annotations());
+
+        McpToolDescriptor partial = decoder.toolDescriptor(tools.values().get(1));
+        assertNull(partial.annotations().title());
+        assertNull(partial.annotations().readOnlyHint());
+        assertEquals(Boolean.TRUE, partial.annotations().destructiveHint());
+        assertNull(partial.annotations().idempotentHint());
+        assertNull(partial.annotations().openWorldHint());
+
+        McpToolDescriptor absent = decoder.toolDescriptor(tools.values().get(2));
+        assertSame(McpToolAnnotations.empty(), absent.annotations());
+
+        McpToolDescriptor explicitNull = decoder.toolDescriptor(tools.values().get(3));
+        assertSame(McpToolAnnotations.empty(), explicitNull.annotations());
+
+        McpToolDescriptor blankAnnotations = decoder.toolDescriptor(tools.values().get(4));
+        assertSame(McpToolAnnotations.empty(), blankAnnotations.annotations());
+    }
+
+    /** Verifies malformed or wrong-typed tool annotations fail cleanly as protocol errors. */
+    @Test
+    void toolDescriptorRejectsMalformedAnnotations() {
+        McpResponseDecoder decoder = new McpResponseDecoder(codec);
+        for (String annotationsJson : List.of(
+                "[]",
+                "\"readOnly\"",
+                "123",
+                "{\"title\":42}",
+                "{\"readOnlyHint\":\"true\"}",
+                "{\"destructiveHint\":1}",
+                "{\"idempotentHint\":{}}",
+                "{\"openWorldHint\":[]}")) {
+            JsonObject tool = codec.parseObject(
+                    "{\"name\":\"bad\",\"inputSchema\":{\"type\":\"object\"},"
+                            + "\"annotations\":" + annotationsJson + "}");
+            JaException error = assertThrows(JaException.class, () -> decoder.toolDescriptor(tool));
+            assertEquals(JaErrorCode.PROTOCOL_ERROR, error.errorCode());
+        }
     }
 
     /** Decodes one numbered error envelope for classification assertions. */

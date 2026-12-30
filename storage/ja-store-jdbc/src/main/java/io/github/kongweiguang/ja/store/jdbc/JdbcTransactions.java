@@ -202,12 +202,11 @@ final class JdbcTransactions {
     }
 
     /**
-     * Reports whether the active connection supports portable {@code SELECT ... FOR UPDATE} row
-     * locks (PostgreSQL, MySQL/MariaDB, and H2 including PostgreSQL compatibility mode).
+     * Reports whether the active dialect supports portable {@code SELECT ... FOR UPDATE} row
+     * locks (PostgreSQL, MySQL 8+, and H2 including compatibility modes).
      */
-    static boolean supportsForUpdate(Connection connection) throws SQLException {
-        JdbcDialect dialect = JdbcDialect.detect(connection);
-        return switch (dialect) {
+    static boolean supportsForUpdate(JdbcDialect dialect) {
+        return switch (Objects.requireNonNull(dialect, "dialect")) {
             case POSTGRESQL, MYSQL, H2 -> true;
             default -> false;
         };
@@ -235,7 +234,7 @@ final class JdbcTransactions {
                 sanitized);
     }
 
-    /** Recognizes unique-key violations across H2, PostgreSQL, MySQL, and MariaDB driver chains. */
+    /** Recognizes unique-key violations across H2, PostgreSQL, and MySQL 8+ driver chains. */
     static boolean isDuplicateKey(Throwable error) {
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         return isDuplicateKey(error, visited);

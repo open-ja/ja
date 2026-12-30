@@ -4,6 +4,8 @@ package io.github.kongweiguang.ja.agent.execution;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.run.RunKey;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -25,6 +27,7 @@ import java.util.Objects;
  * @param accounting cumulative run budget and usage accounting
  * @param output structured-output contract reference and correction counter
  * @param queues separated steering and follow-up message queues
+ * @param discoveredTools immutable list of deferred tool names discovered in first-discovery order
  */
 public record RunCheckpoint(
         RunKey key,
@@ -38,8 +41,9 @@ public record RunCheckpoint(
         TurnSnapshot turn,
         RunAccounting accounting,
         OutputProgress output,
-        PendingQueues queues) {
-    /** Validates non-null core checkpoint fields and non-negative monotonic indices. */
+        PendingQueues queues,
+        List<String> discoveredTools) {
+    /** Validates non-null core checkpoint fields, monotonic indices, and discovered tool names. */
     public RunCheckpoint {
         Objects.requireNonNull(key, "key");
         if (revision < 0L) {
@@ -54,5 +58,24 @@ public record RunCheckpoint(
         Objects.requireNonNull(accounting, "accounting");
         Objects.requireNonNull(output, "output");
         Objects.requireNonNull(queues, "queues");
+        discoveredTools = discoveredTools == null || discoveredTools.isEmpty()
+                ? List.of()
+                : List.copyOf(normalizeDiscoveredTools(discoveredTools));
+    }
+
+    /**
+     * Deduplicates discovered deferred tool names while strictly preserving first-discovery
+     * insertion order so prompt-cache tool prefixes remain stable across turns and recoveries.
+     */
+    private static LinkedHashSet<String> normalizeDiscoveredTools(List<String> values) {
+        LinkedHashSet<String> ordered = new LinkedHashSet<>(values.size());
+        for (String name : values) {
+            if (name == null || name.isBlank()) {
+                throw new IllegalArgumentException(
+                        "discoveredTools cannot contain null or blank names");
+            }
+            ordered.add(name.strip());
+        }
+        return ordered;
     }
 }

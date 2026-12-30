@@ -36,16 +36,17 @@ class McpDomainModelTest {
     void configurationIsSecureAndImmutable() {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Authorization", "Bearer test");
-        McpServerConfig config = new McpServerConfig(
-                "server",
-                URI.create("http://localhost/mcp"),
-                headers,
-                Duration.ofSeconds(30),
-                true,
-                " ");
+        McpServerConfig config = McpServerConfig.builder(
+                        "server", URI.create("http://localhost/mcp"))
+                .headers(headers)
+                .timeout(Duration.ofSeconds(30))
+                .requiresApproval(true)
+                .toolPrefix(" ")
+                .build();
         headers.put("Authorization", "changed");
 
-        McpServerConfig defaults = new McpServerConfig("defaults", URI.create("http://localhost/mcp"));
+        McpServerConfig defaults =
+                McpServerConfig.http("defaults", URI.create("http://localhost/mcp"));
         assertTrue(defaults.requiresApproval());
         assertEquals(McpServerConfig.DEFAULT_TIMEOUT, defaults.timeout());
         assertTrue(config.requiresApproval());
@@ -54,22 +55,26 @@ class McpDomainModelTest {
         assertNull(config.toolPrefix());
         assertThrows(
                 JaException.class,
-                () -> new McpServerConfig(
-                        "server",
-                        URI.create("http://localhost/mcp"),
-                        Map.of(),
-                        Duration.ZERO,
-                        true,
-                        null));
+                () -> McpServerConfig.builder("server", URI.create("http://localhost/mcp"))
+                        .timeout(Duration.ZERO)
+                        .requiresApproval(true)
+                        .build());
     }
 
     /** Verifies default/custom prefixes and bounded deterministic names for long remote names. */
     @Test
     void toolNamesAreNamespacedAndBounded() {
-        McpServerConfig defaultConfig = new McpServerConfig(
-                "my-server", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(1), false, null);
-        McpServerConfig customConfig = new McpServerConfig(
-                "my-server", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(1), false, "custom_");
+        McpServerConfig defaultConfig = McpServerConfig.builder(
+                        "my-server", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(1))
+                .requiresApproval(false)
+                .build();
+        McpServerConfig customConfig = McpServerConfig.builder(
+                        "my-server", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(1))
+                .requiresApproval(false)
+                .toolPrefix("custom_")
+                .build();
 
         assertEquals("mcp_my_server_echo", McpToolAdapter.adaptedToolName(defaultConfig, "echo"));
         assertEquals("custom_echo", McpToolAdapter.adaptedToolName(customConfig, "echo"));
@@ -115,7 +120,8 @@ class McpDomainModelTest {
         assertEquals("Bearer a", resolver.resolveHeaders(fullCtx).get("Authorization"));
 
         List<McpToolDescriptor> mutableTools = new ArrayList<>();
-        mutableTools.add(new McpToolDescriptor("echo", null, JsonObject.empty()));
+        mutableTools.add(new McpToolDescriptor(
+                "echo", null, JsonObject.empty(), McpToolAnnotations.empty()));
         McpCatalogSnapshot snapshot = new McpCatalogSnapshot("srv", 1L, mutableTools, Instant.now());
         mutableTools.clear();
         assertEquals(1, snapshot.tools().size());
@@ -145,13 +151,16 @@ class McpDomainModelTest {
     /** Verifies {@code toString()} prints header names only and redacts header and URI secrets. */
     @Test
     void serverConfigToStringRedactsHeaderValues() {
-        McpServerConfig config = new McpServerConfig(
-                "billing",
-                URI.create("https://svc-user:uri-secret-pass@mcp.example.com:8443/rpc?token=uri-secret-token&v=1"),
-                Map.of("Authorization", "Bearer sk-super-secret-value", "X-Api-Key", "top-secret-key"),
-                Duration.ofSeconds(15),
-                true,
-                "bill");
+        McpServerConfig config = McpServerConfig.builder(
+                        "billing",
+                        URI.create("https://svc-user:uri-secret-pass@mcp.example.com:8443/rpc?token=uri-secret-token&v=1"))
+                .headers(Map.of(
+                        "Authorization", "Bearer sk-super-secret-value",
+                        "X-Api-Key", "top-secret-key"))
+                .timeout(Duration.ofSeconds(15))
+                .requiresApproval(true)
+                .toolPrefix("bill")
+                .build();
 
         String rendered = config.toString();
         assertTrue(rendered.contains("Authorization"));
@@ -165,13 +174,13 @@ class McpDomainModelTest {
         assertFalse(rendered.contains("uri-secret-token"));
         assertFalse(rendered.contains("token="));
 
-        McpServerConfig withFragment = new McpServerConfig(
-                "billing",
-                URI.create("https://user:pass@host/path?token=abc#secret-frag"),
-                Map.of(),
-                Duration.ofSeconds(15),
-                true,
-                "bill");
+        McpServerConfig withFragment = McpServerConfig.builder(
+                        "billing",
+                        URI.create("https://user:pass@host/path?token=abc#secret-frag"))
+                .timeout(Duration.ofSeconds(15))
+                .requiresApproval(true)
+                .toolPrefix("bill")
+                .build();
         String fragmentRendered = withFragment.toString();
         assertTrue(fragmentRendered.contains("https://[redacted]@host/path?[redacted]#[redacted]"));
         assertFalse(fragmentRendered.contains("user"));
@@ -179,13 +188,13 @@ class McpDomainModelTest {
         assertFalse(fragmentRendered.contains("abc"));
         assertFalse(fragmentRendered.contains("secret-frag"));
 
-        McpServerConfig fragmentOnly = new McpServerConfig(
-                "billing",
-                URI.create("https://host/path#only-frag"),
-                Map.of(),
-                Duration.ofSeconds(15),
-                true,
-                "bill");
+        McpServerConfig fragmentOnly = McpServerConfig.builder(
+                        "billing",
+                        URI.create("https://host/path#only-frag"))
+                .timeout(Duration.ofSeconds(15))
+                .requiresApproval(true)
+                .toolPrefix("bill")
+                .build();
         String fragmentOnlyRendered = fragmentOnly.toString();
         assertTrue(fragmentOnlyRendered.contains("https://host/path#[redacted]"));
         assertFalse(fragmentOnlyRendered.contains("only-frag"));
@@ -194,8 +203,11 @@ class McpDomainModelTest {
     /** Verifies stdio ids stay opaque, UTF-8 encoded, and clearly rejected by HTTP policy. */
     @Test
     void stdioConfigurationEncodesOpaqueIdentityAndValidatesIds() {
-        McpServerConfig config = McpServerConfig.stdio(
-                "a b/中文?#!@%:~", Duration.ofSeconds(7L), false, "local");
+        McpServerConfig config = McpServerConfig.stdioBuilder("a b/中文?#!@%:~")
+                .timeout(Duration.ofSeconds(7L))
+                .requiresApproval(false)
+                .toolPrefix("local")
+                .build();
 
         assertEquals("stdio", config.endpoint().getScheme());
         assertTrue(config.endpoint().isOpaque());

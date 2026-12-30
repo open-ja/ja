@@ -531,7 +531,10 @@ class StdioMcpClientTest {
 
     /** Creates a stdio configuration with approval disabled for direct client and runtime tests. */
     private static McpServerConfig config(Duration timeout) {
-        return McpServerConfig.stdio("stdio-test", timeout, false, null);
+        return McpServerConfig.stdioBuilder("stdio-test")
+                .timeout(timeout)
+                .requiresApproval(false)
+                .build();
     }
 
     /** Builds a real child-JVM command using only the test classes and JDK. */

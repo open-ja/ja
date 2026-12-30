@@ -10,7 +10,7 @@ import java.util.Locale;
  * Supported relational dialects and their large-object column type choices.
  *
  * <p>Maps logical schema types onto portable physical declarations for H2, PostgreSQL, and
- * MySQL/MariaDB. H2 compatibility modes keep the {@link #H2} dialect because their JDBC product
+ * MySQL 8+. H2 compatibility modes keep the {@link #H2} dialect because their JDBC product
  * name remains {@code H2}.
  *
  * @author kongweiguang
@@ -20,7 +20,7 @@ public enum JdbcDialect {
     H2,
     /** PostgreSQL server. */
     POSTGRESQL,
-    /** MySQL or MariaDB server. */
+    /** MySQL 8+ server. */
     MYSQL;
 
     /** Maximum InnoDB index key prefix length in bytes for MySQL 8.4 dynamic row format. */
@@ -44,7 +44,7 @@ public enum JdbcDialect {
         if (normalized.contains("postgres")) {
             return POSTGRESQL;
         }
-        if (normalized.contains("mysql") || normalized.contains("mariadb")) {
+        if (normalized.contains("mysql")) {
             return MYSQL;
         }
         throw new SessionStorageException(
@@ -95,6 +95,8 @@ public enum JdbcDialect {
      * @return SQL table option suffix or an empty string for non-MySQL dialects
      */
     String tableOptions() {
-        return this == MYSQL ? " DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin" : "";
+        return this == MYSQL
+                ? " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"
+                : "";
     }
 }

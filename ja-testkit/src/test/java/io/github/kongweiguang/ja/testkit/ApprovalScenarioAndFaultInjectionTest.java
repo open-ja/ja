@@ -239,7 +239,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
         RunCheckpoint cp0 = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, "e-1", null, null,
                 profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         CommitResult started = faultStore.start(new StartRunCommand(
                 key, 0L, null, EntryBatch.single(entry), initialRun, cp0,
                 "op-fault", "fp-fault", fence, List.of()));
@@ -247,7 +247,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
         RunCheckpoint cp1 = new RunCheckpoint(
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, "e-1", null, null,
                 profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         RunCommit.AdvancePhase advance = new RunCommit.AdvancePhase(
                 runKey,
                 started.run().revision(),
@@ -305,7 +305,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
         RunCheckpoint cp0 = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, "e-1", null, null,
                 profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         StartRunCommand command = new StartRunCommand(
                 key, 0L, null, EntryBatch.single(entry), initialRun, cp0,
                 "op-start-fault", "fp-start-fault", fence, List.of());
@@ -347,7 +347,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
         RunCheckpoint cp0 = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, "e-1", null, null,
                 profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                OutputProgress.none(), PendingQueues.empty());
+                OutputProgress.none(), PendingQueues.empty(), List.of());
         CommitResult started = faultStore.start(new StartRunCommand(
                 key, 0L, null, EntryBatch.single(entry), initialRun, cp0,
                 "op-p11-start", "fp-p11-start", fence, List.of()));
@@ -396,7 +396,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                 new RunCheckpoint(
                         runKey, 1L, ExecutionPhase.CALL_MODEL, 0, "e-1", null, null,
                         profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 List.of(), List.of()));
         faultStore.commit(new RunCommit.PrepareToolBatch(
                 runKey, running.run().revision(), "e-1", fence, EntryBatch.of(List.of()),
@@ -404,7 +404,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                 new RunCheckpoint(
                         runKey, 2L, ExecutionPhase.PREPARE_TOOLS, 0, "e-1", null, "b-ext",
                         profile, TurnSnapshot.initial(0), RunAccounting.ZERO,
-                        OutputProgress.none(), PendingQueues.empty()),
+                        OutputProgress.none(), PendingQueues.empty(), List.of()),
                 List.of()));
         Assertions.assertEquals(
                 1, faultStore.findOpenByKind(SuspensionKind.EXTERNAL_CALL, 10, null).size());

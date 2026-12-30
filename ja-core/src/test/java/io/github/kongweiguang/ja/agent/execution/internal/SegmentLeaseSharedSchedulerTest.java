@@ -170,7 +170,8 @@ class SegmentLeaseSharedSchedulerTest {
                 null, null, null, now, now, null);
         RunCheckpoint checkpoint = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, null, null, null, snapshot,
-                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.of(List.of()), run, checkpoint,
                 "op-" + runId, "fp-" + runId, fence, List.of()));

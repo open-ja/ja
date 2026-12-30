@@ -7,7 +7,9 @@ import static io.github.kongweiguang.ja.spring.web.AgentSseTestSupport.eventName
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.github.kongweiguang.ja.agent.delivery.DefaultWireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
+import io.github.kongweiguang.ja.agent.delivery.EventDeliveryOptions;
 import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
 import io.github.kongweiguang.ja.agent.delivery.LiveRunEvent;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
@@ -57,7 +59,13 @@ class AgentEventRedactionTest {
     void redactsSecretsInSuspensionFramesViaSseBridge() throws Exception {
         RecordingJournal journal = new RecordingJournal();
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
-        EventDelivery delivery = new EventDelivery(journal, channel, codec, 64, 10L);
+        EventDelivery delivery = new EventDelivery(
+                journal,
+                null,
+                channel,
+                new DefaultWireEventTranslator(codec),
+                EventDeliveryOptions.defaults(),
+                10L);
 
         ApprovalRequest request = new ApprovalRequest(
                 "call-1",

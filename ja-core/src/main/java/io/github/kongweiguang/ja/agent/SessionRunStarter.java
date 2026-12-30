@@ -319,7 +319,8 @@ final class SessionRunStarter {
                         TurnSnapshot.initial(0),
                         RunAccounting.ZERO,
                         outputProgress,
-                        preRunQueues);
+                        preRunQueues,
+                        List.of());
                 List<JournalEventDraft> drafts = List.of(new JournalEventDraft(
                         "run.started",
                         firstEntryId,

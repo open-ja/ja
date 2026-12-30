@@ -36,7 +36,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -126,14 +128,17 @@ class JdbcSkillSourceAndWriterTest {
 
         assertAll(
                 () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_schema_version")),
+                () -> assertTrue(h2Script.contains("schema_version INT NOT NULL")),
                 () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_skill")),
                 () -> assertTrue(h2Script.contains("MERGE INTO ja_schema_version")),
                 () -> assertTrue(h2Script.contains("updated_at_ms BIGINT NOT NULL")),
                 () -> assertTrue(h2Script.contains("agent-skills")),
                 () -> assertTrue(pgScript.contains("ON CONFLICT (component) DO UPDATE")),
                 () -> assertFalse(pgScript.contains("utf8mb4_0900_bin")),
-                () -> assertTrue(mysqlScript.contains("ON DUPLICATE KEY UPDATE")),
-                () -> assertTrue(mysqlScript.contains("utf8mb4_0900_bin")),
+                () -> assertTrue(mysqlScript.contains("AS new_row ON DUPLICATE KEY UPDATE")),
+                () -> assertFalse(mysqlScript.contains("VALUES(schema_version)")),
+                () -> assertTrue(mysqlScript.contains(
+                        "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin")),
                 () -> assertTrue(mysqlScript.contains("LONGTEXT")));
 
         DataSource dataSource = newDataSource();
@@ -171,30 +176,33 @@ class JdbcSkillSourceAndWriterTest {
                 () -> assertFalse(JdbcSkillSchema.isNoPadIdentityCollation("utf8mb4_0900_bin", null)));
     }
 
-    /** Verifies dialect DDL emits {@code utf8mb4_0900_bin} only for MySQL/MariaDB product names. */
+    /** Verifies dialect DDL emits {@code utf8mb4_0900_bin} only for MySQL 8+ and rejects unsupported products. */
     @Test
-    void createTableSqlEmitsNoPadCollationForMysqlProducts() {
+    void createTableSqlEmitsNoPadCollationForMysqlAndRejectsUnsupportedProducts() {
         String mysqlSql = JdbcSkillSchema.createTableSql("MySQL");
-        String mariadbSql = JdbcSkillSchema.createTableSql("MariaDB");
         String postgresSql = JdbcSkillSchema.createTableSql("PostgreSQL");
         String h2Sql = JdbcSkillSchema.createTableSql("H2");
 
         assertAll(
-                () -> assertTrue(mysqlSql.contains("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")),
+                () -> assertFalse(mysqlSql.contains("CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")),
                 () -> assertTrue(mysqlSql.contains("LONGTEXT")),
-                () -> assertTrue(mysqlSql.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin")),
-                () -> assertTrue(mariadbSql.contains("utf8mb4_0900_bin")),
+                () -> assertTrue(mysqlSql.contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin")),
                 () -> assertFalse(postgresSql.contains("utf8mb4_0900_bin")),
-                () -> assertFalse(h2Sql.contains("utf8mb4_0900_bin")));
+                () -> assertFalse(h2Sql.contains("utf8mb4_0900_bin")),
+                () -> assertThrows(SkillSourceException.class, () -> JdbcSkillSchema.createTableSql("MariaDB")),
+                () -> assertThrows(SkillSourceException.class, () -> JdbcSkillSchema.createTableSql("SQLite")));
     }
 
-    /** Verifies dialect upsert selection and SQL error classifiers remain strict. */
+    /** Verifies dialect upsert selection, MySQL 8.4 alias syntax, and SQL error classifiers remain strict. */
     @Test
     void writerDialectUpsertAndErrorClassifiersAreStrict() {
+        String mysqlUpsert = JdbcSkillWriter.nativeUpsertSql("MySQL");
         assertAll(
                 () -> assertTrue(JdbcSkillWriter.nativeUpsertSql("PostgreSQL").contains("ON CONFLICT")),
-                () -> assertTrue(JdbcSkillWriter.nativeUpsertSql("MySQL").contains("ON DUPLICATE KEY UPDATE")),
-                () -> assertTrue(JdbcSkillWriter.nativeUpsertSql("MariaDB").contains("ON DUPLICATE KEY UPDATE")),
+                () -> assertTrue(mysqlUpsert.contains("AS new_row")),
+                () -> assertTrue(mysqlUpsert.contains("ON DUPLICATE KEY UPDATE")),
+                () -> assertFalse(mysqlUpsert.contains("VALUES(description)")),
+                () -> assertEquals(null, JdbcSkillWriter.nativeUpsertSql("MariaDB")),
                 () -> assertTrue(JdbcSkillWriter.nativeUpsertSql("H2").contains("MERGE INTO")),
                 () -> assertEquals(null, JdbcSkillWriter.nativeUpsertSql("SQLite")),
                 () -> assertTrue(JdbcSkillWriter.isUniqueViolation(new SQLException("dup", "23505"))),
@@ -206,6 +214,62 @@ class JdbcSkillSourceAndWriterTest {
                 () -> assertTrue(JdbcSkillWriter.isTransientConflict(new SQLException("deadlock", "40P01"))),
                 () -> assertTrue(JdbcSkillWriter.isTransientConflict(new SQLException("deadlock", "40001", 1213))),
                 () -> assertFalse(JdbcSkillWriter.isTransientConflict(new SQLException("syntax", "42000"))));
+    }
+
+    /** Verifies {@code verify} rejects bounded {@code ja_skill.body}, sanitizes SQL causes, and honors Clock. */
+    @Test
+    void verifyRejectsBoundedBodySanitizesSqlCauseAndHonorsInjectedClock() throws Exception {
+        DataSource boundedBodyDs = newDataSource();
+        try (Connection connection = boundedBodyDs.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TABLE ja_schema_version (
+                        component VARCHAR(64) NOT NULL,
+                        schema_version INT NOT NULL,
+                        installed_at_ms BIGINT NOT NULL,
+                        PRIMARY KEY (component)
+                    )
+                    """);
+            statement.execute("""
+                    CREATE TABLE ja_skill (
+                        tenant_id VARCHAR(128) NOT NULL,
+                        namespace VARCHAR(128) NOT NULL,
+                        name VARCHAR(64) NOT NULL,
+                        description VARCHAR(1024) NOT NULL,
+                        body VARCHAR(255) NOT NULL,
+                        disable_model_invocation BOOLEAN NOT NULL DEFAULT FALSE,
+                        updated_at_ms BIGINT NOT NULL,
+                        PRIMARY KEY (tenant_id, namespace, name)
+                    )
+                    """);
+            statement.execute(
+                    "INSERT INTO ja_schema_version VALUES ('agent-skills', 1, 100)");
+        }
+        SkillSourceException bodyError = assertThrows(
+                SkillSourceException.class, () -> JdbcSkillSchema.verify(boundedBodyDs));
+        assertTrue(bodyError.getMessage().contains("ja_skill.body"));
+
+        // Sanitized SQLException cause must never leak raw SQL or secrets.
+        SQLException raw = new SQLException("SECRET_TOKEN_VALUE in SELECT ...", "42000", 1064);
+        SkillSourceException sanitized = JdbcSkillSchema.storageException("load skill", raw);
+        assertFalse(sanitized.getMessage().contains("SECRET_TOKEN_VALUE"));
+        assertNotNull(sanitized.getCause());
+        assertFalse(sanitized.getCause().getMessage().contains("SECRET_TOKEN_VALUE"));
+
+        // Injected Clock stamps updated_at_ms deterministically.
+        DataSource clockDs = newDataSource();
+        JdbcSkillSchema.install(clockDs);
+        Instant fixed = Instant.parse("2026-12-30T10:15:30Z");
+        JdbcSkillWriter writer = new JdbcSkillWriter(
+                clockDs, SkillScope.DEFAULT, Clock.fixed(fixed, ZoneOffset.UTC));
+        writer.save(document("clock-skill", "Clock test", "BODY", false));
+        try (Connection connection = clockDs.getConnection();
+                PreparedStatement statement = connection.prepareStatement(
+                        "SELECT updated_at_ms FROM ja_skill WHERE name = 'clock-skill'");
+                ResultSet rows = statement.executeQuery()) {
+            assertTrue(rows.next());
+            assertEquals(fixed.toEpochMilli(), rows.getLong("updated_at_ms"));
+        }
     }
 
     /** Verifies schema install rejects an existing {@code ja_skill} table with broken PK or columns. */
@@ -621,6 +685,7 @@ class JdbcSkillSourceAndWriterTest {
                 Usage.ZERO,
                 "default",
                 null,
+                List.of(),
                 List.of());
     }
 }

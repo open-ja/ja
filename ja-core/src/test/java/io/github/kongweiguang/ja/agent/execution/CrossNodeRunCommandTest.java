@@ -325,7 +325,8 @@ class CrossNodeRunCommandTest {
                 null, null, null, T0, T0, null);
         RunCheckpoint initialCp = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, entry.id(), null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         CommitResult started = store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.single(entry), initialRun, initialCp,
                 "op-start", "fp-start", activeFence, List.of()));
@@ -336,7 +337,8 @@ class CrossNodeRunCommandTest {
 
         RunCheckpoint nextCp = new RunCheckpoint(
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, entry.id(), null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         assertThrows(
                 SessionConflictException.class,
                 () -> store.commit(new RunCommit.AdvancePhase(
@@ -371,21 +373,24 @@ class CrossNodeRunCommandTest {
                 null, null, null, T0, T0, null);
         RunCheckpoint initialCp = new RunCheckpoint(
                 runKey, 0L, ExecutionPhase.PREPARE_TURN, 0, entry.id(), null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         CommitResult started = store.start(new StartRunCommand(
                 sessionKey, 0L, null, EntryBatch.single(entry), initialRun, initialCp,
                 "op-start-unk", "fp-start-unk", activeFence, List.of()));
 
         RunCheckpoint runningCp = new RunCheckpoint(
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, entry.id(), null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         CommitResult running = store.commit(new RunCommit.AdvancePhase(
                 runKey, started.run().revision(), entry.id(), activeFence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING, runningCp, List.of(), List.of()));
 
         RunCheckpoint unknownCp = new RunCheckpoint(
                 runKey, 2L, ExecutionPhase.CALL_MODEL, 0, entry.id(), null, null,
-                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(), PendingQueues.empty());
+                profile, TurnSnapshot.initial(0), RunAccounting.ZERO, OutputProgress.none(),
+                PendingQueues.empty(), List.of());
         store.commit(new RunCommit.AdvancePhase(
                 runKey, running.run().revision(), entry.id(), activeFence,
                 ExecutionPhase.CALL_MODEL, RunState.OUTCOME_UNKNOWN, unknownCp, List.of(), List.of()));

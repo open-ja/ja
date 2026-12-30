@@ -33,6 +33,7 @@ import java.util.Objects;
  */
 final class JdbcSchemaCatalog {
     private static final int COMPONENT_WIDTH = 64;
+    private static final int ID_WIDTH = 128;
     private static final int TENANT_ID_WIDTH = 128;
     private static final int USER_ID_WIDTH = 128;
     private static final int SESSION_ID_WIDTH = 128;
@@ -120,7 +121,7 @@ final class JdbcSchemaCatalog {
             varchar("execution_phase", STATE_WIDTH, false),
             bigint("run_revision", false),
             varchar("owner_id", ACTOR_WIDTH, true),
-            bigintWithDefault("generation", "0"),
+            bigint("generation", false),
             bigint("lease_until_ms", true),
             // Contractually nullable to support entryless accounting-only runs (e.g. billable
             // non-applied manual compactions).
@@ -129,7 +130,7 @@ final class JdbcSchemaCatalog {
             varchar("parent_session_id", SESSION_ID_WIDTH, true),
             varchar("parent_run_id", RUN_ID_WIDTH, true),
             integer("subrun_depth", false),
-            varchar("output_contract_id", ENTRY_ID_WIDTH, true),
+            varchar("output_contract_id", ID_WIDTH, true),
             varchar("output_contract_fingerprint", FINGERPRINT_WIDTH, true),
             largeJson("profile_json", false),
             largeJson("accounting_json", false),
@@ -149,10 +150,6 @@ final class JdbcSchemaCatalog {
             varchar("session_id", SESSION_ID_WIDTH, false),
             varchar("run_id", RUN_ID_WIDTH, false),
             bigint("revision", false),
-            varchar("expected_tip_entry_id", ENTRY_ID_WIDTH, true),
-            integer("turn_index", false),
-            varchar("assistant_entry_id", ENTRY_ID_WIDTH, true),
-            varchar("batch_id", BATCH_ID_WIDTH, true),
             largeJson("payload_json", false),
             bigint("updated_at_ms", false));
 
@@ -173,9 +170,10 @@ final class JdbcSchemaCatalog {
             varchar("tool_fingerprint", FINGERPRINT_WIDTH, false),
             varchar("replay_policy", STATE_WIDTH, false),
             largeJson("result_json", true),
+            largeJson("projected_result_json", true),
             varchar("resolution_actor", ACTOR_WIDTH, true),
             largeText("resolution_reason", true),
-            largeJson("tool_origin_json", true),
+            largeJson("tool_origin_json", false),
             bigint("created_at_ms", false),
             bigint("updated_at_ms", false));
 
@@ -227,7 +225,7 @@ final class JdbcSchemaCatalog {
             varchar("user_id", USER_ID_WIDTH, false),
             varchar("session_id", SESSION_ID_WIDTH, false),
             varchar("run_id", RUN_ID_WIDTH, false),
-            varchar("command_id", ENTRY_ID_WIDTH, false),
+            varchar("command_id", ID_WIDTH, false),
             varchar("command_kind", STATE_WIDTH, false),
             varchar("operation_key", OPERATION_KEY_WIDTH, false),
             largeJson("payload_json", true),
@@ -265,8 +263,11 @@ final class JdbcSchemaCatalog {
                                     "idx_ja_session_tenant_user_updated",
                                     List.of("tenant_id", "user_id", "updated_at_ms")),
                             new IndexSpec(
+                                    "idx_ja_session_updated",
+                                    List.of("updated_at_ms")),
+                            new IndexSpec(
                                     "idx_ja_session_archived",
-                                    List.of("archived_at_ms", "updated_at_ms")))),
+                                    List.of("archived_at_ms", "tenant_id", "user_id", "session_id")))),
             new TableSpec(
                     ENTRY_TABLE,
                     ENTRY_COLUMNS,
@@ -275,9 +276,7 @@ final class JdbcSchemaCatalog {
                             "uk_ja_entry_revision",
                             List.of("tenant_id", "user_id", "session_id", "revision"))),
                     List.of(sameNameFk("fk_ja_entry_session", SESSION_TABLE, SESSION_KEY_COLS)),
-                    List.of(new IndexSpec(
-                            "idx_ja_entry_parent",
-                            List.of("tenant_id", "user_id", "session_id", "parent_id")))),
+                    List.of()),
             new TableSpec(
                     ATTACHMENT_TABLE,
                     ATTACHMENT_COLUMNS,
@@ -332,8 +331,8 @@ final class JdbcSchemaCatalog {
                             List.of("tenant_id", "user_id", "session_id", "execution_key"))),
                     List.of(sameNameFk("fk_ja_tool_intent_run", RUN_TABLE, RUN_KEY_COLS)),
                     List.of(new IndexSpec(
-                            "idx_ja_tool_intent_state",
-                            List.of("intent_state", "updated_at_ms")))),
+                            "idx_ja_tool_intent_session_state",
+                            List.of("tenant_id", "user_id", "session_id", "intent_state")))),
             new TableSpec(
                     SUSPENSION_TABLE,
                     SUSPENSION_COLUMNS,
@@ -341,8 +340,8 @@ final class JdbcSchemaCatalog {
                     List.of(),
                     List.of(sameNameFk("fk_ja_suspension_run", RUN_TABLE, RUN_KEY_COLS)),
                     List.of(new IndexSpec(
-                            "idx_ja_suspension_runnable",
-                            List.of("suspension_state", "ready_at_ms", "batch_id")))),
+                            "idx_ja_suspension_session_state",
+                            List.of("tenant_id", "user_id", "session_id", "suspension_state")))),
             new TableSpec(
                     SUSPENSION_ITEM_TABLE,
                     SUSPENSION_ITEM_COLUMNS,
@@ -374,9 +373,7 @@ final class JdbcSchemaCatalog {
                     List.of("tenant_id", "user_id", "session_id", "run_id", "event_cursor"),
                     List.of(),
                     List.of(sameNameFk("fk_ja_run_event_run", RUN_TABLE, RUN_KEY_COLS)),
-                    List.of(new IndexSpec(
-                            "idx_ja_run_event_created",
-                            List.of("created_at_ms")))),
+                    List.of()),
             new TableSpec(
                     RUN_COMMAND_TABLE,
                     RUN_COMMAND_COLUMNS,
@@ -551,10 +548,10 @@ final class JdbcSchemaCatalog {
                     + " installed_at_ms = EXCLUDED.installed_at_ms;";
             case MYSQL -> "INSERT INTO " + SCHEMA_VERSION_TABLE
                     + " (component, schema_version, installed_at_ms) VALUES ('"
-                    + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0)"
+                    + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0) AS new_row"
                     + " ON DUPLICATE KEY UPDATE"
-                    + " schema_version = VALUES(schema_version),"
-                    + " installed_at_ms = VALUES(installed_at_ms);";
+                    + " schema_version = new_row.schema_version,"
+                    + " installed_at_ms = new_row.installed_at_ms;";
             default -> throw new IllegalStateException("Unexpected JDBC dialect: " + dialect);
         };
     }
@@ -574,32 +571,28 @@ final class JdbcSchemaCatalog {
     }
 
     private static ColumnSpec varchar(String name, int width, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.VARCHAR, width, nullable, false, null);
+        return new ColumnSpec(name, ColumnKind.VARCHAR, width, nullable, false);
     }
 
     /** Declares a VARCHAR column that runtime writes contractually require to allow NULL. */
     private static ColumnSpec varcharRequiredNullable(String name, int width) {
-        return new ColumnSpec(name, ColumnKind.VARCHAR, width, true, true, null);
+        return new ColumnSpec(name, ColumnKind.VARCHAR, width, true, true);
     }
 
     private static ColumnSpec bigint(String name, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.BIGINT, 0, nullable, false, null);
-    }
-
-    private static ColumnSpec bigintWithDefault(String name, String defaultValue) {
-        return new ColumnSpec(name, ColumnKind.BIGINT, 0, false, false, defaultValue);
+        return new ColumnSpec(name, ColumnKind.BIGINT, 0, nullable, false);
     }
 
     private static ColumnSpec integer(String name, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.INT, 0, nullable, false, null);
+        return new ColumnSpec(name, ColumnKind.INT, 0, nullable, false);
     }
 
     private static ColumnSpec decimal(String name, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.DECIMAL, 0, nullable, false, null);
+        return new ColumnSpec(name, ColumnKind.DECIMAL, 0, nullable, false);
     }
 
     private static ColumnSpec largeText(String name, boolean nullable) {
-        return new ColumnSpec(name, ColumnKind.LARGE_TEXT, 0, nullable, false, null);
+        return new ColumnSpec(name, ColumnKind.LARGE_TEXT, 0, nullable, false);
     }
 
     private static ColumnSpec largeJson(String name, boolean nullable) {
@@ -629,8 +622,7 @@ final class JdbcSchemaCatalog {
             ColumnKind kind,
             int width,
             boolean nullable,
-            boolean requireNullable,
-            String defaultValue) {
+            boolean requireNullable) {
         ColumnSpec {
             if (requireNullable && !nullable) {
                 throw new IllegalArgumentException(
@@ -656,9 +648,6 @@ final class JdbcSchemaCatalog {
             definition.append(name).append(' ').append(sqlType(dialect));
             if (!nullable) {
                 definition.append(" NOT NULL");
-            }
-            if (defaultValue != null) {
-                definition.append(" DEFAULT ").append(defaultValue);
             }
             return definition.toString();
         }

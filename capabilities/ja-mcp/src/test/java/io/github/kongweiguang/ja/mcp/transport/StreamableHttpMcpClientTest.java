@@ -506,14 +506,12 @@ class StreamableHttpMcpClientTest {
     /** Verifies remote MCP sessions isolate per tenant, optional user, and credential scope. */
     @Test
     void remoteSessionsIsolateByTenantUserAndCredentialScope() throws Exception {
-        McpServerConfig cfg = new McpServerConfig(
-                "multi",
-                URI.create(server.url("/mcp").toString()),
-                Map.of(),
-                Duration.ofSeconds(2L),
-                false,
-                null,
-                true);
+        McpServerConfig cfg = McpServerConfig.builder(
+                        "multi", URI.create(server.url("/mcp").toString()))
+                .timeout(Duration.ofSeconds(2L))
+                .requiresApproval(false)
+                .includeUserInSessionScope(true)
+                .build();
         AtomicReference<String> tokenForA = new AtomicReference<>("token-a1");
         McpCredentialResolver resolver = context -> {
             if (context.sessionKey() == null) {
@@ -779,8 +777,10 @@ class StreamableHttpMcpClientTest {
             }
         };
 
-        McpServerConfig cfg = new McpServerConfig(
-                "lru", URI.create("http://localhost/mcp"), Map.of(), Duration.ofSeconds(5L), false, null);
+        McpServerConfig cfg = McpServerConfig.builder("lru", URI.create("http://localhost/mcp"))
+                .timeout(Duration.ofSeconds(5L))
+                .requiresApproval(false)
+                .build();
         McpCredentialResolver resolver = context -> context.sessionKey() == null
                 ? Map.of()
                 : Map.of("X-Scope", context.sessionKey().tenantId());
