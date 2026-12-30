@@ -103,26 +103,26 @@ flowchart TB
 
 | 层级 | 模块 | Maven 坐标 | 根包 | 职责定位 |
 | --- | --- | --- | --- | --- |
-| 核心 | `ja-bom` | `io.github.kongweiguang:ja-bom:0.3.5` | — | 独立 BOM，统一对齐 Ja 全系列模块版本（不覆盖第三方 BOM）。 |
-| 核心 | `ja-ai` | `io.github.kongweiguang:ja-ai:0.3.5` | `io.github.kongweiguang.ja.ai` | 厂商中立模型、消息、多模态附件、领域 JSON、`OkHttpTransportOptions`、`ModelEventSink` 与有界背压 `EventStream`；内置 5 种流式适配器。 |
-| 核心 | `ja-core` | `io.github.kongweiguang:ja-core:0.3.5` | `io.github.kongweiguang.ja.agent` | 统一 `RunEngine`、Pi 双层循环、Tree Session + CAS、延迟工具搜索（`tool_search` / `Bm25ToolSearchStrategy`）、`WireEventTranslator`、`TurnContext.latestUserText()`、持久化控制命令、`RunState.PAUSED`、`SuspensionKind.EXTERNAL_CALL`、`AccessScope`、`OutputContract<T>`、子任务、内置守卫、`OffloadingToolOutputProjector`、无状态 `BlobToolOutputStore`、`ReadToolOutputTool` 与 `InMemoryAgentStore`。 |
-| 核心 | `ja-testkit` | `io.github.kongweiguang:ja-testkit:0.3.5` | `io.github.kongweiguang.ja.testkit` | `test` scope 测试 DSL：`ScriptedModelScenario`、`RecordingTool`、`ApprovalScenario`、`ManualClock`、`FaultInjectingStore`、`StoreContract`、`RunCommandStoreContract`、`ExternalSuspensionStoreContract`。 |
-| 存储 | `storage/ja-store-local` | `io.github.kongweiguang:ja-store-local:0.3.5` | `io.github.kongweiguang.ja.store.local` | 单机 `LocalStorageBundle`，统一 `JsonlAgentStore`（`sessions/`）、`LocalFileAttachmentBlobStore`（`blobs/`）与 `LocalFileToolOutputStore`（`tool-outputs/`），采用单层 64 字符 SHA-256 分区目录（兼容 Windows `MAX_PATH`）。 |
-| 存储 | `storage/ja-store-jdbc` | `io.github.kongweiguang:ja-store-jdbc:0.3.5` | `io.github.kongweiguang.ja.store.jdbc` | 12 表全新 `AgentStore`（`ja_schema_version` + 11 张存储表，含 `ja_run_command`），零数据库 BLOB、标量成本列 + `idx_ja_run_cost`、`ja_session` 与 `ja_run` 双表 `FOR UPDATE SKIP LOCKED`、`ddlScript(JdbcDialect)`，支持 PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin` / H2。 |
-| 存储 | `storage/ja-blob-s3` | `io.github.kongweiguang:ja-blob-s3:0.3.5` | `io.github.kongweiguang.ja.blob.s3` | 兼容 S3 的 `S3AttachmentBlobStore`（AWS SDK v2 `2.28.22` + `url-connection-client`），支持 `resolveStorageKey`、`deleteByPrefix`、SHA-256 校验与 `maxObjectBytes` 限制。 |
-| 沙箱 | `sandbox/ja-sandbox-core` | `io.github.kongweiguang:ja-sandbox-core:0.3.5` | `io.github.kongweiguang.ja.sandbox` | 纯 JDK `SandboxProvider`、`SandboxExtension`、`LocalSandboxProvider`（`SANDBOXED` / `ROOTED`）、`ManagedSandboxProvider`（支持 `destroyOnClose(boolean)`）与原子 `SandboxStateStore`（`putIfAbsent` / `deleteIfMatches`）。 |
-| 沙箱 | `sandbox/ja-sandbox-docker` | `io.github.kongweiguang:ja-sandbox-docker:0.3.5` | `io.github.kongweiguang.ja.sandbox.docker` | CLI 驱动 `DockerSandboxProvider` 与 `DockerSandboxBackend`，含 `DockerSecurityPolicy`（`--cap-drop=ALL`、`no-new-privileges`、`--pids-limit=256`、默认 `network=none`）、容器复用与 `OUTCOME_UNKNOWN` 映射。 |
-| 沙箱 | `sandbox/ja-sandbox-k8s` | `io.github.kongweiguang:ja-sandbox-k8s:0.3.5` | `io.github.kongweiguang.ja.sandbox.k8s` | 基于 Fabric8 `6.13.4` 的 `KubernetesSandboxProvider` 与 `KubernetesSandboxBackend`，提供无 `docker.sock` 暴露的隔离 Pod 沙箱。 |
-| 能力 | `capabilities/ja-skills` | `io.github.kongweiguang:ja-skills:0.3.5` | `io.github.kongweiguang.ja.skills` | 可插拔 `SKILL.md` 源（文件系统 / Classpath / 内存），支持 `SkillScope`、`SkillsExtension.scoped(...)`、`onSnapshotChanged`、懒加载目录注入与 `read_skill`。 |
-| 能力 | `capabilities/ja-skills-jdbc` | `io.github.kongweiguang:ja-skills-jdbc:0.3.5` | `io.github.kongweiguang.ja.skills.jdbc` | 单表 `ja_skill`（`updated_at_ms BIGINT NOT NULL`）`JdbcSkillSource`、`JdbcSkillSchema`（`ddlScript(Dialect)`）与读写分离的 `JdbcSkillWriter`（H2 / PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin`）。 |
-| 能力 | `capabilities/ja-mcp` | `io.github.kongweiguang:ja-mcp:0.3.5` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP 与 stdio MCP 客户端与 `McpExtension`，支持懒发现、`McpServerConfig.http`/`builder`（`deferTools` / `trustReadOnlyAnnotations`）、`McpToolAnnotations`、`DispatchState` / `OUTCOME_UNKNOWN`、SSRF `McpEndpointPolicy`、引用计数会话与 `tools/list_changed` 刷新。 |
-| 能力 | `capabilities/ja-protocol` | `io.github.kongweiguang:ja-protocol:0.3.5` | `io.github.kongweiguang.ja.protocol` | 零 Web 框架依赖的可插拔多协议转接器（`ProtocolAdapter`、`ProtocolAdapters`、`ProtocolMediaPolicy`、统一 `requestConverter()`），覆盖 OpenAI Chat Completions、Anthropic Messages、Google Gemini、AG-UI 1.0 与 Vercel AI SDK UI Message Stream v1。 |
-| 能力 | `capabilities/ja-observability` | `io.github.kongweiguang:ja-observability:0.3.5` | `io.github.kongweiguang.ja.observability` | 低基数 Micrometer 指标（**37 项**指标名）、**7 项** `Observation` 跨度与可选 OpenTelemetry `OtelExecutionTraceBridge`。 |
-| 能力 | `capabilities/ja-redis` | `io.github.kongweiguang:ja-redis:0.3.5` | `io.github.kongweiguang.ja.redis` | 可选 Jedis `5.2.0` 集群模块：`RedisOptions`、`RedisLiveEventChannel`（`JedisPubSubBridge` 断连对账 + PING 看门狗）与 `RedisExecutionAdmission`（Redis 服务端 `TIME` Lua + `EVALSHA`，本地计数 O(1)）。 |
-| 启动器 | `starters/ja-spring-boot-starter` | `io.github.kongweiguang:ja-spring-boot-starter:0.3.5` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` 自动装配（**25** 个 `Ja*Properties` 类）、统一 `ja.storage.*`、可选 `ja.agent.tool-search.*` / `protocol.*` / `context.contributor-timeout` / `redis.*` / 守卫 / 工具输出卸载 / S3、`@JaTool` 扫描、`JaHealthIndicator`、`AgentSseBridge` 与 `ProtocolSseBridge`。 |
-| 启动器 | `starters/ja-solon-starter` | `io.github.kongweiguang:ja-solon-starter:0.3.5` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` SPI 插件（`JaSolonPlugin`），与 Spring Boot 自动装配及 **25** 个 `Ja*Properties` 1:1 镜像，含 `@JaTool` 扫描与 `solon-web-sse` `AgentSseBridge` / `ProtocolSseBridge`。 |
+| 核心 | `ja-bom` | `io.github.kongweiguang:ja-bom:0.3.6` | — | 独立 BOM，统一对齐 Ja 全系列模块版本（不覆盖第三方 BOM）。 |
+| 核心 | `ja-ai` | `io.github.kongweiguang:ja-ai:0.3.6` | `io.github.kongweiguang.ja.ai` | 厂商中立模型、消息、多模态附件、领域 JSON、`OkHttpTransportOptions`、`ModelEventSink` 与有界背压 `EventStream`；内置 5 种流式适配器。 |
+| 核心 | `ja-core` | `io.github.kongweiguang:ja-core:0.3.6` | `io.github.kongweiguang.ja.agent` | 统一 `RunEngine`、Pi 双层循环、Tree Session + CAS、延迟工具搜索（`tool_search` / `Bm25ToolSearchStrategy`）、`WireEventTranslator`、`TurnContext.latestUserText()`、持久化控制命令、`RunState.PAUSED`、`SuspensionKind.EXTERNAL_CALL`、`AccessScope`、`OutputContract<T>`、子任务、内置守卫、`OffloadingToolOutputProjector`、无状态 `BlobToolOutputStore`、`ReadToolOutputTool` 与 `InMemoryAgentStore`。 |
+| 核心 | `ja-testkit` | `io.github.kongweiguang:ja-testkit:0.3.6` | `io.github.kongweiguang.ja.testkit` | `test` scope 测试 DSL：`ScriptedModelScenario`、`RecordingTool`、`ApprovalScenario`、`ManualClock`、`FaultInjectingStore`、`StoreContract`、`RunCommandStoreContract`、`ExternalSuspensionStoreContract`。 |
+| 存储 | `storage/ja-store-local` | `io.github.kongweiguang:ja-store-local:0.3.6` | `io.github.kongweiguang.ja.store.local` | 单机 `LocalStorageBundle`，统一 `JsonlAgentStore`（`sessions/`）、`LocalFileAttachmentBlobStore`（`blobs/`）与 `LocalFileToolOutputStore`（`tool-outputs/`），采用单层 64 字符 SHA-256 分区目录（兼容 Windows `MAX_PATH`）。 |
+| 存储 | `storage/ja-store-jdbc` | `io.github.kongweiguang:ja-store-jdbc:0.3.6` | `io.github.kongweiguang.ja.store.jdbc` | 12 表全新 `AgentStore`（`ja_schema_version` + 11 张存储表，含 `ja_run_command`），零数据库 BLOB、标量成本列 + `idx_ja_run_cost`、`ja_session` 与 `ja_run` 双表 `FOR UPDATE SKIP LOCKED`、`ddlScript(JdbcDialect)`，支持 PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin` / H2。 |
+| 存储 | `storage/ja-blob-s3` | `io.github.kongweiguang:ja-blob-s3:0.3.6` | `io.github.kongweiguang.ja.blob.s3` | 兼容 S3 的 `S3AttachmentBlobStore`（AWS SDK v2 `2.28.22` + `url-connection-client`），支持 `resolveStorageKey`、`deleteByPrefix`、SHA-256 校验与 `maxObjectBytes` 限制。 |
+| 沙箱 | `sandbox/ja-sandbox-core` | `io.github.kongweiguang:ja-sandbox-core:0.3.6` | `io.github.kongweiguang.ja.sandbox` | 纯 JDK `SandboxProvider`、`SandboxExtension`、`LocalSandboxProvider`（`SANDBOXED` / `ROOTED`）、`ManagedSandboxProvider`（支持 `destroyOnClose(boolean)`）与原子 `SandboxStateStore`（`putIfAbsent` / `deleteIfMatches`）。 |
+| 沙箱 | `sandbox/ja-sandbox-docker` | `io.github.kongweiguang:ja-sandbox-docker:0.3.6` | `io.github.kongweiguang.ja.sandbox.docker` | CLI 驱动 `DockerSandboxProvider` 与 `DockerSandboxBackend`，含 `DockerSecurityPolicy`（`--cap-drop=ALL`、`no-new-privileges`、`--pids-limit=256`、默认 `network=none`）、容器复用与 `OUTCOME_UNKNOWN` 映射。 |
+| 沙箱 | `sandbox/ja-sandbox-k8s` | `io.github.kongweiguang:ja-sandbox-k8s:0.3.6` | `io.github.kongweiguang.ja.sandbox.k8s` | 基于 Fabric8 `6.13.4` 的 `KubernetesSandboxProvider` 与 `KubernetesSandboxBackend`，提供无 `docker.sock` 暴露的隔离 Pod 沙箱。 |
+| 能力 | `capabilities/ja-skills` | `io.github.kongweiguang:ja-skills:0.3.6` | `io.github.kongweiguang.ja.skills` | 可插拔 `SKILL.md` 源（文件系统 / Classpath / 内存），支持 `SkillScope`、`SkillsExtension.scoped(...)`、`onSnapshotChanged`、懒加载目录注入与 `read_skill`。 |
+| 能力 | `capabilities/ja-skills-jdbc` | `io.github.kongweiguang:ja-skills-jdbc:0.3.6` | `io.github.kongweiguang.ja.skills.jdbc` | 单表 `ja_skill`（`updated_at_ms BIGINT NOT NULL`）`JdbcSkillSource`、`JdbcSkillSchema`（`ddlScript(Dialect)`）与读写分离的 `JdbcSkillWriter`（H2 / PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin`）。 |
+| 能力 | `capabilities/ja-mcp` | `io.github.kongweiguang:ja-mcp:0.3.6` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP 与 stdio MCP 客户端与 `McpExtension`，支持懒发现、`McpServerConfig.http`/`builder`（`deferTools` / `trustReadOnlyAnnotations`）、`McpToolAnnotations`、`DispatchState` / `OUTCOME_UNKNOWN`、SSRF `McpEndpointPolicy`、引用计数会话与 `tools/list_changed` 刷新。 |
+| 能力 | `capabilities/ja-protocol` | `io.github.kongweiguang:ja-protocol:0.3.6` | `io.github.kongweiguang.ja.protocol` | 零 Web 框架依赖的可插拔多协议转接器（`ProtocolAdapter`、`ProtocolAdapters`、`ProtocolMediaPolicy`、统一 `requestConverter()`），覆盖 OpenAI Chat Completions、Anthropic Messages、Google Gemini、AG-UI 1.0 与 Vercel AI SDK UI Message Stream v1。 |
+| 能力 | `capabilities/ja-observability` | `io.github.kongweiguang:ja-observability:0.3.6` | `io.github.kongweiguang.ja.observability` | 低基数 Micrometer 指标（**37 项**指标名）、**7 项** `Observation` 跨度与可选 OpenTelemetry `OtelExecutionTraceBridge`。 |
+| 能力 | `capabilities/ja-redis` | `io.github.kongweiguang:ja-redis:0.3.6` | `io.github.kongweiguang.ja.redis` | 可选 Jedis `5.2.0` 集群模块：`RedisOptions`、`RedisLiveEventChannel`（`JedisPubSubBridge` 断连对账 + PING 看门狗）与 `RedisExecutionAdmission`（Redis 服务端 `TIME` Lua + `EVALSHA`，本地计数 O(1)）。 |
+| 启动器 | `starters/ja-spring-boot-starter` | `io.github.kongweiguang:ja-spring-boot-starter:0.3.6` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` 自动装配（**25** 个 `Ja*Properties` 类）、统一 `ja.storage.*`、可选 `ja.agent.tool-search.*` / `protocol.*` / `context.contributor-timeout` / `redis.*` / 守卫 / 工具输出卸载 / S3、`@JaTool` 扫描、`JaHealthIndicator`、`AgentSseBridge` 与 `ProtocolSseBridge`。 |
+| 启动器 | `starters/ja-solon-starter` | `io.github.kongweiguang:ja-solon-starter:0.3.6` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` SPI 插件（`JaSolonPlugin`），与 Spring Boot 自动装配及 **25** 个 `Ja*Properties` 1:1 镜像，含 `@JaTool` 扫描与 `solon-web-sse` `AgentSseBridge` / `ProtocolSseBridge`。 |
 
-> 连同父 POM `io.github.kongweiguang:ja-parent:0.3.5`，完整构建共 **19 个 Maven 工程 / 18 个子模块**，按需引入即可。
+> 连同父 POM `io.github.kongweiguang:ja-parent:0.3.6`，完整构建共 **19 个 Maven 工程 / 18 个子模块**，按需引入即可。
 
 ## 安装依赖
 
@@ -136,7 +136,7 @@ flowchart TB
     <dependency>
       <groupId>io.github.kongweiguang</groupId>
       <artifactId>ja-bom</artifactId>
-      <version>0.3.5</version>
+      <version>0.3.6</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -182,7 +182,7 @@ flowchart TB
 
 ```kotlin
 dependencies {
-    implementation(platform("io.github.kongweiguang:ja-bom:0.3.5"))
+    implementation(platform("io.github.kongweiguang:ja-bom:0.3.6"))
     implementation("io.github.kongweiguang:ja-core")
     // implementation("io.github.kongweiguang:ja-spring-boot-starter")
     // implementation("io.github.kongweiguang:ja-solon-starter")
@@ -483,7 +483,7 @@ try (McpExtension mcp = new McpExtension(
 
 ## AI 编程 Skill（`skills/ja-agent/` 与 `SKILL.md`）
 
-一键安装官方 `0.3.5` 渐进披露 Skill：
+一键安装官方 `0.3.6` 渐进披露 Skill：
 
 ```bash
 npx skills add open-ja/ja

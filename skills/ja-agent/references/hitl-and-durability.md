@@ -1,6 +1,6 @@
 <!-- @author kongweiguang -->
 
-# Ja 0.3.5 HITL, `EXTERNAL_CALL`, Durable Commands & Hardening
+# Ja 0.3.6 HITL, `EXTERNAL_CALL`, Durable Commands & Hardening
 
 ## 1. Unified `RunState` & `SuspensionKind`
 

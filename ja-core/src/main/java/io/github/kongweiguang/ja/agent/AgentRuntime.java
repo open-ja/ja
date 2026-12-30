@@ -81,7 +81,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 
 /**
- * Immutable shared composition root wiring the Ja 0.3.5 execution engine, unified store ports,
+ * Immutable shared composition root wiring the Ja 0.3.6 execution engine, unified store ports,
  * dual-cursor event delivery, atomic extension registry, governance policies, and bounded
  * session lifecycle across concurrent isolated sessions.
  *
@@ -93,7 +93,7 @@ import java.util.concurrent.ExecutorService;
  */
 public final class AgentRuntime implements AutoCloseable {
     /** Runtime version reported by diagnostic snapshots. */
-    public static final String VERSION = "0.3.5";
+    public static final String VERSION = "0.3.6";
     /** Identifier assigned to the auto-synthesized default profile when none is registered. */
     public static final String DEFAULT_PROFILE_ID = "default";
     /** Default upper bound on cached idle session facades. */

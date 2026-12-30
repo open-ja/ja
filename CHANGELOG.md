@@ -4,9 +4,37 @@ All notable changes to Ja are documented here. This project follows [Keep a Chan
 
 <!-- @author kongweiguang -->
 
-## [0.3.5] - 2026-12-30
+## [0.3.6] - 2026-12-30
 
-Reorganizes Ja into a 4-layer, 19-project (18 child module) Maven architecture with clean short coordinates, adds local/S3 storage, Kubernetes sandbox, Redis cluster, and `ja-protocol` multi-protocol adapter modules, adds Deferred Tool Search (`tool_search` / BM25), completes built-in guardrails, tool-output offloading, `PAUSED`/`EXTERNAL_CALL`, and hardens distributed execution and persistence.
+Adds the zero-framework `ja-protocol` multi-protocol adapter module (expanding the reactor to 19 Maven projects / 18 child modules and 70 signed Maven Central artifacts), adds Deferred Tool Search (`tool_search` / BM25), pluggable `WireEventTranslator` delivery, `TurnContext.latestUserText()` / `contributorTimeout`, 25 mirrored `Ja*Properties` classes across Spring Boot & Solon, and hardens JDBC storage, event delivery, Redis admission, and MCP tool annotations.
+
+### Added
+
+- **Pluggable multi-protocol wire adapter module (`capabilities/ja-protocol`)**:
+  - Added `io.github.kongweiguang:ja-protocol` (`io.github.kongweiguang.ja.protocol`) with zero web-framework dependencies, bringing the reactor to **19 Maven projects / 18 child modules**.
+  - Provides `ProtocolAdapter`, `ProtocolAdapterRegistry`, `ProtocolAdapters`, `ProtocolMediaPolicy`, `ProtocolMediaGuard`, and `ProtocolErrorPayload` supporting **OpenAI Chat Completions** (`openai-chat`), **Anthropic Messages** (`anthropic-messages`), **Google Gemini** (`google-gemini`), **AG-UI 1.0** (`ag-ui`), and **Vercel AI SDK UI Message Stream v1** (`vercel-ai-sdk`), with unified `requestConverter()` (`parse(String)` / `toRunRequest(...)`) across all 5 adapters.
+- **Deferred Tool Search, pluggable wire delivery & external memory hooks (`ja-core`, `ja-ai`, `ja-mcp`)**:
+  - Added `@JaTool(deferred = true, tags = ...)`, `ToolFlags.deferred` / `tags`, `ToolSearchOptions`, `ToolSearchStrategy`, pure-JDK field-weighted `Bm25ToolSearchStrategy` (camelCase/snake_case + CJK unigram/bigram tokenization and DAG-memoized schema indexing), built-in `ToolSearchTool` (`tool_search`), zero-DDL `RunCheckpoint.discoveredTools` persistence, fail-closed `AccessScope` intersection, and Prompt Cache prefix anchoring (`stableToolPrefixCount` in `AnthropicMessagesProvider`).
+  - Added `WireEventTranslator`, `WireTranslationSession`, `WireSessionContext` (with `WireHistoryLookup`), `WireCompletionContext`, `WireFrame.Kind` (`NAMED_EVENT`, `DATA`, `RAW_DATA`, `COMMENT`), and 5-arg `EventDelivery.open(..., WireEventTranslator)`.
+  - Added `TurnContext.turnInputMessages()` / `latestUserText()` and configurable `AgentRuntime.Builder.contributorTimeout(Duration)` (`ja.agent.context.contributor-timeout`).
+  - Upgraded `McpServerConfig` to `McpServerConfig.http(id, uri)` / `McpServerConfig.builder(id, uri)` (with `.deferTools(boolean)` and `.trustReadOnlyAnnotations(boolean)`), plus `McpToolAnnotations` parsing in `ja-mcp`.
+- **Starter auto-configuration & `ProtocolSseBridge` (`ja-spring-boot-starter`, `ja-solon-starter`)**:
+  - Added `ja.agent.tool-search.*` (`JaToolSearchAutoConfiguration`), `ja.agent.context.contributor-timeout` (`JaContextProperties`), and `ja.agent.protocol.*` (`JaProtocolAutoConfiguration`, `ProtocolSseBridge` without forcing default HTTP routes), bringing both Spring Boot and Solon starters to **25** `Ja*Properties` classes mirrored 1:1.
+
+### Changed
+
+- **Clean-slate JDBC schema & index hardening (`ja-store-jdbc`)**: MySQL dialect targets **MySQL 8+** (`ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, no MariaDB support); `ja_tool_intent` includes dedicated nullable `projected_result_json` and `NOT NULL tool_origin_json`; `ja_checkpoint` stores `(tenant_id, user_id, session_id, run_id, revision, payload_json, updated_at_ms)`.
+- **Removed legacy MCP constructor (`ja-mcp`)**: Removed legacy 2-arg `McpServerConfig(id, uri)` in favor of `McpServerConfig.http(id, uri)` and `McpServerConfig.builder(id, uri)`.
+- **Release CI (`publish.yml`)**: Updated Maven Central signature verification to **70** signed artifacts (`70` `.jar`/`.pom` + `70` `.asc` = `140` files) and restored the `mysql-it` job key after `redis-it`.
+
+### Fixed
+
+- **Event delivery, cursor tracking & extension collision hardening (`ja-core`, `ja-redis`, starters)**: Fixed `EventDelivery` settled-state TOCTOU race and continuous mid-stream sequence gap detection (`DeliverySequenceTracker`), tracked all 31 `AgentEvent` milestones in `DefaultAgentRun`, prevented external-attachment decoding failure in `PrepareTurnPhase` via `MessageCodec.fromJsonWithoutAttachments`, rejected dynamic MCP collisions against base tools/prompt sections in `ExtensionRegistry`, fixed `RedisExecutionAdmission.acquireLease` cold-start timeout false positive, aligned Spring & Solon `AgentSseBridge` header ordering / `WireFrame.Kind` / timeout completion, and eliminated empty streams when fast models finish before SSE attach via `WireHistoryLookup`.
+- **Async event stream drain test stability (`ja-core`)**: Awaited async event stream drain before closing test subscribers.
+
+## [0.3.5] - 2026-12-29
+
+Reorganizes Ja into a 4-layer, 18-project (17 child module) Maven architecture with clean short coordinates, adds local/S3 storage, Kubernetes sandbox, and Redis cluster modules, completes built-in guardrails, tool-output offloading, `PAUSED`/`EXTERNAL_CALL`, and hardens distributed execution and persistence.
 
 ### Added
 
@@ -14,13 +42,7 @@ Reorganizes Ja into a 4-layer, 19-project (18 child module) Maven architecture w
   - `storage/ja-store-local` (`io.github.kongweiguang.ja.store.local`): `LocalStorageBundle` unifying `JsonlAgentStore` (`sessions/`), `LocalFileAttachmentBlobStore` (`blobs/`), and `LocalFileToolOutputStore` (`tool-outputs/`) with single-hash 64-char SHA-256 partition directories (`LocalPathHasher`, Windows `MAX_PATH`-safe).
   - `storage/ja-blob-s3` (`io.github.kongweiguang.ja.blob.s3`): S3-compatible `S3AttachmentBlobStore` (AWS SDK v2 `2.28.22` + `url-connection-client`) with `resolveStorageKey`, `deleteByPrefix`, SHA-256 integrity, and `maxObjectBytes` verification.
   - `sandbox/ja-sandbox-k8s` (`io.github.kongweiguang.ja.sandbox.k8s`): Fabric8 `6.13.4` `KubernetesSandboxProvider` and `KubernetesSandboxBackend` for isolated Pod sandboxes without `docker.sock` exposure.
-  - `capabilities/ja-protocol` (`io.github.kongweiguang.ja.protocol`): Zero-framework pluggable wire protocol adapter module (`ProtocolAdapter`, `ProtocolAdapterRegistry`, `ProtocolAdapters`, `ProtocolMediaPolicy`, `ProtocolMediaGuard`, `ProtocolErrorPayload`) supporting **OpenAI Chat Completions** (`openai-chat`), **Anthropic Messages** (`anthropic-messages`), **Google Gemini** (`google-gemini`), **AG-UI 1.0** (`ag-ui`), and **Vercel AI SDK UI Message Stream v1** (`vercel-ai-sdk`), with unified `requestConverter()` (`parse(String)` / `toRunRequest(...)`) across all 5 adapters.
   - `capabilities/ja-redis` (`io.github.kongweiguang.ja.redis`): Optional Jedis `5.2.0` cluster module providing `RedisOptions`, `RedisLiveEventChannel` (`JedisPubSubBridge` with `disconnect()`, `onUnsubscribe` reconciliation, and PING watchdog), and `RedisExecutionAdmission` (Redis server `TIME` Lua + `EVALSHA` distributed semaphore with O(1) `activeLocalRuns()` / `activeLocalTools()`).
-- **Deferred Tool Search, pluggable wire delivery & external memory hooks (`ja-core`, `ja-ai`, `ja-mcp`)**:
-  - Added `@JaTool(deferred = true, tags = ...)`, `ToolFlags.deferred` / `tags`, `ToolSearchOptions`, `ToolSearchStrategy`, pure-JDK field-weighted `Bm25ToolSearchStrategy` (camelCase/snake_case + CJK unigram/bigram tokenization and DAG-memoized schema indexing), built-in `ToolSearchTool` (`tool_search`), zero-DDL `RunCheckpoint.discoveredTools` persistence, fail-closed `AccessScope` intersection, and Prompt Cache prefix anchoring (`stableToolPrefixCount` in `AnthropicMessagesProvider`).
-  - Added `WireEventTranslator`, `WireTranslationSession`, `WireSessionContext` (with `WireHistoryLookup`), `WireCompletionContext`, `WireFrame.Kind` (`NAMED_EVENT`, `DATA`, `RAW_DATA`, `COMMENT`), and 5-arg `EventDelivery.open(..., WireEventTranslator)`.
-  - Added `TurnContext.turnInputMessages()` / `latestUserText()` and configurable `AgentRuntime.Builder.contributorTimeout(Duration)` (`ja.agent.context.contributor-timeout`).
-  - Upgraded `McpServerConfig` to `McpServerConfig.http(id, uri)` / `McpServerConfig.builder(id, uri)` (with `.deferTools(boolean)` and `.trustReadOnlyAnnotations(boolean)`), plus `McpToolAnnotations` parsing in `ja-mcp`.
 - **Durable active-run control commands, `PAUSED` & `EXTERNAL_CALL` (`ja-core`, `ja-store-jdbc`, `ja-testkit`)**:
   - Added `ja_run_command` table and `RunCommand` / `RunCommandKind` (`STEER`, `FOLLOW_UP`, `PAUSE`, `RESUME`) / `RunCommandAck`, `RunState.PAUSED`, `SuspensionKind.EXTERNAL_CALL` (`ToolExecutionTarget.EXTERNAL`), and `AgentSession.pause(...)` / `resume(...)`.
   - Pre-run queues drain into `initialCheckpoint.queues()` at start; `enqueueCommand` rejects invalid `STEER`/`FOLLOW_UP` transactionally with zero orphan rows; `AdvancePhase` consumes command IDs atomically; `FinishRun(COMPLETED)` guards against newly arrived pending `STEER`/`FOLLOW_UP`.
@@ -31,21 +53,19 @@ Reorganizes Ja into a 4-layer, 19-project (18 child module) Maven architecture w
 - **Complete stdio MCP client & dynamic versioned `RunProfile` (`ja-mcp`, `ja-core`)**:
   - Added `StdioMcpClient`, `McpServerConfig.stdio(...)`, `McpExtension.stdio(...)`, `McpProtocolOperations` / `McpExchange`, `environmentFingerprint()`, generation-bound `StdioSession` handshakes, and restart tool-schema drift checks.
   - Added `RunProfileResolver`, `InMemoryRunProfileRegistry`, `ProfileCeiling`, three-state fail-closed `AccessScope` (`ALL` / `NONE` / `ONLY`), and `ApprovalConstraints`.
-- **Unified starter properties, protocol SSE bridge & Redis auto-configuration (`ja-spring-boot-starter`, `ja-solon-starter`)**:
-  - Added unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`, `local.dir`, `jdbc.auto-install-schema`), `ja.agent.tool-search.*` (`JaToolSearchAutoConfiguration`), `ja.agent.context.contributor-timeout` (`JaContextProperties`), `ja.agent.protocol.*` (`JaProtocolAutoConfiguration`, `ProtocolSseBridge` without forcing default HTTP routes), `ja.agent.redis.*` (fails fast when `enabled=true` and `ja-redis` is absent), `ja.agent.guardrail.*`, `ja.agent.tool-output.offload.*`, and `ja.agent.blob.s3.*` mirrored 1:1 across Spring Boot (**25** `Ja*Properties` classes) and Solon (`JaSolonPlugin`).
+- **Unified starter properties & Redis auto-configuration (`ja-spring-boot-starter`, `ja-solon-starter`)**:
+  - Added unified `ja.storage.*` (`mode: auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`, `local.dir`, `jdbc.auto-install-schema`), `ja.agent.redis.*` (fails fast when `enabled=true` and `ja-redis` is absent), `ja.agent.guardrail.*`, `ja.agent.tool-output.offload.*`, and `ja.agent.blob.s3.*` mirrored 1:1 across Spring Boot (22 `Ja*Properties` classes) and Solon (`JaSolonPlugin`).
 
 ### Changed
 
-- **Clean-slate short coordinates & orthogonal root packages**: Renamed modules from `ja-agent-*` to `ja-core`, `ja-store-local`, `ja-store-jdbc`, `ja-blob-s3`, `ja-sandbox-core`, `ja-sandbox-docker`, `ja-sandbox-k8s`, `ja-skills`, `ja-skills-jdbc`, `ja-mcp`, `ja-protocol`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, and `ja-testkit` (19 projects / 18 child modules) with exclusive root packages (`io.github.kongweiguang.ja.*`) and zero split-packages.
-- **Clean-slate 12-table zero-BLOB JDBC schema & index hardening (`ja-store-jdbc`)**: MySQL dialect targets **MySQL 8+** (`ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, no MariaDB support); `ja_attachment` stores `storage_key VARCHAR(512) NOT NULL` only (zero DB BLOBs); `ja_tool_intent` includes dedicated nullable `projected_result_json` and `NOT NULL tool_origin_json`; `ja_checkpoint` stores `(tenant_id, user_id, session_id, run_id, revision, payload_json, updated_at_ms)`; `ja_run` uses scalar `estimated_cost_currency` / `estimated_cost_amount` + `idx_ja_run_cost`; `FOR UPDATE SKIP LOCKED` enabled on both `ja_session` and `ja_run` for PostgreSQL and MySQL; removed legacy `first_entry_id` migrations.
+- **Clean-slate short coordinates & orthogonal root packages**: Renamed modules from `ja-agent-*` to `ja-core`, `ja-store-local`, `ja-store-jdbc`, `ja-blob-s3`, `ja-sandbox-core`, `ja-sandbox-docker`, `ja-sandbox-k8s`, `ja-skills`, `ja-skills-jdbc`, `ja-mcp`, `ja-observability`, `ja-redis`, `ja-spring-boot-starter`, `ja-solon-starter`, and `ja-testkit` with exclusive root packages (`io.github.kongweiguang.ja.*`) and zero split-packages.
+- **Clean-slate 12-table zero-BLOB JDBC schema (`ja-store-jdbc`)**: `ja_attachment` stores `storage_key VARCHAR(512) NOT NULL` only (zero DB BLOBs); `ja_run` uses scalar `estimated_cost_currency` / `estimated_cost_amount` + `idx_ja_run_cost`; `FOR UPDATE SKIP LOCKED` enabled on both `ja_session` and `ja_run` for PostgreSQL and MySQL; removed legacy `first_entry_id` migrations.
 - **JDBC skills schema (`ja-skills-jdbc`)**: Added `updated_at_ms BIGINT NOT NULL` to `ja_skill`.
-- **Removed legacy configuration & APIs**: Removed `ja.agent.store.*`, `OBSOLETE_ROUTING_PROPERTIES`, `AccessScope.fromLegacyAllowlist`, legacy 2-arg `McpServerConfig(id, uri)`, and synchronous startup session scans (`reconcileOpenChildWaits()` on boot).
+- **Removed legacy configuration & APIs**: Removed `ja.agent.store.*`, `OBSOLETE_ROUTING_PROPERTIES`, `AccessScope.fromLegacyAllowlist`, and synchronous startup session scans (`reconcileOpenChildWaits()` on boot).
 - **Distributed sandbox hardening (`ja-sandbox-core`)**: Added `ManagedSandboxProvider.Builder.destroyOnClose(boolean)` and atomic `SandboxStateStore.putIfAbsent(...)` / `deleteIfMatches(...)`.
-- **Release CI (`publish.yml`)**: Added **Redis 7** `ExternalRedisIT` gate (`>= 1`, `skipped == 0`) and updated Maven Central signature verification to **70** signed artifacts (`70` `.jar`/`.pom` + `70` `.asc` = `140` files).
+- **Release CI (`publish.yml`)**: Added **Redis 7** `ExternalRedisIT` gate (`>= 1`, `skipped == 0`) and updated Maven Central signature verification to **66** signed artifacts (`66` `.jar`/`.pom` + `66` `.asc` = `132` files).
 
 ### Fixed
-
-- **Event delivery, cursor tracking & extension collision hardening (`ja-core`, starters)**: Fixed `EventDelivery` settled-state TOCTOU race and continuous mid-stream sequence gap detection (`DeliverySequenceTracker`), tracked all 31 `AgentEvent` milestones in `DefaultAgentRun`, prevented external-attachment decoding failure in `PrepareTurnPhase` via `MessageCodec.fromJsonWithoutAttachments`, rejected dynamic MCP collisions against base tools/prompt sections in `ExtensionRegistry`, fixed `RedisExecutionAdmission.acquireLease` cold-start timeout false positive, aligned Spring & Solon `AgentSseBridge` header ordering / `WireFrame.Kind` / timeout completion, and eliminated empty streams when fast models finish before SSE attach via `WireHistoryLookup`.
 
 - **Distributed recovery & lease heartbeat scaling (`ja-core`)**: `RunRecoveryScanner` adds startup jitter, unshuffled cursor pagination with per-page shuffle, and `SKIP LOCKED` claim safety. `SegmentLease` shares a timer scheduler dispatching virtual-thread renewals with a single-flight guard.
 - **Abstract O(1) local admission counts (`ja-core`, `ja-redis`)**: Made `ExecutionAdmission.activeLocalRuns()` and `activeLocalTools()` abstract so `drain()` and health checks never block on remote brokers.

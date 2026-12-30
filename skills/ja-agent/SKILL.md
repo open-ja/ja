@@ -1,7 +1,7 @@
 ---
 name: ja-agent
 description: >
-  Builds, reviews, and debugs Java 21 backend AI agents using the Ja framework (`io.github.kongweiguang:ja-*`, v0.3.5).
+  Builds, reviews, and debugs Java 21 backend AI agents using the Ja framework (`io.github.kongweiguang:ja-*`, v0.3.6).
   Use when working with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, Deferred Tool Search (`ToolSearchOptions`, `Bm25ToolSearchStrategy`), `TurnContext.latestUserText()`, `WireEventTranslator`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`,
   `AgentMiddleware`, `ToolOrigin`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract`,
   multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 12-table JDBC, S3 Blob, MCP, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolSseBridge`), `SKILL.md`/JDBC Skills,
@@ -11,13 +11,13 @@ compatibility: Requires Java 21+ with the -parameters compiler flag. Works with 
 metadata:
   framework: Ja
   language: Java 21+
-  version: "0.3.5"
+  version: "0.3.6"
   docs: https://open-ja.github.io/ja-docs/
 ---
 
 <!-- @author kongweiguang -->
 
-# Ja Agent Framework Skill (v0.3.5)
+# Ja Agent Framework Skill (v0.3.6)
 
 Follow these rules whenever generating, refactoring, or reviewing Java 21 code built on **Ja** (`io.github.kongweiguang:ja-*`). For full documentation, consult <https://open-ja.github.io/ja-docs/>.
 
@@ -34,11 +34,11 @@ Follow these rules whenever generating, refactoring, or reviewing Java 21 code b
 8. **NEVER switch `operationKey` after `C0409` (`RUN_ADMISSION_OUTCOME_UNKNOWN`).** Reconcile by querying the original `operationKey`.
 9. **NEVER assume `store.requestCancel(...)` means terminal `CANCELLED`.** Check `CancelResult(runKey, state, newlyRequested, terminal)`.
 10. **NEVER block on `run.result().join()` before answering a suspended HITL or `EXTERNAL_CALL` batch.**
-11. **NEVER use removed `ja.agent.store.*` properties or legacy `ja-agent-*` artifact coordinates.** Use unified `ja.storage.*` (`auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`) and the `0.3.5` short coordinates.
+11. **NEVER use removed `ja.agent.store.*` properties or legacy `ja-agent-*` artifact coordinates.** Use unified `ja.storage.*` (`auto | jdbc | local | ephemeral`, priority `JDBC > LOCAL > EPHEMERAL`) and the `0.3.6` short coordinates.
 
 ### ALWAYS
 1. Compile with `--release 21` and `-parameters` (no `--enable-preview`).
-2. Import `io.github.kongweiguang:ja-bom:0.3.5` for aligned module versions (and include an SLF4J binding such as `logback-classic` in the application).
+2. Import `io.github.kongweiguang:ja-bom:0.3.6` for aligned module versions (and include an SLF4J binding such as `logback-classic` in the application).
 3. Pass `RunRequest.builder().operationKey(...)` on user-facing write endpoints.
 4. Split `POST /runs` (idempotent create, returns `runId`) from `GET /runs/{runId}/events` (reconnectable SSE with `Last-Event-ID`).
 5. Treat `AccessScope` as fail-closed (`AccessScope.only(Set.of())` normalizes to `AccessScope.none()`).
@@ -47,7 +47,7 @@ Follow these rules whenever generating, refactoring, or reviewing Java 21 code b
 
 ## API Pitfall Anti-Hallucination Checklist
 
-| Wrong / Hallucinated / Legacy | Correct Ja 0.3.5 API |
+| Wrong / Hallucinated / Legacy | Correct Ja 0.3.6 API |
 | --- | --- |
 | `ja-agent-core`, `ja-agent-store-jdbc`, `ja-agent-spring-boot-starter`, etc. | **`ja-core`**, **`ja-store-jdbc`**, **`ja-store-local`**, **`ja-blob-s3`**, **`ja-sandbox-core`**, **`ja-sandbox-docker`**, **`ja-sandbox-k8s`**, **`ja-skills`**, **`ja-skills-jdbc`**, **`ja-mcp`**, **`ja-protocol`**, **`ja-observability`**, **`ja-redis`**, **`ja-spring-boot-starter`**, **`ja-solon-starter`**, **`ja-testkit`** |
 | `ja.agent.store.type=jdbc` / `ja.agent.store.*` | **`ja.storage.mode: jdbc`** (`auto` \| `jdbc` \| `local` \| `ephemeral`), **`ja.storage.local.dir`**, **`ja.storage.jdbc.auto-install-schema`** |
@@ -75,7 +75,7 @@ Follow these rules whenever generating, refactoring, or reviewing Java 21 code b
 | Keyless local Ollama/vLLM leaving `credentialId` null | Call **`.withoutCredential()`** in Java or set **`ja.agent.model.anonymous: true`** in YAML |
 | `ja.agent.redis.enabled=true` without `ja-redis` | **Fails fast at startup**; add `io.github.kongweiguang:ja-redis` |
 
-## Maven Coordinates (v0.3.5)
+## Maven Coordinates (v0.3.6)
 
 Group ID: `io.github.kongweiguang`. Reactor: **19 Maven projects / 18 child modules** across 4 orthogonal layers.
 
