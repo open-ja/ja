@@ -812,6 +812,7 @@ class EventDeliveryTest {
 
             // 3. A subsequent non-overflow producer jump (4 -> 6) still emits live_sequence_gap.
             channel.publish(RUN_KEY, new LiveRunEvent(RUN_KEY, epoch, 6L, null, delta));
+            awaitUntil(() -> frames.stream().filter(frame -> "stream.gap".equals(frame.event())).count() >= 2L);
             journal.setState(RUN_KEY, RunState.FAILED);
             journal.append(RUN_KEY, "run.failed");
             channel.publish(RUN_KEY, new LiveRunEvent(

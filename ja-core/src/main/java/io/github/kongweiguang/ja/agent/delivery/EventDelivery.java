@@ -728,14 +728,18 @@ public final class EventDelivery implements AutoCloseable {
             return safeHighWatermark(cursor) > cursor;
         }
 
-        /** Emits a pending {@code stream.gap} notification when signaled by the live subscriber. */
+        /** Emits a pending {@code stream.gap} notification and schedules catch-up for missed milestones. */
         private void flushPendingGapIfAny() throws IOException {
             if (gapPending.compareAndSet(true, false)) {
                 String reason = gapReason.get();
                 long cursor = tracker.currentJournalCursor();
-                sendFrames(session.onGap(runKey, cursor, safeHighWatermark(cursor), reason));
+                long highWatermark = safeHighWatermark(cursor);
+                sendFrames(session.onGap(runKey, cursor, highWatermark, reason));
                 if ("live_buffer_overflow".equals(reason)) {
                     tracker.resetLiveSequenceBaseline(overflowDroppedHighSequence.get());
+                }
+                if (highWatermark > cursor) {
+                    pendingCatchUpWatermark.accumulateAndGet(highWatermark, Math::max);
                 }
             }
         }
