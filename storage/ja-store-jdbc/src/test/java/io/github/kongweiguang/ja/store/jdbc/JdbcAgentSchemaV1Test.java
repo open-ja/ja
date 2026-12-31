@@ -18,17 +18,18 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Verifies the clean-slate 4-table Ja 1.0 ACID WAL JDBC schema ({@code ja_schema_meta},
- * {@code ja_session_index}, {@code ja_session_wal}, {@code ja_session_attachment}) across H2 modes, dialect DDL scripts, MySQL 8.4 index key budgets,
+ * Verifies the clean-slate 5-table Ja 1.0 ACID WAL JDBC schema ({@code ja_schema_meta},
+ * {@code ja_session_index}, {@code ja_session_wal}, {@code ja_session_attachment},
+ * {@code ja_tool_output}) across H2 modes, dialect DDL scripts, MySQL 8.4 index key budgets,
  * CHECK constraints, and strict rejection of version-mismatched or structurally altered layouts.
  *
  * @author kongweiguang
  */
 class JdbcAgentSchemaV1Test {
-    /** Empty install creates all 4 WAL tables idempotently, records version 2, and passes verify. */
+    /** Empty install creates all 5 WAL tables idempotently, records version 2, and passes verify. */
     @ParameterizedTest
     @ValueSource(strings = {"", ";MODE=PostgreSQL", ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE"})
-    void installIsIdempotentAndVerifiesAllFourWalTables(String mode) throws SQLException {
+    void installIsIdempotentAndVerifiesAllFiveWalTables(String mode) throws SQLException {
         JdbcDataSource dataSource = JdbcTestSupport.dataSource(mode);
 
         JdbcAgentSchema.install(dataSource);
@@ -39,7 +40,8 @@ class JdbcAgentSchemaV1Test {
                         JdbcAgentSchema.SCHEMA_META_TABLE,
                         JdbcAgentSchema.SESSION_INDEX_TABLE,
                         JdbcAgentSchema.SESSION_WAL_TABLE,
-                        JdbcAgentSchema.SESSION_ATTACHMENT_TABLE),
+                        JdbcAgentSchema.SESSION_ATTACHMENT_TABLE,
+                        JdbcAgentSchema.TOOL_OUTPUT_TABLE),
                 JdbcAgentSchema.allTables());
         assertTrue(JdbcAgentSchema.verify(dataSource));
         try (Connection connection = dataSource.getConnection();
@@ -125,6 +127,7 @@ class JdbcAgentSchemaV1Test {
         assertTrue(lengths.containsKey("ja_session_index.PK"));
         assertTrue(lengths.containsKey("ja_session_wal.PK"));
         assertTrue(lengths.containsKey("ja_session_attachment.PK"));
+        assertTrue(lengths.containsKey("ja_tool_output.PK"));
     }
 
     /** Rejects pre-existing tables missing required WAL columns. */

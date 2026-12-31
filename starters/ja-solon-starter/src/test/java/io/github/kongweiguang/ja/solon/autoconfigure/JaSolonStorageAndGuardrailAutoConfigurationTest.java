@@ -2,11 +2,8 @@
 package io.github.kongweiguang.ja.solon.autoconfigure;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.kongweiguang.ja.agent.AgentRuntime;
-import io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
 import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmission;
@@ -25,9 +22,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
 import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
-import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
@@ -38,6 +33,7 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
+import io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
@@ -54,7 +50,6 @@ import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -74,12 +69,10 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.AppContext;
 import org.noear.solon.core.Props;
-import software.amazon.awssdk.services.s3.S3Client;
 
 /**
  * Verifies Solon starter storage mode priority ({@code jdbc > local > ephemeral}), zero-dependency
- * defaults, custom port wiring, content guardrail switches, tool-output offloading, optional S3
- * blob store auto-configuration, and credential redaction.
+ * defaults, custom port wiring, content guardrail switches, and tool-output offloading.
  *
  * @author kongweiguang
  */
@@ -109,7 +102,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         });
     }
 
-    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle while reusing local blobs dir. */
+    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle without creating local blob files. */
     @Test
     void storageModeAutoPrefersJdbcOverLocalWhenDataSourcePresent(@TempDir Path tempDir) {
         Path localDir = tempDir.resolve("jdbc-local-data");
@@ -119,10 +112,10 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
 
         withContext(props, ctx -> ctx.wrapAndPut(DataSource.class, newH2DataSource()), ctx -> {
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
-            assertThat(ctx.getBean(AttachmentBlobStore.class))
-                    .isInstanceOf(LocalFileAttachmentBlobStore.class);
+            assertThat(ctx.getBean(ToolOutputStore.class)).isInstanceOf(JdbcToolOutputStore.class);
+            assertThat(ctx.getBean(AttachmentBlobStore.class)).isNull();
             assertThat(ctx.getBean(LocalStorageBundle.class)).isNull();
-            assertThat(localDir.resolve("blobs")).isDirectory();
+            assertThat(localDir.resolve("blobs")).doesNotExist();
             assertThat(localDir.resolve("sessions")).doesNotExist();
             assertThat(localDir.resolve("tool-outputs")).doesNotExist();
         });
@@ -160,7 +153,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
 
     /** Verifies opt-in defaults remain zero-dependency out of the box. */
     @Test
-    void defaultsKeepGuardrailsOffloadAndS3OptIn() {
+    void defaultsKeepGuardrailsAndOffloadOptIn() {
         Props config = new Props();
         config.setProperty("ja.storage.mode", "ephemeral");
         withContext(config, ctx -> {
@@ -191,14 +184,6 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
             assertThat(props.getToolOutput().getOffload().getMaxTotalBytes())
                     .isEqualTo(InMemoryToolOutputStore.DEFAULT_MAX_TOTAL_BYTES);
 
-            assertThat(props.getBlob().getS3().isEnabled()).isFalse();
-            assertThat(props.getBlob().getS3().getPrefix()).isEqualTo("ja-attachments");
-            assertThat(props.getBlob().getS3().getRegion()).isEqualTo("us-east-1");
-            assertThat(props.getBlob().getS3().getRequestTimeout())
-                    .isEqualTo(Duration.ofSeconds(30L));
-            assertThat(props.getBlob().getS3().getMaxObjectBytes())
-                    .isEqualTo(50L * 1024L * 1024L);
-
             assertThat(runtime.inputGuardrails()).isEmpty();
             assertThat(runtime.outputGuardrails()).isEmpty();
             assertThat(runtime.maxOutputGuardRetries()).isEqualTo(2);
@@ -223,7 +208,6 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         Props props = new Props();
         props.setProperty("ja.storage.mode", "jdbc");
         props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
-        props.setProperty("ja.agent.blob.s3.enabled", "true");
 
         withContext(props, ctx -> {
             ctx.wrapAndPut(DataSource.class, newH2DataSource());
@@ -397,120 +381,48 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         });
     }
 
-    /** Verifies S3 credentials are redacted in {@code toString()} and omitted from JSON output. */
+    /** Verifies JDBC mode stores attachments inline and registers JdbcToolOutputStore with no blob bean. */
     @Test
-    void s3PropertiesRedactCredentialsInToStringAndJson() throws Exception {
+    void jdbcInlineAttachmentRoundTripsWithoutBlobStoreBean() {
         Props props = new Props();
-        props.setProperty("ja.agent.blob.s3.enabled", "true");
-        props.setProperty("ja.agent.blob.s3.bucket", "my-attachments");
-        props.setProperty("ja.agent.blob.s3.prefix", "prod/ja");
-        props.setProperty("ja.agent.blob.s3.region", "ap-southeast-1");
-        props.setProperty("ja.agent.blob.s3.endpoint-override", "https://minio.local:9000?token=secret-q");
-        props.setProperty("ja.agent.blob.s3.force-path-style", "true");
-        props.setProperty("ja.agent.blob.s3.access-key-id", "AKIA-TEST-ACCESS-KEY");
-        props.setProperty("ja.agent.blob.s3.secret-access-key", "SUPER-SECRET-KEY-VALUE");
-        props.setProperty("ja.agent.blob.s3.request-timeout", "12s");
-        props.setProperty("ja.agent.blob.s3.max-object-bytes", "1048576");
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
 
-        JaProperties bound = JaPropertiesBinder.bind(props);
-        JaS3BlobProperties s3 = bound.getBlob().getS3();
-        assertThat(s3.isEnabled()).isTrue();
-        assertThat(s3.getBucket()).isEqualTo("my-attachments");
-        assertThat(s3.getPrefix()).isEqualTo("prod/ja");
-        assertThat(s3.getRegion()).isEqualTo("ap-southeast-1");
-        assertThat(s3.isForcePathStyle()).isTrue();
-        assertThat(s3.getRequestTimeout()).isEqualTo(Duration.ofSeconds(12L));
-        assertThat(s3.getMaxObjectBytes()).isEqualTo(1_048_576L);
+        withContext(props, ctx -> ctx.wrapAndPut(DataSource.class, newH2DataSource()), ctx -> {
+            assertThat(ctx.getBean(AttachmentBlobStore.class)).isNull();
+            assertThat(ctx.getBean(ToolOutputStore.class)).isInstanceOf(JdbcToolOutputStore.class);
+            AgentStore store = ctx.getBean(AgentStore.class);
+            assertThat(store).isInstanceOf(JdbcAgentStore.class);
 
-        String diagnostics = s3.toString();
-        assertThat(diagnostics)
-                .doesNotContain("AKIA-TEST-ACCESS-KEY")
-                .doesNotContain("SUPER-SECRET-KEY-VALUE")
-                .doesNotContain("secret-q")
-                .contains("<redacted>");
-
-        String json = new ObjectMapper().findAndRegisterModules().writeValueAsString(s3);
-        assertThat(json)
-                .doesNotContain("AKIA-TEST-ACCESS-KEY")
-                .doesNotContain("SUPER-SECRET-KEY-VALUE");
-    }
-
-    /** Verifies missing S3 bucket fails fast before creating any client. */
-    @Test
-    void s3EnabledWithoutBucketFailsFast() {
-        Props props = new Props();
-        props.setProperty("ja.storage.mode", "ephemeral");
-        props.setProperty("ja.agent.blob.s3.enabled", "true");
-        AppContext ctx = new AppContext(props);
-        JaSolonPlugin plugin = new JaSolonPlugin();
-        plugin.start(ctx);
-        try {
-            assertThatThrownBy(ctx::start)
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("ja.agent.blob.s3.bucket");
-        } finally {
-            ctx.stop();
-            plugin.stop();
-        }
-    }
-
-    /** Verifies enabling S3 with an existing {@link S3Client} bean creates {@link S3AttachmentBlobStore}. */
-    @Test
-    void s3EnabledWithInjectedS3ClientCreatesS3AttachmentBlobStore() {
-        S3Client stubClient = (S3Client) Proxy.newProxyInstance(
-                S3Client.class.getClassLoader(),
-                new Class<?>[]{S3Client.class},
-                (proxy, method, args) -> {
-                    if ("toString".equals(method.getName())) {
-                        return "StubS3Client";
-                    }
-                    if ("close".equals(method.getName())) {
-                        return null;
-                    }
-                    throw new UnsupportedOperationException(method.getName());
-                });
-
-        Props props = new Props();
-        props.setProperty("ja.storage.mode", "ephemeral");
-        props.setProperty("ja.agent.blob.s3.enabled", "true");
-        props.setProperty("ja.agent.blob.s3.bucket", "unit-test-bucket");
-        props.setProperty("ja.agent.blob.s3.endpoint-override", "https://minio.local:9000");
-        props.setProperty("ja.agent.blob.s3.force-path-style", "true");
-
-        withContext(props, ctx -> ctx.wrapAndPut(S3Client.class, stubClient), ctx -> {
-            assertThat(ctx.getBean(AttachmentBlobStore.class))
-                    .isInstanceOf(S3AttachmentBlobStore.class);
+            SessionKey sourceKey = new SessionKey("t1", "u1", "parent-inline");
+            SessionKey childKey = new SessionKey("t1", "u1", "child-inline");
+            byte[] payload = "hello-inline-jdbc".getBytes(StandardCharsets.UTF_8);
+            AttachmentRef ref = new AttachmentRef(
+                    "att-inline-1",
+                    MediaModality.TEXT_DOCUMENT,
+                    "text/plain",
+                    "inline.txt",
+                    payload.length,
+                    sha256Hex(payload));
+            DocumentContent document = new DocumentContent(
+                    Base64.getEncoder().encodeToString(payload), "text/plain", "inline.txt");
+            InitialContextSeed seed = new InitialContextSeed(
+                    sourceKey,
+                    "parent-run-inline",
+                    0L,
+                    null,
+                    List.of(new UserMessage(List.of(document), Instant.EPOCH)),
+                    null,
+                    1,
+                    Instant.EPOCH);
+            store.createSeededSession(
+                    childKey, "demo", Map.of(), seed, List.of(new StoredAttachment(ref, payload)));
+            assertThat(store.findAttachment(childKey, "att-inline-1"))
+                    .isPresent()
+                    .get()
+                    .extracting(StoredAttachment::content)
+                    .isEqualTo(payload);
         });
-    }
-
-    /** Verifies enabling S3 without {@code ja-blob-s3} on classpath fails with clear guidance. */
-    @Test
-    void s3EnabledWithoutOptionalModuleFailsFast() {
-        ClassLoader filtered = new ClassLoader(getClass().getClassLoader()) {
-            @Override
-            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-                if (name.startsWith("io.github.kongweiguang.ja.blob.s3.")
-                        || name.startsWith("software.amazon.awssdk.")) {
-                    throw new ClassNotFoundException(name);
-                }
-                return super.loadClass(name, resolve);
-            }
-        };
-        Props props = new Props();
-        props.setProperty("ja.storage.mode", "ephemeral");
-        props.setProperty("ja.agent.blob.s3.enabled", "true");
-        props.setProperty("ja.agent.blob.s3.bucket", "missing-module-bucket");
-        AppContext ctx = new AppContext(filtered, props);
-        JaSolonPlugin plugin = new JaSolonPlugin();
-        plugin.start(ctx);
-        try {
-            assertThatThrownBy(ctx::start)
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("ja-blob-s3");
-        } finally {
-            ctx.stop();
-            plugin.stop();
-        }
     }
 
     private static void withContext(

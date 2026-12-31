@@ -167,12 +167,19 @@ public final class SummaryTranscriptRenderer {
                         + sizeBytes
                         + " bytes]";
             } else if (block instanceof ImageContent image) {
-                long sizeBytes = image.base64Data().length() * 3L / 4L;
-                marker = "[Attachment: "
-                        + safeMarkerText(image.mimeType())
-                        + ", "
-                        + sizeBytes
-                        + " bytes]";
+                if (image.isUrl()) {
+                    // Omit the raw URL so presigned query credentials never enter summary prompts.
+                    marker = "[Attachment: "
+                            + safeMarkerText(image.mimeType() != null ? image.mimeType() : "image")
+                            + ", external URL]";
+                } else {
+                    long sizeBytes = image.base64Data().length() * 3L / 4L;
+                    marker = "[Attachment: "
+                            + safeMarkerText(image.mimeType())
+                            + ", "
+                            + sizeBytes
+                            + " bytes]";
+                }
             }
             if (marker != null) {
                 if (!markers.isEmpty()) {

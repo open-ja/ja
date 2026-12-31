@@ -657,8 +657,13 @@ final class SessionRunStarter {
         };
     }
 
-    /** Decodes one attachment payload strictly with standard Base64 semantics. */
+    /** Decodes one inline attachment payload strictly with standard Base64 semantics. */
     static byte[] decodeBase64Once(AttachmentContent content) {
+        Objects.requireNonNull(content, "content");
+        if (!content.isInline()) {
+            throw JaException.invalidAttachment(
+                    "Non-inline attachment has no base64 payload to decode");
+        }
         try {
             return Base64.getDecoder().decode(content.base64Data());
         } catch (IllegalArgumentException error) {

@@ -6,7 +6,7 @@
 
 Legacy `ja.agent.store.*` and `OBSOLETE_ROUTING_PROPERTIES` have been removed. Storage resolution priority when no custom `AgentStore` bean is declared: **`JDBC > LOCAL > EPHEMERAL`**.
 
-Both starters mirror `Ja*AutoConfiguration` (including `JaToolSearchAutoConfiguration` and `JaProtocolAutoConfiguration`) and **25** `Ja*Properties` classes 1:1 (including `JaContextProperties`, `JaProtocolProperties`, `JaToolSearchProperties`):
+Both starters mirror `Ja*AutoConfiguration` (including `JaToolSearchAutoConfiguration` and `JaProtocolAutoConfiguration`) and **23** `Ja*Properties` classes (shared via `ja-starter-common`, including `JaContextProperties`, `JaProtocolProperties`, `JaToolSearchProperties`):
 - **Spring Boot (`ja-spring-boot-starter`)**: `io.github.kongweiguang.ja.spring.*` (`JaHealthIndicator`, `AgentSseBridge`, optional `ProtocolSseBridge`).
 - **Solon (`ja-solon-starter`)**: `io.github.kongweiguang.ja.solon.*` (`JaSolonPlugin`, `solon-web-sse` `AgentSseBridge`, optional `ProtocolSseBridge`).
 
@@ -36,7 +36,7 @@ ja:
       max-output-guard-retries: 2
     tool-output:
       offload:
-        enabled: false # auto-wires stateless BlobToolOutputStore when persistent AttachmentBlobStore exists
+        enabled: false # uses JdbcToolOutputStore (JDBC), LocalFileToolOutputStore (local), or optional BlobToolOutputStore over a custom AttachmentBlobStore bean
         max-bytes: 65536
         max-lines: 2000
     tool-search:
@@ -52,16 +52,6 @@ ja:
       emit-tool-results-as-text: false
       allow-remote-media-urls: false # fail-closed SSRF protection
       max-inline-bytes: 20971520 # 20 MiB inline base64 cap
-    blob:
-      s3:
-        enabled: false
-        # bucket: my-bucket
-        # prefix: ja-attachments
-        # region: us-east-1
-        # endpoint-override: https://minio.internal:9000
-        # force-path-style: true
-        # request-timeout: 30s
-        # max-object-bytes: 52428800
     redis:
       enabled: false # fails fast if true and ja-redis is not on the classpath
       # uri: redis://:secret@redis.internal:6379/0

@@ -26,7 +26,6 @@ import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
 import io.github.kongweiguang.ja.starter.common.properties.JaAdmissionProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaApprovalProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaAttachmentProperties;
-import io.github.kongweiguang.ja.starter.common.properties.JaBlobProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaBudgetProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaContextProperties;
@@ -41,7 +40,6 @@ import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaRedisProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaRetryProperties;
-import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaSseProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaSubrunProperties;
@@ -135,7 +133,6 @@ public final class JaPropertiesBinder {
         bindGuardrail(jaProps.getProp("guardrail"), properties.getGuardrail());
         bindToolOutput(jaProps.getProp("tool-output"), properties.getToolOutput());
         bindToolOutput(jaProps.getProp("toolOutput"), properties.getToolOutput());
-        bindBlob(jaProps.getProp("blob"), properties.getBlob());
         bindRedis(jaProps.getProp("redis"), properties.getRedis());
         return properties;
     }
@@ -637,43 +634,6 @@ public final class JaPropertiesBinder {
                 "maxEntries", "max-entries"));
         target.setMaxTotalBytes(readLong(props, target.getMaxTotalBytes(),
                 "maxTotalBytes", "max-total-bytes"));
-    }
-
-    /** Binds {@code ja.agent.blob.*} settings. */
-    private static void bindBlob(Props props, JaBlobProperties target) {
-        if (props == null || props.isEmpty()) {
-            return;
-        }
-        bindBlobS3(props.getProp("s3"), target.getS3());
-    }
-
-    /** Binds {@code ja.agent.blob.s3.*} settings without logging or exposing credentials. */
-    private static void bindBlobS3(Props props, JaS3BlobProperties target) {
-        if (props == null || props.isEmpty()) {
-            return;
-        }
-        target.setEnabled(readBoolean(props, target.isEnabled(), "enabled"));
-        target.setBucket(readString(props, target.getBucket(), "bucket"));
-        target.setPrefix(readString(props, target.getPrefix(), "prefix"));
-        target.setRegion(readString(props, target.getRegion(), "region"));
-        String endpointOverride = readRaw(props, "endpointOverride", "endpoint-override");
-        if (endpointOverride != null && !endpointOverride.isBlank()) {
-            target.setEndpointOverride(endpointOverride.trim());
-        }
-        target.setForcePathStyle(readBoolean(props, target.isForcePathStyle(),
-                "forcePathStyle", "force-path-style"));
-        String accessKeyId = readRaw(props, "accessKeyId", "access-key-id");
-        if (accessKeyId != null) {
-            target.setAccessKeyId(accessKeyId);
-        }
-        String secretAccessKey = readRaw(props, "secretAccessKey", "secret-access-key");
-        if (secretAccessKey != null) {
-            target.setSecretAccessKey(secretAccessKey);
-        }
-        target.setRequestTimeout(readDuration(props, target.getRequestTimeout(),
-                "requestTimeout", "request-timeout"));
-        target.setMaxObjectBytes(readLong(props, target.getMaxObjectBytes(),
-                "maxObjectBytes", "max-object-bytes"));
     }
 
     /** Binds {@code ja.agent.redis.*} settings without logging or exposing credentials. */

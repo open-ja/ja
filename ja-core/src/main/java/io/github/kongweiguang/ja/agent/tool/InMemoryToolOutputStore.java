@@ -119,7 +119,8 @@ public final class InMemoryToolOutputStore implements ToolOutputStore {
                     ref.outputId(), "", 0, 0, ref.totalLines(), ref.totalBytes(), false, 0));
         }
         int fromIndex = startLine - 1;
-        int toIndex = Math.min(lines.size(), fromIndex + maxLines);
+        // Widen to long before adding so maxLines = Integer.MAX_VALUE with startLine > 1 cannot overflow.
+        int toIndex = (int) Math.min(lines.size(), (long) fromIndex + (long) maxLines);
         String sliceText = String.join("\n", lines.subList(fromIndex, toIndex));
         boolean truncated = toIndex < lines.size();
         return Optional.of(new ToolOutputSlice(

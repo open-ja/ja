@@ -147,12 +147,14 @@ final class OpenAiProviderSupport {
             if (block instanceof TextContent text) {
                 values.add(JsonObject.builder().put("type", textType).put("text", text.text()).build());
             } else if (block instanceof ImageContent image) {
-                String dataUrl = "data:" + image.mimeType() + ";base64," + image.base64Data();
+                String imageUrl = image.isUrl()
+                        ? image.url()
+                        : "data:" + image.mimeType() + ";base64," + image.base64Data();
                 values.add(responsesApi
-                        ? JsonObject.builder().put("type", "input_image").put("image_url", dataUrl).build()
+                        ? JsonObject.builder().put("type", "input_image").put("image_url", imageUrl).build()
                         : JsonObject.builder()
                                 .put("type", "image_url")
-                                .put("image_url", JsonObject.builder().put("url", dataUrl).build())
+                                .put("image_url", JsonObject.builder().put("url", imageUrl).build())
                                 .build());
             } else if (block instanceof DocumentContent document) {
                 values.add(encodeDocument(document, responsesApi, textType));

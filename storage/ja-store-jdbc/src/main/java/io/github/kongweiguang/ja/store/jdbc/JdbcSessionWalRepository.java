@@ -118,6 +118,8 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
                     + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     private static final String DELETE_ATTACHMENTS =
             "DELETE FROM ja_session_attachment WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
+    private static final String DELETE_TOOL_OUTPUTS =
+            "DELETE FROM ja_tool_output WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
 
     private static final ThreadLocal<TxContext> ACTIVE_TX = new ThreadLocal<>();
 
@@ -765,6 +767,12 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
                 JdbcValues.update(
                         tx.connection,
                         DELETE_ATTACHMENTS,
+                        s -> JdbcValues.bindSessionKey(s, 1, key));
+                // ja_tool_output carries no FK to ja_session_index for standalone support, so purge
+                // its rows explicitly inside the session deletion transaction to prevent orphans.
+                JdbcValues.update(
+                        tx.connection,
+                        DELETE_TOOL_OUTPUTS,
                         s -> JdbcValues.bindSessionKey(s, 1, key));
                 int deleted = JdbcValues.update(
                         tx.connection,

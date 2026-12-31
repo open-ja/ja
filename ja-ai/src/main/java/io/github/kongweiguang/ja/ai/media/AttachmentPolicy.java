@@ -7,6 +7,7 @@ import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
+import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
@@ -89,8 +90,40 @@ public final class AttachmentPolicy {
         if (attachment == null) {
             throw JaException.invalidAttachment("attachment must not be null");
         }
+        if (attachment instanceof ImageContent image && image.isUrl()) {
+            validateUrlImage(image, limits);
+            return;
+        }
         String mimeType = BasicAttachmentValidator.normalizeMimeType(attachment.mimeType());
         validateAttachment(attachment, limits, mimeType, false);
+    }
+
+    /**
+     * Validates a remote URL image without base64 decoding or running byte-level validators.
+     *
+     * <p>When MIME is omitted, at least one image MIME type must remain permitted by
+     * {@code effectiveLimits} so image-disabled policies still reject untyped URL images.
+     */
+    private static void validateUrlImage(ImageContent image, AttachmentLimits effectiveLimits) {
+        ImageUrlValidator.validate(image.url());
+        if (image.mimeType() != null) {
+            String mimeType = BasicAttachmentValidator.normalizeMimeType(image.mimeType());
+            if (!BasicAttachmentValidator.isImageMimeType(mimeType)) {
+                throw JaException.invalidAttachment("Unsupported image MIME type: " + mimeType);
+            }
+            if (!effectiveLimits.allowedMimeTypes().contains(mimeType)) {
+                throw JaException.unsupportedMedia(
+                        "Attachment MIME type "
+                                + mimeType
+                                + " for modality "
+                                + MediaModality.IMAGE
+                                + " is not allowed by attachment policy");
+            }
+        } else if (effectiveLimits.allowedMimeTypes().stream()
+                .noneMatch(BasicAttachmentValidator::isImageMimeType)) {
+            throw JaException.unsupportedMedia(
+                    "No image MIME types are allowed by attachment policy for URL image");
+        }
     }
 
     /**
@@ -154,6 +187,51 @@ public final class AttachmentPolicy {
             int messageCount = 0;
             for (ContentBlock block : contentBlocks(message)) {
                 if (!(block instanceof AttachmentContent attachment)) {
+                    continue;
+                }
+                if (attachment instanceof ImageContent image && image.isUrl()) {
+                    if (!capabilities.supportsModality(MediaModality.IMAGE)) {
+                        throw JaException.unsupportedMedia(
+                                "Model capabilities do not support attachment modality "
+                                        + MediaModality.IMAGE
+                                        + "; model input modalities="
+                                        + capabilities.inputModalities()
+                                        + ", allowed MIME types="
+                                        + capabilities.allowedMimeTypes());
+                    }
+                    if (image.mimeType() != null) {
+                        String mimeType =
+                                BasicAttachmentValidator.normalizeMimeType(image.mimeType());
+                        if (!capabilities.supportsMimeType(mimeType)
+                                || !effectiveLimits.allowedMimeTypes().contains(mimeType)) {
+                            throw JaException.unsupportedMedia(
+                                    "Model capabilities or policy do not support attachment MIME type "
+                                            + mimeType
+                                            + " for modality "
+                                            + MediaModality.IMAGE
+                                            + "; model input modalities="
+                                            + capabilities.inputModalities()
+                                            + ", allowed MIME types="
+                                            + capabilities.allowedMimeTypes());
+                        }
+                    } else if (effectiveLimits.allowedMimeTypes().stream()
+                            .noneMatch(BasicAttachmentValidator::isImageMimeType)) {
+                        throw JaException.unsupportedMedia(
+                                "No image MIME types are allowed by attachment policy for URL image");
+                    }
+                    messageCount = incrementCount(messageCount);
+                    if (messageCount > effectiveLimits.maxAttachmentsPerMessage()) {
+                        throw JaException.attachmentTooLarge(
+                                "Message exceeds the maximum attachment count of "
+                                        + effectiveLimits.maxAttachmentsPerMessage());
+                    }
+                    totalCount = incrementCount(totalCount);
+                    if (totalCount > effectiveLimits.maxAttachmentsPerRequest()) {
+                        throw JaException.attachmentTooLarge(
+                                "Request exceeds the maximum attachment count of "
+                                        + effectiveLimits.maxAttachmentsPerRequest());
+                    }
+                    ImageUrlValidator.validate(image.url());
                     continue;
                 }
                 String mimeType = BasicAttachmentValidator.normalizeMimeType(attachment.mimeType());

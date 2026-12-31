@@ -849,12 +849,18 @@ public final class AgentEventWireCodec {
                 putOptionalSanitizedString(b, "argumentsError", block.getString("argumentsError"));
                 yield b.build();
             }
-            case "image" -> JsonObject.builder()
-                    .put("type", "image")
-                    .put("modality", "IMAGE")
-                    .put("mimeType", block.get("mimeType"))
-                    .put("dataRedacted", true)
-                    .build();
+            case "image" -> {
+                JsonObject.Builder b = JsonObject.builder()
+                        .put("type", "image")
+                        .put("modality", "IMAGE");
+                putOptionalString(b, "mimeType", block.getString("mimeType"));
+                // Never echo raw remote URLs on the wire because presigned query strings carry secrets.
+                JsonValue url = block.get("url");
+                if (url != null && !(url instanceof JsonNull)) {
+                    b.put("source", "url");
+                }
+                yield b.put("dataRedacted", true).build();
+            }
             case "document" -> {
                 String mimeType = block.getString("mimeType");
                 yield JsonObject.builder()

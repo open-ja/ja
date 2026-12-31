@@ -86,7 +86,8 @@ public final class JaRuntimeWiringSupport {
     /** Warning emitted when falling back to ephemeral attachment blob storage. */
     public static final String EPHEMERAL_BLOB_STORE_WARNING =
             "Ja is using ephemeral InMemoryAttachmentBlobStore; attachment binaries will NOT survive "
-                    + "restart. Add ja-store-local or enable ja-blob-s3 for persistence.";
+                    + "restart. Add ja-store-local, use JDBC inline attachment storage, or provide "
+                    + "a custom AttachmentBlobStore bean for persistence.";
     /** Warning emitted when falling back to ephemeral in-memory session storage. */
     public static final String EPHEMERAL_AGENT_STORE_WARNING =
             "Ja is using ephemeral InMemoryAgentStore; sessions and data will NOT survive "

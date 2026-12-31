@@ -3,7 +3,6 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.delivery.InMemoryLiveEventChannel;
 import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
@@ -20,6 +19,7 @@ import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
@@ -40,22 +40,23 @@ import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
-import io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore;
 import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
-import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
+import io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalFileToolOutputStore;
 import io.github.kongweiguang.ja.store.local.LocalStorageBundle;
-import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -68,12 +69,10 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import software.amazon.awssdk.services.s3.S3Client;
 
 /**
  * Verifies Spring Boot storage mode priority ({@code jdbc > local > ephemeral}), property binding,
- * zero-dependency defaults, custom port wiring, built-in guardrails, tool-output offloading, and
- * optional S3 blob store auto-configuration.
+ * zero-dependency defaults, custom port wiring, built-in guardrails, and tool-output offloading.
  *
  * @author kongweiguang
  */
@@ -83,7 +82,6 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
-                    JaS3BlobAutoConfiguration.class,
                     JaJdbcStoreAutoConfiguration.class,
                     JaLocalStoreAutoConfiguration.class,
                     JaAutoConfiguration.class));
@@ -112,7 +110,7 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 });
     }
 
-    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle while reusing local blobs dir. */
+    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle without creating local blob files. */
     @Test
     void storageModeAutoPrefersJdbcOverLocalWhenDataSourcePresent(@TempDir Path tempDir) {
         Path localDir = tempDir.resolve("jdbc-local-data");
@@ -124,10 +122,11 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
-                    assertThat(context.getBean(AttachmentBlobStore.class))
-                            .isInstanceOf(LocalFileAttachmentBlobStore.class);
+                    assertThat(context.getBean(ToolOutputStore.class))
+                            .isInstanceOf(JdbcToolOutputStore.class);
+                    assertThat(context).doesNotHaveBean(AttachmentBlobStore.class);
                     assertThat(context).doesNotHaveBean(LocalStorageBundle.class);
-                    assertThat(localDir.resolve("blobs")).isDirectory();
+                    assertThat(localDir.resolve("blobs")).doesNotExist();
                     assertThat(localDir.resolve("sessions")).doesNotExist();
                     assertThat(localDir.resolve("tool-outputs")).doesNotExist();
                 });
@@ -197,7 +196,6 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                     assertThat(runtime.maxOutputGuardRetries()).isEqualTo(2);
                     assertThat(runtime.toolOutputStore()).isNull();
                     assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
-                    assertThat(context.containsBean("s3AttachmentBlobStore")).isFalse();
 
                     JaProperties properties = context.getBean(JaProperties.class);
                     assertThat(properties.getGuardrail().isEnabled()).isFalse();
@@ -212,11 +210,6 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                     assertThat(properties.getToolOutput().getOffload().getPreviewBytes()).isEqualTo(2_048);
                     assertThat(properties.getToolOutput().getOffload().getMaxEntries()).isEqualTo(256);
                     assertThat(properties.getToolOutput().getOffload().getMaxTotalBytes()).isEqualTo(33_554_432L);
-                    assertThat(properties.getBlob().getS3().isEnabled()).isFalse();
-                    assertThat(properties.getBlob().getS3().getPrefix()).isEqualTo("ja-attachments");
-                    assertThat(properties.getBlob().getS3().getRegion()).isEqualTo("us-east-1");
-                    assertThat(properties.getBlob().getS3().getRequestTimeout()).isEqualTo(Duration.ofSeconds(30L));
-                    assertThat(properties.getBlob().getS3().getMaxObjectBytes()).isEqualTo(52_428_800L);
                 });
     }
 
@@ -358,9 +351,9 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 });
     }
 
-    /** Prefers stateless BlobToolOutputStore when a persistent AttachmentBlobStore is available. */
+    /** Uses JdbcToolOutputStore in JDBC mode and avoids registering unused in-memory blob storage. */
     @Test
-    void toolOutputOffloadPrefersBlobToolOutputStoreWithPersistentBlobStore(@TempDir Path tempDir) {
+    void toolOutputOffloadUsesJdbcToolOutputStoreInJdbcMode(@TempDir Path tempDir) {
         contextRunner
                 .withUserConfiguration(H2DataSourceConfiguration.class)
                 .withPropertyValues(
@@ -371,56 +364,29 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore()).isInstanceOf(JdbcToolOutputStore.class);
+                    assertThat(runtime.toolOutputProjector())
+                            .isInstanceOf(OffloadingToolOutputProjector.class);
+                    assertThat(context).doesNotHaveBean(AttachmentBlobStore.class);
+                    assertThat(tempDir.resolve("jdbc-blob-data").resolve("blobs")).doesNotExist();
+                });
+    }
+
+    /** Prefers stateless BlobToolOutputStore when a custom persistent AttachmentBlobStore is available. */
+    @Test
+    void toolOutputOffloadPrefersBlobToolOutputStoreWithPersistentBlobStore() {
+        contextRunner
+                .withUserConfiguration(CustomBlobStoreConfiguration.class)
+                .withPropertyValues(
+                        "ja.storage.mode=ephemeral",
+                        "ja.agent.tool-output.offload.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
                     assertThat(runtime.toolOutputStore()).isInstanceOf(BlobToolOutputStore.class);
                     assertThat(runtime.toolOutputProjector())
                             .isInstanceOf(OffloadingToolOutputProjector.class);
                 });
-    }
-
-    /** Wires S3AttachmentBlobStore with an injected S3Client and passes it to JdbcAgentStore. */
-    @Test
-    void s3BlobStoreEnabledReusesInjectedClientAndIntegratesWithJdbcStore() {
-        contextRunner
-                .withUserConfiguration(S3AndH2Configuration.class)
-                .withPropertyValues(
-                        "ja.agent.blob.s3.enabled=true",
-                        "ja.agent.blob.s3.bucket=test-attachments",
-                        "ja.agent.blob.s3.prefix=tenant-a",
-                        "ja.agent.blob.s3.region=ap-southeast-1",
-                        "ja.agent.blob.s3.endpoint-override=https://minio.example.invalid:9000",
-                        "ja.agent.blob.s3.force-path-style=true",
-                        "ja.storage.mode=jdbc",
-                        "ja.storage.jdbc.auto-install-schema=true")
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertThat(context.getBean(AttachmentBlobStore.class))
-                            .isInstanceOf(S3AttachmentBlobStore.class);
-                    assertThat(context.getBean(AgentStore.class))
-                            .isInstanceOf(JdbcAgentStore.class);
-                });
-    }
-
-    /** Never leaks static credentials or embedded endpoint secrets in toString() or JSON output. */
-    @Test
-    void s3BlobStorePropertiesNeverLeakCredentials() throws Exception {
-        JaS3BlobProperties props = new JaS3BlobProperties();
-        props.setEnabled(true);
-        props.setBucket("secure-bucket");
-        props.setEndpointOverride("https://user:embedded-pass@minio.example.invalid:9000");
-        props.setAccessKeyId("AKIA_SECRET_ACCESS_KEY_ID");
-        props.setSecretAccessKey("SUPER_SECRET_KEY_VALUE");
-
-        String diagnostic = props.toString();
-        assertThat(diagnostic)
-                .doesNotContain("AKIA_SECRET_ACCESS_KEY_ID")
-                .doesNotContain("SUPER_SECRET_KEY_VALUE")
-                .doesNotContain("embedded-pass")
-                .contains("<redacted>");
-
-        String json = new ObjectMapper().findAndRegisterModules().writeValueAsString(props);
-        assertThat(json)
-                .doesNotContain("AKIA_SECRET_ACCESS_KEY_ID")
-                .doesNotContain("SUPER_SECRET_KEY_VALUE");
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -464,30 +430,50 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    static class S3AndH2Configuration {
+    static class CustomBlobStoreConfiguration {
         @Bean
-        S3Client stubS3Client() {
-            return (S3Client) Proxy.newProxyInstance(
-                    S3Client.class.getClassLoader(),
-                    new Class<?>[] {S3Client.class},
-                    (proxy, method, args) -> switch (method.getName()) {
-                        case "close" -> null;
-                        case "serviceName" -> "s3";
-                        case "toString" -> "StubS3Client";
-                        case "hashCode" -> System.identityHashCode(proxy);
-                        case "equals" -> proxy == (args == null ? null : args[0]);
-                        default -> throw new UnsupportedOperationException(
-                                "Unexpected S3Client call: " + method.getName());
-                    });
+        AttachmentBlobStore customBlobStore() {
+            return new StubPersistentBlobStore();
+        }
+    }
+
+    private static final class StubPersistentBlobStore implements AttachmentBlobStore {
+        private final Map<String, byte[]> blobs = new ConcurrentHashMap<>();
+
+        @Override
+        public String put(SessionKey sessionKey, AttachmentRef ref, byte[] content) {
+            String key = sessionKey.sessionId() + "/" + ref.attachmentId();
+            blobs.put(key, content.clone());
+            return key;
         }
 
-        @Bean
-        DataSource dataSource() {
-            JdbcDataSource ds = new JdbcDataSource();
-            ds.setURL("jdbc:h2:mem:ja_spring_s3_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
-            ds.setUser("sa");
-            ds.setPassword("");
-            return ds;
+        @Override
+        public Optional<byte[]> get(SessionKey sessionKey, String storageKey) {
+            byte[] found = blobs.get(storageKey);
+            return found == null ? Optional.empty() : Optional.of(found.clone());
+        }
+
+        @Override
+        public Optional<String> resolveStorageKey(SessionKey sessionKey, String objectId) {
+            if (objectId == null || objectId.isBlank()) {
+                return Optional.empty();
+            }
+            return Optional.of(sessionKey.sessionId() + "/" + objectId);
+        }
+
+        @Override
+        public void delete(SessionKey sessionKey, String storageKey) {
+            blobs.remove(storageKey);
+        }
+
+        @Override
+        public void deleteByPrefix(SessionKey sessionKey, String objectIdPrefix) {
+            blobs.keySet().removeIf(key -> key.startsWith(sessionKey.sessionId() + "/" + objectIdPrefix));
+        }
+
+        @Override
+        public void deleteSession(SessionKey sessionKey) {
+            blobs.keySet().removeIf(key -> key.startsWith(sessionKey.sessionId() + "/"));
         }
     }
 }

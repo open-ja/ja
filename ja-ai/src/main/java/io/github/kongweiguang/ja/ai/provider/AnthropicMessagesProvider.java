@@ -486,13 +486,19 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                         .put("text", text.text())
                         .build());
             } else if (block instanceof ImageContent image) {
-                values.add(JsonObject.builder()
-                        .put("type", "image")
-                        .put("source", JsonObject.builder()
+                JsonObject source = image.isUrl()
+                        ? JsonObject.builder()
+                                .put("type", "url")
+                                .put("url", image.url())
+                                .build()
+                        : JsonObject.builder()
                                 .put("type", "base64")
                                 .put("media_type", image.mimeType())
                                 .put("data", image.base64Data())
-                                .build())
+                                .build();
+                values.add(JsonObject.builder()
+                        .put("type", "image")
+                        .put("source", source)
                         .build());
             } else if (block instanceof DocumentContent document) {
                 values.add(documentBlock(document));

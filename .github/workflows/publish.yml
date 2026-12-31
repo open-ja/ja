@@ -312,8 +312,8 @@ jobs:
           (
             cd "${staging_dir}"
             mapfile -d '' -t sig_files < <(find . -type f -name '*.asc' -print0 | LC_ALL=C sort -z)
-            if [[ "${#sig_files[@]}" -ne 70 ]]; then
-              echo "Expected 70 signed artifacts in staging dir, found ${#sig_files[@]}" >&2
+            if [[ "${#sig_files[@]}" -ne 66 ]]; then
+              echo "Expected 66 signed artifacts in staging dir, found ${#sig_files[@]}" >&2
               exit 1
             fi
             artifact_files=()
@@ -341,7 +341,7 @@ jobs:
             mapfile -d '' -t manifest_files < <(find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.asc' \) -print0 | LC_ALL=C sort -z)
             normalized_files=("${manifest_files[@]#./}")
             LC_ALL=C sha256sum "${normalized_files[@]}" | tee "${manifest}"
-            echo "Recorded deterministic SHA-256 manifest (${#normalized_files[@]} files: 70 artifacts + 70 signatures) at ${manifest}."
+            echo "Recorded deterministic SHA-256 manifest (${#normalized_files[@]} files: 66 artifacts + 66 signatures) at ${manifest}."
           )
 
           STAGING_DIR="${staging_dir}" BUNDLE_ZIP="${bundle_zip}" MANIFEST_PATH="${manifest}" python3 - <<'PY'

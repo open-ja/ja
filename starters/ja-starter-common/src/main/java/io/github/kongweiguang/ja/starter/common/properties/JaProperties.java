@@ -52,7 +52,6 @@ public class JaProperties {
     private final JaAttachmentProperties attachments = new JaAttachmentProperties();
     private final JaGuardrailProperties guardrail = new JaGuardrailProperties();
     private final JaToolOutputProperties toolOutput = new JaToolOutputProperties();
-    private final JaBlobProperties blob = new JaBlobProperties();
     private final JaRedisProperties redis = new JaRedisProperties();
 
     /**
@@ -315,11 +314,6 @@ public class JaProperties {
     /** Returns tool-output offloading and projection settings under {@code ja.agent.tool-output.*}. */
     public JaToolOutputProperties getToolOutput() {
         return toolOutput;
-    }
-
-    /** Returns external attachment blob storage settings under {@code ja.agent.blob.*}. */
-    public JaBlobProperties getBlob() {
-        return blob;
     }
 
     /** Returns optional Redis cluster extension settings under {@code ja.agent.redis.*}. */

@@ -191,11 +191,6 @@
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-blob-s3</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>io.github.kongweiguang</groupId>
                 <artifactId>ja-observability</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -458,7 +453,6 @@
         <module>ja-core</module>
         <module>storage/ja-store-local</module>
         <module>storage/ja-store-jdbc</module>
-        <module>storage/ja-blob-s3</module>
         <module>sandbox/ja-sandbox-core</module>
         <module>sandbox/ja-sandbox-docker</module>
         <module>sandbox/ja-sandbox-k8s</module>

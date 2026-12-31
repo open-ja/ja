@@ -628,11 +628,6 @@
     </Match>
     <Match>
         <Class name="io.github.kongweiguang.ja.starter.common.properties.JaProperties"/>
-        <Field name="blob"/>
-        <Bug pattern="EI_EXPOSE_REP"/>
-    </Match>
-    <Match>
-        <Class name="io.github.kongweiguang.ja.starter.common.properties.JaProperties"/>
         <Field name="redis"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
@@ -664,11 +659,6 @@
     <Match>
         <Class name="io.github.kongweiguang.ja.starter.common.properties.JaToolOutputProperties"/>
         <Field name="offload"/>
-        <Bug pattern="EI_EXPOSE_REP"/>
-    </Match>
-    <Match>
-        <Class name="io.github.kongweiguang.ja.starter.common.properties.JaBlobProperties"/>
-        <Field name="s3"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <Match>

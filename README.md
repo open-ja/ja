@@ -13,7 +13,7 @@
 [![Agent Skill](https://img.shields.io/badge/Skill-npx%20skills%20add-10b981.svg)](#ai-coding-skill-skillsja-agent--skillmd)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![JDK](https://img.shields.io/badge/JDK-21%2B-blue.svg)](#requirements)
-[![Modules](https://img.shields.io/badge/Modules-18-blue.svg)](#modules)
+[![Modules](https://img.shields.io/badge/Modules-17-blue.svg)](#modules)
 [![Release](https://img.shields.io/github/v/release/open-ja/ja)](https://github.com/open-ja/ja/releases/latest)
 
 **A minimal, pure Java 21 backend AI Agent framework inspired by Pi's dual-loop runtime.**
@@ -57,10 +57,9 @@ flowchart TB
         AI["ja-ai (OpenAI Completions / Responses · Anthropic · Gemini · Mock · EventStream · OkHttp 4.12)"]
     end
 
-    subgraph Storage["1. storage/ (Persistence & Binary Blobs)"]
+    subgraph Storage["1. storage/ (Persistence)"]
         Local["ja-store-local (LocalStorageBundle: sessions/ · blobs/ · tool-outputs/)"]
-        JDBC["ja-store-jdbc (12-table PostgreSQL 16 · MySQL 8.4 · H2, zero BLOBs)"]
-        S3["ja-blob-s3 (AWS SDK v2 S3AttachmentBlobStore)"]
+        JDBC["ja-store-jdbc (5-table ACID WAL v2 · PostgreSQL 16 · MySQL 8.4 · H2)"]
     end
 
     subgraph Sandbox["2. sandbox/ (Isolated Execution)"]
@@ -71,7 +70,6 @@ flowchart TB
 
     subgraph Cap["3. capabilities/ (Optional Extensions & Cluster)"]
         Skills["ja-skills (Lazy SKILL.md Catalog + SkillScope)"]
-        SkillsJdbc["ja-skills-jdbc (ja_skill Source & Writer)"]
         MCP["ja-mcp (Streamable HTTP & stdio MCP Client)"]
         Protocol["ja-protocol (OpenAI · Anthropic · Gemini · AG-UI 1.0 · Vercel AI SDK v1)"]
         Obs["ja-observability (Micrometer Metrics · Observation · OTel Bridge)"]
@@ -84,12 +82,10 @@ flowchart TB
     Agent --> AI
     Agent <--> Local
     Agent <--> JDBC
-    Agent <--> S3
     Agent <--> SbCore
     SbCore <--> SbDocker
     SbCore <--> SbK8s
     Agent <--> Skills
-    Skills <--> SkillsJdbc
     Agent <--> MCP
     Agent <--> Protocol
     Agent <--> Obs
@@ -114,11 +110,8 @@ flowchart TB
   `ONLY`) normalizes empty allowlists to `NONE`; built-in `PromptInjectionGuardrail`,
   `PiiRedactionGuardrail`, and `ContentLengthGuardrail` enforce input/output checks alongside
   `ToolGuardrail`.
-- **Zero-BLOB relational storage & stateless tool-output offload** — `ja-store-jdbc` keeps metadata
-  and `storage_key` only (zero DB BLOBs), scalar `estimated_cost_currency` / `estimated_cost_amount`
-  with `idx_ja_run_cost`, and `FOR UPDATE SKIP LOCKED` on PostgreSQL and MySQL;
-  `BlobToolOutputStore` stays 100% stateless over `AttachmentBlobStore.resolveStorageKey` and
-  `deleteByPrefix`.
+- **Self-contained 5-table ACID WAL v2 JDBC storage & flexible tool-output offload** — `ja-store-jdbc` uses a self-contained 5-table schema (`ja_schema_meta`, `ja_session_index`, `ja_session_wal`, `ja_session_attachment`, `ja_tool_output`) with inline ACID `payload_bytes` attachments by default (no hidden local `blobs/` directory in JDBC mode) and `JdbcToolOutputStore` for oversized tool outputs (atomically cleaned up on `delete`/`purge`/`purgeArchivedSessionsBefore`). Hosts that want external object storage (OSS/MinIO/S3) can supply a custom `AttachmentBlobStore` bean and use `BlobToolOutputStore`.
+- **Multimodal `ImageContent` (inline base64 & HTTP(S) URLs)** — `ImageContent` supports both inline base64 (`new ImageContent(base64, mime)` / `ImageContent.base64(...)`) and external HTTP(S) URLs (`ImageContent.url(url)` / `ImageContent.url(url, mime)`). URL images bypass `AttachmentBlobStore`, pass syntactic validation via `ImageUrlValidator` (blocking non-HTTP(S) schemes, userinfo, and private/loopback/metadata IPs without blocking DNS), and redact query strings in logs/SSE; supported on OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages (Google Gemini fails fast with `UNSUPPORTED_MEDIA` / `A0415` before any HTTP call). For ordinary/large business files (Excel, logs, long docs, code), store them in workspace/business OSS and pass only a path/ID in context for on-demand tool reads.
 - **Deferred tool search & pluggable wire protocol adapters** — defer large local (`@JaTool(deferred = true, tags = ...)`) or MCP (`McpServerConfig.withDeferTools(true)`) tool catalogs behind a pure-JDK field-weighted BM25 `tool_search` tool with Prompt Cache stable prefix anchoring, fail-closed `AccessScope` intersection, and zero-DDL `RunCheckpoint.discoveredTools` recovery; pair `ja-core`'s `WireEventTranslator` with `capabilities/ja-protocol` to expose OpenAI Chat Completions, Anthropic Messages, Google Gemini, AG-UI 1.0, and Vercel AI SDK v1 streams with zero Spring/Solon/Servlet dependencies.
 - **Optional Redis cluster coordination** — `ja-redis` adds `RedisLiveEventChannel` (Pub/Sub fan-out
   with `JedisPubSubBridge` disconnect reconciliation and PING watchdog) and `RedisExecutionAdmission`
@@ -133,21 +126,20 @@ flowchart TB
 | Core | `ja-core` | `io.github.kongweiguang:ja-core:0.3.6` | `io.github.kongweiguang.ja.agent` | Single `RunEngine`, Pi dual loop, Tree Session + CAS, Deferred Tool Search (`tool_search` / `Bm25ToolSearchStrategy`), `WireEventTranslator`, `TurnContext.latestUserText()`, `ja_run_command`-compatible durable commands, `RunState.PAUSED`, `SuspensionKind.EXTERNAL_CALL`, `AccessScope`, `OutputContract<T>`, sub-runs, guardrails, `OffloadingToolOutputProjector`, stateless `BlobToolOutputStore`, `ReadToolOutputTool`, and `InMemoryAgentStore`. |
 | Core | `ja-testkit` | `io.github.kongweiguang:ja-testkit:0.3.6` | `io.github.kongweiguang.ja.testkit` | Test-scope DSL: `ScriptedModelScenario`, `RecordingTool`, `ApprovalScenario`, `ManualClock`, `FaultInjectingStore`, `StoreContract`, `RunCommandStoreContract`, `ExternalSuspensionStoreContract`. |
 | Storage | `storage/ja-store-local` | `io.github.kongweiguang:ja-store-local:0.3.6` | `io.github.kongweiguang.ja.store.local` | Single-node `LocalStorageBundle` unifying `JsonlAgentStore` (`sessions/`), `LocalFileAttachmentBlobStore` (`blobs/`), and `LocalFileToolOutputStore` (`tool-outputs/`) with single-hash 64-char SHA-256 dirs (Windows `MAX_PATH`-safe). |
-| Storage | `storage/ja-store-jdbc` | `io.github.kongweiguang:ja-store-jdbc:0.3.6` | `io.github.kongweiguang.ja.store.jdbc` | Clean-slate 12-table `AgentStore` (`ja_schema_version` + 11 store tables incl. `ja_run_command`), zero DB BLOBs, scalar cost columns + `idx_ja_run_cost`, `FOR UPDATE SKIP LOCKED` on `ja_session` & `ja_run`, `ddlScript(JdbcDialect)`, PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin` / H2. |
-| Storage | `storage/ja-blob-s3` | `io.github.kongweiguang:ja-blob-s3:0.3.6` | `io.github.kongweiguang.ja.blob.s3` | S3-compatible `S3AttachmentBlobStore` (AWS SDK v2 `2.28.22` + `url-connection-client`) with `resolveStorageKey`, `deleteByPrefix`, SHA-256 integrity, and `maxObjectBytes` enforcement. |
+| Storage | `storage/ja-store-jdbc` | `io.github.kongweiguang:ja-store-jdbc:0.3.6` | `io.github.kongweiguang.ja.store.jdbc` | Self-contained 5-table ACID WAL v2 `AgentStore` (`ja_schema_meta`, `ja_session_index`, `ja_session_wal`, `ja_session_attachment` with inline `payload_bytes`, `ja_tool_output`), standalone-capable `JdbcToolOutputStore`, `ddlScript(JdbcDialect)`, PostgreSQL 16 / MySQL 8.4 `utf8mb4_0900_bin` / H2. |
 | Sandbox | `sandbox/ja-sandbox-core` | `io.github.kongweiguang:ja-sandbox-core:0.3.6` | `io.github.kongweiguang.ja.sandbox` | Pure-JDK `SandboxProvider`, `SandboxExtension`, `LocalSandboxProvider` (`SANDBOXED` / `ROOTED`), `ManagedSandboxProvider` (`destroyOnClose(boolean)`), and atomic `SandboxStateStore` (`putIfAbsent` / `deleteIfMatches`). |
 | Sandbox | `sandbox/ja-sandbox-docker` | `io.github.kongweiguang:ja-sandbox-docker:0.3.6` | `io.github.kongweiguang.ja.sandbox.docker` | CLI-backed `DockerSandboxProvider` & `DockerSandboxBackend` with `DockerSecurityPolicy` (`--cap-drop=ALL`, `no-new-privileges`, `--pids-limit=256`, `network=none` default), reusable containers, and `OUTCOME_UNKNOWN` mapping. |
 | Sandbox | `sandbox/ja-sandbox-k8s` | `io.github.kongweiguang:ja-sandbox-k8s:0.3.6` | `io.github.kongweiguang.ja.sandbox.k8s` | Fabric8 `6.13.4` `KubernetesSandboxProvider` & `KubernetesSandboxBackend` for isolated Pod sandboxes without `docker.sock` exposure. |
 | Capabilities | `capabilities/ja-skills` | `io.github.kongweiguang:ja-skills:0.3.6` | `io.github.kongweiguang.ja.skills` | Pluggable `SKILL.md` sources (filesystem, classpath, in-memory) with `SkillScope`, `SkillsExtension.scoped(...)`, `onSnapshotChanged`, lazy catalog prompt injection, and `read_skill`. |
-| Capabilities | `capabilities/ja-skills-jdbc` | `io.github.kongweiguang:ja-skills-jdbc:0.3.6` | `io.github.kongweiguang.ja.skills.jdbc` | Single-table `ja_skill` (`updated_at_ms BIGINT NOT NULL`) `JdbcSkillSource`, `JdbcSkillSchema` (`ddlScript(Dialect)`), and separate admin `JdbcSkillWriter` (H2, PostgreSQL 16, MySQL 8.4 `utf8mb4_0900_bin`). |
 | Capabilities | `capabilities/ja-mcp` | `io.github.kongweiguang:ja-mcp:0.3.6` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP and stdio MCP client and `McpExtension` with lazy discovery, `McpServerConfig.http`/`builder` (`deferTools`, `trustReadOnlyAnnotations`), `McpToolAnnotations`, `DispatchState` / `OUTCOME_UNKNOWN`, SSRF `McpEndpointPolicy`, ref-counted sessions, and `tools/list_changed` refresh. |
 | Capabilities | `capabilities/ja-protocol` | `io.github.kongweiguang:ja-protocol:0.3.6` | `io.github.kongweiguang.ja.protocol` | Zero-framework pluggable wire protocol adapters (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolMediaPolicy`, unified `requestConverter()`) for OpenAI Chat Completions, Anthropic Messages, Google Gemini, AG-UI 1.0, and Vercel AI SDK UI Message Stream v1. |
 | Capabilities | `capabilities/ja-observability` | `io.github.kongweiguang:ja-observability:0.3.6` | `io.github.kongweiguang.ja.observability` | Low-cardinality Micrometer metrics (**37** metric names), **7** `Observation` spans, and optional OpenTelemetry `OtelExecutionTraceBridge`. |
 | Capabilities | `capabilities/ja-redis` | `io.github.kongweiguang:ja-redis:0.3.6` | `io.github.kongweiguang.ja.redis` | Optional Jedis `5.2.0` cluster module: `RedisOptions`, `RedisLiveEventChannel` (`JedisPubSubBridge` disconnect reconciliation + PING watchdog), and `RedisExecutionAdmission` (Redis server `TIME` Lua + `EVALSHA`, O(1) local counts). |
-| Starters | `starters/ja-spring-boot-starter` | `io.github.kongweiguang:ja-spring-boot-starter:0.3.6` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` auto-configuration (**25** `Ja*Properties` classes), unified `ja.storage.*`, optional `ja.agent.tool-search.*` / `protocol.*` / `context.contributor-timeout` / `redis.*` / guardrails / tool offload / S3 blob, `@JaTool` scan, `JaHealthIndicator`, `AgentSseBridge`, and `ProtocolSseBridge`. |
-| Starters | `starters/ja-solon-starter` | `io.github.kongweiguang:ja-solon-starter:0.3.6` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` SPI plugin (`JaSolonPlugin`) mirroring all Spring Boot auto-configurations and **25** `Ja*Properties` 1:1, `@JaTool` scan, `solon-web-sse` `AgentSseBridge`, and `ProtocolSseBridge`. |
+| Starters | `starters/ja-starter-common` | `io.github.kongweiguang:ja-starter-common:0.3.6` | `io.github.kongweiguang.ja.starter.common` | Shared starter configuration properties (**23** `Ja*Properties` classes), storage routing, and builder assembly reused by Spring Boot and Solon starters. |
+| Starters | `starters/ja-spring-boot-starter` | `io.github.kongweiguang:ja-spring-boot-starter:0.3.6` | `io.github.kongweiguang.ja.spring` | Spring Boot `3.5.14` auto-configuration (**23** `Ja*Properties` classes via `ja-starter-common`), unified `ja.storage.*`, optional `ja.agent.tool-search.*` / `protocol.*` / `context.contributor-timeout` / `redis.*` / guardrails / tool offload, `@JaTool` scan, `JaHealthIndicator`, `AgentSseBridge`, and `ProtocolSseBridge`. |
+| Starters | `starters/ja-solon-starter` | `io.github.kongweiguang:ja-solon-starter:0.3.6` | `io.github.kongweiguang.ja.solon` | Solon `4.1.1` SPI plugin (`JaSolonPlugin`) mirroring all Spring Boot auto-configurations and **23** `Ja*Properties` 1:1, `@JaTool` scan, `solon-web-sse` `AgentSseBridge`, and `ProtocolSseBridge`. |
 
-> Together with `io.github.kongweiguang:ja-parent:0.3.6`, the reactor contains **19 Maven projects / 18 child modules**. Add only the modules your service needs.
+> Together with `io.github.kongweiguang:ja-parent:0.3.6`, the reactor contains **18 Maven projects / 17 child modules** (including `ja-bom`). Add only the modules your service needs.
 
 ## Installation
 
@@ -199,10 +191,6 @@ Import `ja-bom` to align all Ja module versions without affecting third-party de
 </dependency>
 <dependency>
   <groupId>io.github.kongweiguang</groupId>
-  <artifactId>ja-blob-s3</artifactId>
-</dependency>
-<dependency>
-  <groupId>io.github.kongweiguang</groupId>
   <artifactId>ja-sandbox-core</artifactId>
 </dependency>
 <dependency>
@@ -216,10 +204,6 @@ Import `ja-bom` to align all Ja module versions without affecting third-party de
 <dependency>
   <groupId>io.github.kongweiguang</groupId>
   <artifactId>ja-skills</artifactId>
-</dependency>
-<dependency>
-  <groupId>io.github.kongweiguang</groupId>
-  <artifactId>ja-skills-jdbc</artifactId>
 </dependency>
 <dependency>
   <groupId>io.github.kongweiguang</groupId>
@@ -250,12 +234,10 @@ dependencies {
     // implementation("io.github.kongweiguang:ja-solon-starter")
     // implementation("io.github.kongweiguang:ja-store-local")
     // implementation("io.github.kongweiguang:ja-store-jdbc")
-    // implementation("io.github.kongweiguang:ja-blob-s3")
     // implementation("io.github.kongweiguang:ja-sandbox-core")
     // implementation("io.github.kongweiguang:ja-sandbox-docker")
     // implementation("io.github.kongweiguang:ja-sandbox-k8s")
     // implementation("io.github.kongweiguang:ja-skills")
-    // implementation("io.github.kongweiguang:ja-skills-jdbc")
     // implementation("io.github.kongweiguang:ja-mcp")
     // implementation("io.github.kongweiguang:ja-protocol")
     // implementation("io.github.kongweiguang:ja-observability")
@@ -266,7 +248,7 @@ dependencies {
 ## Requirements
 
 - **JDK 21+** — compiled with `--release 21` and `-parameters`; **no `--enable-preview`** flags required.
-- **Managed baseline** — OkHttp `4.12.0`, Jackson `2.19.4`, NetworkNT JSON Schema `1.5.9`, SLF4J `2.0.17`, Spring Boot `3.5.14`, Solon `4.1.1`, Jedis `5.2.0` (`ja-redis`), AWS SDK v2 `2.28.22` (`ja-blob-s3`), Fabric8 `6.13.4` (`ja-sandbox-k8s`), OpenTelemetry API `1.48.0` (optional in `ja-observability`).
+- **Managed baseline** — OkHttp `4.12.0`, Jackson `2.19.4`, NetworkNT JSON Schema `1.5.9`, SLF4J `2.0.17`, Spring Boot `3.5.14`, Solon `4.1.1`, Jedis `5.2.0` (`ja-redis`), Fabric8 `6.13.4` (`ja-sandbox-k8s`), OpenTelemetry API `1.48.0` (optional in `ja-observability`).
 - **SLF4J binding** — core libraries depend only on `slf4j-api`; supply your preferred logging binding (such as `logback-classic`) in the application.
 
 ## Quick Start
@@ -440,7 +422,7 @@ methods, and exposing `io.github.kongweiguang.ja.solon.web.AgentSseBridge`.
 ## Recipes
 
 <details>
-<summary><strong>Multi-tenant JDBC persistence (12-table zero-BLOB schema)</strong></summary>
+<summary><strong>Multi-tenant JDBC persistence (5-table ACID WAL v2 schema)</strong></summary>
 
 ```java
 import io.github.kongweiguang.ja.agent.AgentRuntime;
@@ -451,7 +433,7 @@ import io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
 import javax.sql.DataSource;
 
-JdbcAgentSchema.install(dataSource); // 12 tables: ja_schema_version + 11 store tables (incl. ja_run_command)
+JdbcAgentSchema.install(dataSource); // 5-table ACID WAL v2 schema
 JdbcAgentStore store = new JdbcAgentStore(dataSource);
 
 try (AgentRuntime runtime = Ja.agent()
@@ -467,12 +449,13 @@ try (AgentRuntime runtime = Ja.agent()
 }
 ```
 
-`ja-store-jdbc` uses a clean-slate 12-table schema (`ja_schema_version`, `ja_session`, `ja_entry`,
-`ja_attachment` with `storage_key VARCHAR(512) NOT NULL` and zero DB BLOBs, `ja_operation`,
-`ja_run` with scalar `estimated_cost_currency`/`estimated_cost_amount` + `idx_ja_run_cost`,
-`ja_checkpoint`, `ja_tool_intent`, `ja_suspension`, `ja_suspension_item`, `ja_run_event`,
-`ja_run_command`). It contains zero legacy `first_entry_id` migrations and `AgentRuntime` performs
-**zero synchronous startup session scans** (recovery runs asynchronously via `RunRecoveryScanner`).
+`ja-store-jdbc` uses a self-contained **5-table ACID WAL v2 schema** (`ja_schema_meta`,
+`ja_session_index`, `ja_session_wal`, `ja_session_attachment` with ACID inline `payload_bytes`, and
+`ja_tool_output`). JDBC mode writes no hidden local `blobs/` directory; oversized tool outputs
+persist to `ja_tool_output` via `JdbcToolOutputStore` (standalone-capable and atomically cleaned up
+on `delete`/`purge`/`purgeArchivedSessionsBefore`). `AgentRuntime` performs **zero synchronous
+startup session scans** (recovery runs asynchronously via `RunRecoveryScanner`). Hosts needing
+external object storage (OSS/MinIO/S3) can explicitly supply a custom `AttachmentBlobStore` bean.
 
 </details>
 
@@ -575,7 +558,7 @@ try (McpExtension mcp = new McpExtension(
              .operationalMetrics(observability.metrics())
              .build()) {
     // Also supports DockerSandboxProvider, KubernetesSandboxProvider.create(...),
-    // S3AttachmentBlobStore, RedisLiveEventChannel, and RedisExecutionAdmission.
+    // RedisLiveEventChannel, RedisExecutionAdmission, and custom AttachmentBlobStore beans.
 }
 ```
 
@@ -609,8 +592,12 @@ For single-file usage, copy [`SKILL.md`](SKILL.md) into `.agents/skills/ja-agent
    unshuffled cursor pagination + per-page shuffle, and `FOR UPDATE SKIP LOCKED` on PostgreSQL and
    MySQL. `SegmentLease` shares a timer scheduler dispatching virtual-thread renewals with a
    single-flight guard.
-6. **Zero-BLOB storage & stateless offload** — `ja_attachment` stores `storage_key` only;
-   `BlobToolOutputStore` resolves and deletes by prefix through `AttachmentBlobStore`.
+6. **Self-contained 5-table WAL v2 storage & tool-output offload** — `ja-store-jdbc` stores
+   attachments inline in `ja_session_attachment.payload_bytes` by default and oversized tool outputs
+   in `ja_tool_output` via `JdbcToolOutputStore` (atomically cleaned up on
+   `delete`/`purge`/`purgeArchivedSessionsBefore`). `ToolOutputStore` also supports
+   `InMemoryToolOutputStore`, `LocalFileToolOutputStore`, and optional `BlobToolOutputStore` over a
+   custom `AttachmentBlobStore`.
 7. **Tree Session + CAS** — append-only entries; stale writes and expired fences fail cleanly with
    `SessionConflictException` (`A0409`).
 8. **Bounded backpressure & redaction** — isolated per-subscriber bounded queues; SSE disconnects
@@ -628,19 +615,20 @@ JDK 21 and the bundled Maven Wrapper are all that is required for offline verifi
 .\mvnw.cmd --batch-mode clean verify
 ```
 
-`verify` compiles all **19 Maven reactor projects / 18 child modules** (`--release 21`,
+`verify` compiles all **18 Maven reactor projects / 17 child modules** (`--release 21`,
 `-parameters`), runs unit tests, **Checkstyle**, **SpotBugs**, and **Maven Enforcer**, and builds
 binary, `-sources.jar`, and `-javadoc.jar` artifacts.
 
 ### External PostgreSQL / MySQL / Redis Integration Tests
 
-> **Warning:** JDBC integration tests drop and recreate `ja_schema_version` plus all 11 store tables
-> (and `ja_skill`) before every test method. Always target a **disposable** test database and pass
+> **Warning:** JDBC integration tests drop and recreate the 5-table ACID WAL v2 schema
+> (`ja_schema_meta`, `ja_session_index`, `ja_session_wal`, `ja_session_attachment`, `ja_tool_output`)
+> before every test method. Always target a **disposable** test database and pass
 > `-Dja.jdbc.it.allowReset=true` explicitly.
 
 ```bash
 # PostgreSQL 16 (use -Dja.jdbc.it.dialect=MYSQL for MySQL 8.4)
-./mvnw --batch-mode -pl storage/ja-store-jdbc,capabilities/ja-skills-jdbc -am verify \
+./mvnw --batch-mode -pl storage/ja-store-jdbc -am verify \
   -DskipUTs=true \
   -Dcheckstyle.skip=true \
   -Dspotbugs.skip=true \
@@ -669,8 +657,8 @@ binary, `-sources.jar`, and `-javadoc.jar` artifacts.
   `ExternalMysqlSkillCollationIT` (`>= 1`) with `skipped == 0`.
 - **Release** ([`.github/workflows/publish.yml`](.github/workflows/publish.yml)) gates on
   PostgreSQL 16, MySQL 8.4, and **Redis 7** (`ExternalRedisIT >= 1`, `skipped == 0`), verifies
-  tag/POM alignment, stages and signs all modules once via `-Possrh`, verifies all **70** signed
-  `.asc` files (`70` `.jar`/`.pom` + `70` `.asc` = `140` files total) with `gpg --verify` and
+  tag/POM alignment, stages and signs all modules once via `-Possrh`, verifies all **66** signed
+  `.asc` files (`66` `.jar`/`.pom` + `66` `.asc` = `132` files total) with `gpg --verify` and
   SHA-256 manifests, builds and validates `central-bundle.zip`, uploads to Sonatype Central Portal,
   and publishes the GitHub Release.
 

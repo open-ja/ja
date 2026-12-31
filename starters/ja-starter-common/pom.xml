@@ -30,11 +30,6 @@
         </dependency>
         <dependency>
             <groupId>io.github.kongweiguang</groupId>
-            <artifactId>ja-blob-s3</artifactId>
-            <optional>true</optional>
-        </dependency>
-        <dependency>
-            <groupId>io.github.kongweiguang</groupId>
             <artifactId>ja-redis</artifactId>
             <optional>true</optional>
         </dependency>

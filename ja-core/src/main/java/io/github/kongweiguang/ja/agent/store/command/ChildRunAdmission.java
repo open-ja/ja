@@ -335,9 +335,13 @@ public record ChildRunAdmission(
                 events);
     }
 
-    /** Decodes one attachment when the caller has no already-validated bytes to reuse. */
+    /** Decodes one inline attachment when the caller has no already-validated bytes to reuse. */
     public static DecodedPayload decodeBase64(AttachmentContent content) {
         Objects.requireNonNull(content, "content");
+        if (!content.isInline()) {
+            throw JaException.invalidAttachment(
+                    "Non-inline attachment has no base64 payload to decode");
+        }
         try {
             byte[] bytes = Base64.getDecoder().decode(content.base64Data());
             return new DecodedPayload(bytes, sha256Hex(bytes));

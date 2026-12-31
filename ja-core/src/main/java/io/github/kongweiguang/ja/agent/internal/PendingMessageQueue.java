@@ -8,6 +8,7 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
+import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ThinkingContent;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
@@ -257,6 +258,9 @@ public class PendingMessageQueue {
                             utf8Bytes(attachment.mimeType()));
                     if (attachment instanceof DocumentContent document) {
                         sum = saturatingAdd(sum, utf8Bytes(document.fileName()));
+                    }
+                    if (attachment instanceof ImageContent image && image.isUrl()) {
+                        yield saturatingAdd(sum, utf8Bytes(image.url()));
                     }
                     yield saturatingAdd(sum, utf8Bytes(attachment.base64Data()));
                 }

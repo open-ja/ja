@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.solon.autoconfigure;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
-import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
@@ -38,7 +37,6 @@ public final class JaLocalStoreAutoConfiguration {
     public static AgentStore registerBundle(
             AppContext context,
             JaStorageProperties storageProperties,
-            JaProperties jaProperties,
             Clock clock,
             AttachmentBlobStore existingBlobStore,
             Deque<AutoCloseable> ownedCloseables) {
@@ -48,7 +46,7 @@ public final class JaLocalStoreAutoConfiguration {
                 LocalStorageBundle.open(Path.of(configuredDir), clock, durabilityMode);
         ownedCloseables.push(bundle);
         context.wrapAndPut(LocalStorageBundle.class, bundle);
-        if (existingBlobStore == null && !jaProperties.getBlob().getS3().isEnabled()) {
+        if (existingBlobStore == null) {
             context.wrapAndPut(AttachmentBlobStore.class, bundle.attachmentBlobStore());
         }
         if (context.getBean(ToolOutputStore.class) == null) {

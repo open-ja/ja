@@ -74,13 +74,13 @@ Register via `AgentRuntime.Builder.inputGuardrail(...)`, `.outputGuardrail(...)`
 
 ## 5. Large Tool Output Offloading (`OffloadingToolOutputProjector`)
 
-Wire `OffloadingToolOutputProjector` + `ToolOutputStore` (`LocalFileToolOutputStore`, stateless `BlobToolOutputStore`, or `InMemoryToolOutputStore`) + `ReadToolOutputTool` (`read_tool_output`). `BlobToolOutputStore` uses `AttachmentBlobStore.resolveStorageKey(SessionKey, String)` and `deleteByPrefix(SessionKey, String)` with zero node-local index so cross-node reads work immediately.
+Wire `OffloadingToolOutputProjector` + `ToolOutputStore` (`InMemoryToolOutputStore`, `LocalFileToolOutputStore`, `JdbcToolOutputStore`, or optional `BlobToolOutputStore` adapting a custom `AttachmentBlobStore`) + `ReadToolOutputTool` (`read_tool_output`). In JDBC mode, `JdbcToolOutputStore` persists oversized outputs into `ja_tool_output` and cleans them up atomically on `delete`/`purge`/`purgeArchivedSessionsBefore`.
 
 ```java
-// Starter auto-wires stateless BlobToolOutputStore when a persistent AttachmentBlobStore exists.
+// In JDBC mode use JdbcToolOutputStore; or adapt a custom AttachmentBlobStore with BlobToolOutputStore.
 AgentRuntime runtime = Ja.agent()
         .model(model)
-        .toolOutputStore(new BlobToolOutputStore(blobStore))
+        .toolOutputStore(new BlobToolOutputStore(customBlobStore))
         .toolOutputOffloadEnabled(true)
         .build();
 ```
@@ -116,6 +116,7 @@ Register `contract` on `AgentRuntime.Builder.outputContract(contract)` for cross
 - **4 wire protocols + `mock`**: `ModelRef.openAi(...)`, `ModelRef.openAiResponses(...)`, `ModelRef.anthropic(...)`, `ModelRef.gemini(...)`, `ModelRef.mock(...)`. Keyless local endpoints call `.withoutCredential()`.
 - **Custom `ModelProvider`**: override 3-arg `stream(CompletionRequest, CancellationToken, ModelEventSink)`.
 - **Tree Session**: `new SessionKey(tenantId, userId, sessionId)`, zero-copy `session.branch(entryId)`, `new PromptSection(name, order, content)`.
+- **Multimodal `ImageContent`**: supports both inline base64 (`new ImageContent(base64, mime)` / `ImageContent.base64(...)`) and external HTTP(S) URLs (`ImageContent.url(url)` / `ImageContent.url(url, mime)`). URL images bypass `AttachmentBlobStore`, pass syntactic validation via `ImageUrlValidator` (blocking non-HTTP(S) schemes, userinfo, and private/loopback/metadata IPs without blocking DNS), and redact query strings in logs/SSE; supported on OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages (Google Gemini fails fast with `UNSUPPORTED_MEDIA` / `A0415` before any HTTP call). Store ordinary/large business files (Excel, logs, long docs, code) in workspace or business OSS with only a path/ID in context read on demand by tools; reserve `ImageContent.url(...)` / inline attachments for direct visual/short-doc multimodal input.
 - **Sub-runs**: `session.spawnChild(parentRunId, ChildRunRequest.isolated("..."))` → `child.result().toCompletableFuture().join().summaryText()`.
 - **Transport/Queue/Budget**: `OkHttpTransportOptions.defaults()`, `PendingQueuePolicy.defaults()` (64 items, 2 MiB), `RunBudget.builder().costPolicy(CostPolicy.REQUIRE_PRICING).build()`.
 

@@ -102,12 +102,6 @@ public final class JaAutoConfiguration {
             "io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema";
     private static final String LOCAL_BUNDLE_CLASS =
             "io.github.kongweiguang.ja.store.local.LocalStorageBundle";
-    private static final String LOCAL_BLOB_STORE_CLASS =
-            "io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore";
-    private static final String S3_BLOB_STORE_CLASS =
-            "io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore";
-    private static final String S3_OPTIONS_CLASS =
-            "io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions";
 
     private JaAutoConfiguration() {
     }
@@ -184,14 +178,15 @@ public final class JaAutoConfiguration {
 
         if (agentStore == null) {
             agentStore = resolveDefaultAgentStore(
-                    context, properties, storageProperties, effectiveClock, blobStore, ownedCloseables);
+                    context, storageProperties, effectiveClock, blobStore, ownedCloseables);
             context.wrapAndPut(AgentStore.class, agentStore);
             blobStore = context.getBean(AttachmentBlobStore.class);
         }
 
-        if (blobStore == null) {
-            blobStore = createAttachmentBlobStore(
-                    context, properties, storageProperties, false, ownedCloseables);
+        // JDBC stores attachments inline by default, so skip creating an unused in-memory blob store.
+        if (blobStore == null && !isJdbcAgentStore(agentStore)) {
+            LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_BLOB_STORE_WARNING);
+            blobStore = new InMemoryAttachmentBlobStore();
             context.wrapAndPut(AttachmentBlobStore.class, blobStore);
         }
 
@@ -247,42 +242,15 @@ public final class JaAutoConfiguration {
     }
 
     /**
-     * Resolves the attachment blob store following {@code custom > S3 > local (JDBC mode) >
-     * ephemeral in-memory} priority, guarding optional S3 and local-file linkage behind class
-     * existence checks.
-     */
-    private static AttachmentBlobStore createAttachmentBlobStore(
-            AppContext context,
-            JaProperties properties,
-            JaStorageProperties storageProperties,
-            boolean allowLocalBlobFallback,
-            Deque<AutoCloseable> ownedCloseables) {
-        ClassLoader loader = context.getClassLoader();
-        if (properties.getBlob().getS3().isEnabled()) {
-            if (ClassUtil.loadClass(loader, S3_BLOB_STORE_CLASS) == null
-                    || ClassUtil.loadClass(loader, S3_OPTIONS_CLASS) == null) {
-                throw new IllegalStateException(
-                        "ja.agent.blob.s3.enabled=true requires ja-blob-s3 on the classpath "
-                                + "(or a custom AttachmentBlobStore bean)");
-            }
-            return JaS3BlobAutoConfiguration.create(context, properties, ownedCloseables);
-        }
-        if (allowLocalBlobFallback && ClassUtil.loadClass(loader, LOCAL_BLOB_STORE_CLASS) != null) {
-            return JaLocalStoreAutoConfiguration.openLocalBlobStore(
-                    storageProperties, ownedCloseables);
-        }
-        LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_BLOB_STORE_WARNING);
-        return new InMemoryAttachmentBlobStore();
-    }
-
-    /**
      * Resolves the default {@link AgentStore} following {@code jdbc > local > ephemeral} priority
      * from {@code ja.storage.mode}, logging an explicit warning before falling back to transient
      * {@link InMemoryAgentStore}.
+     *
+     * <p>JDBC mode passes only an explicit host {@code existingBlobStore} (or {@code null} to use
+     * inline {@code payload_bytes} storage) instead of silently creating local blob files.
      */
     private static AgentStore resolveDefaultAgentStore(
             AppContext context,
-            JaProperties properties,
             JaStorageProperties storageProperties,
             Clock clock,
             AttachmentBlobStore existingBlobStore,
@@ -296,13 +264,8 @@ public final class JaAutoConfiguration {
                         "ja.storage.mode=jdbc requires ja-store-jdbc on "
                                 + "the classpath (or a custom AgentStore bean)");
             }
-            AttachmentBlobStore blobStore = existingBlobStore;
-            if (blobStore == null) {
-                blobStore = createAttachmentBlobStore(
-                        context, properties, storageProperties, true, ownedCloseables);
-                context.wrapAndPut(AttachmentBlobStore.class, blobStore);
-            }
-            return JaJdbcStoreAutoConfiguration.create(context, storageProperties, clock, blobStore);
+            return JaJdbcStoreAutoConfiguration.create(
+                    context, storageProperties, clock, existingBlobStore);
         }
 
         if (mode == JaStorageProperties.Mode.LOCAL) {
@@ -312,27 +275,27 @@ public final class JaAutoConfiguration {
                                 + "the classpath (or a custom AgentStore bean)");
             }
             return JaLocalStoreAutoConfiguration.registerBundle(
-                    context, storageProperties, properties, clock, existingBlobStore, ownedCloseables);
+                    context, storageProperties, clock, existingBlobStore, ownedCloseables);
         }
 
         if (mode == JaStorageProperties.Mode.AUTO) {
             if (isJdbcAvailable(loader) && hasDataSourceBean(context, loader)) {
-                AttachmentBlobStore blobStore = existingBlobStore;
-                if (blobStore == null) {
-                    blobStore = createAttachmentBlobStore(
-                            context, properties, storageProperties, true, ownedCloseables);
-                    context.wrapAndPut(AttachmentBlobStore.class, blobStore);
-                }
-                return JaJdbcStoreAutoConfiguration.create(context, storageProperties, clock, blobStore);
+                return JaJdbcStoreAutoConfiguration.create(
+                        context, storageProperties, clock, existingBlobStore);
             }
             if (ClassUtil.loadClass(loader, LOCAL_BUNDLE_CLASS) != null) {
                 return JaLocalStoreAutoConfiguration.registerBundle(
-                        context, storageProperties, properties, clock, existingBlobStore, ownedCloseables);
+                        context, storageProperties, clock, existingBlobStore, ownedCloseables);
             }
         }
 
         LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_AGENT_STORE_WARNING);
         return new InMemoryAgentStore(clock);
+    }
+
+    /** Identifies JDBC stores by class name so {@code JaAutoConfiguration} stays free of JDBC linkage. */
+    private static boolean isJdbcAgentStore(AgentStore agentStore) {
+        return agentStore != null && JDBC_STORE_CLASS.equals(agentStore.getClass().getName());
     }
 
     private static boolean isJdbcAvailable(ClassLoader loader) {

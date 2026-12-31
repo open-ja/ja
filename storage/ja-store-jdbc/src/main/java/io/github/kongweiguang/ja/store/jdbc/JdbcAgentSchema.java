@@ -18,10 +18,11 @@ import java.util.Set;
 import javax.sql.DataSource;
 
 /**
- * Clean-slate Ja 1.0 4-table ACID WAL schema owner ({@code ja_schema_meta},
- * {@code ja_session_index}, {@code ja_session_wal}, {@code ja_session_attachment}).
+ * Clean-slate Ja 1.0 5-table ACID WAL schema owner ({@code ja_schema_meta},
+ * {@code ja_session_index}, {@code ja_session_wal}, {@code ja_session_attachment},
+ * {@code ja_tool_output}).
  *
- * <p>Uses {@code schema_version = 2} to distinguish the 4-table WAL layout cleanly from the
+ * <p>Uses {@code schema_version = 2} to distinguish the 5-table WAL layout cleanly from the
  * retired 12-table v1 schema. All identity columns use {@code VARCHAR(128)} and MySQL tables
  * enforce {@code utf8mb4_0900_bin} {@code NO PAD} binary collation so distinct Java identifiers
  * never collide in SQL.
@@ -37,7 +38,9 @@ public final class JdbcAgentSchema {
     public static final String SESSION_WAL_TABLE = "ja_session_wal";
     /** Session-scoped attachment metadata and optional inline BLOB payload table. */
     public static final String SESSION_ATTACHMENT_TABLE = "ja_session_attachment";
-    /** Current schema version representing the Ja 1.0 4-table WAL layout. */
+    /** Standalone session-partitioned offloaded tool output table. */
+    public static final String TOOL_OUTPUT_TABLE = "ja_tool_output";
+    /** Current schema version representing the Ja 1.0 5-table WAL layout. */
     public static final int CURRENT_SCHEMA_VERSION = 2;
 
     private static final String IDX_SESSION_INDEX_UPDATED = "idx_ja_session_index_updated";
@@ -47,7 +50,8 @@ public final class JdbcAgentSchema {
             SCHEMA_META_TABLE,
             SESSION_INDEX_TABLE,
             SESSION_WAL_TABLE,
-            SESSION_ATTACHMENT_TABLE);
+            SESSION_ATTACHMENT_TABLE,
+            TOOL_OUTPUT_TABLE);
 
     private static final Map<String, List<String>> REQUIRED_COLUMNS = Map.of(
             SCHEMA_META_TABLE, List.of("schema_version", "updated_at"),
@@ -61,18 +65,22 @@ public final class JdbcAgentSchema {
             SESSION_ATTACHMENT_TABLE, List.of(
                     "tenant_id", "user_id", "session_id", "attachment_id",
                     "modality", "mime_type", "file_name", "size_bytes",
-                    "sha256", "blob_ref", "payload_bytes", "created_at"));
+                    "sha256", "blob_ref", "payload_bytes", "created_at"),
+            TOOL_OUTPUT_TABLE, List.of(
+                    "tenant_id", "user_id", "session_id", "output_id",
+                    "run_id", "tool_call_id", "tool_name",
+                    "content", "size_bytes", "total_lines", "created_at"));
 
     private JdbcAgentSchema() {
     }
 
-    /** Returns the immutable list of all 4 Ja 1.0 WAL schema table names in FK-safe order. */
+    /** Returns the immutable list of all 5 Ja 1.0 WAL schema table names in FK-safe order. */
     static List<String> allTables() {
         return ALL_TABLES;
     }
 
     /**
-     * Installs the 4-table Ja 1.0 WAL schema idempotently and verifies table layout and
+     * Installs the 5-table Ja 1.0 WAL schema idempotently and verifies table layout and
      * {@code ja_schema_meta.schema_version = 2}.
      *
      * <p>Any pre-existing table missing required columns or any mismatched schema version fails
@@ -104,7 +112,7 @@ public final class JdbcAgentSchema {
     /**
      * Verifies all 5 WAL tables, required columns, and {@code ja_schema_meta.schema_version = 2}.
      *
-     * @return {@code true} when the complete Ja 1.0 4-table WAL schema is usable
+     * @return {@code true} when the complete Ja 1.0 5-table WAL schema is usable
      * @throws SessionStorageException when the schema is absent or structurally mismatched
      */
     public static boolean verify(DataSource dataSource) {
@@ -202,13 +210,29 @@ public final class JdbcAgentSchema {
                     + "    CONSTRAINT chk_ja_session_attachment_payload CHECK "
                     + "(blob_ref IS NOT NULL OR payload_bytes IS NOT NULL)\n"
                     + ")" + options;
+            // Intentionally omits a foreign key to ja_session_index so JdbcToolOutputStore can
+            // operate standalone as well as alongside JdbcAgentStore (which purges rows in delete()).
+            case TOOL_OUTPUT_TABLE -> "CREATE TABLE IF NOT EXISTS " + TOOL_OUTPUT_TABLE + " (\n"
+                    + "    tenant_id VARCHAR(128) NOT NULL,\n"
+                    + "    user_id VARCHAR(128) NOT NULL,\n"
+                    + "    session_id VARCHAR(128) NOT NULL,\n"
+                    + "    output_id VARCHAR(128) NOT NULL,\n"
+                    + "    run_id VARCHAR(128) NOT NULL,\n"
+                    + "    tool_call_id VARCHAR(128) NOT NULL,\n"
+                    + "    tool_name VARCHAR(256) NOT NULL,\n"
+                    + "    content " + text + " NOT NULL,\n"
+                    + "    size_bytes BIGINT NOT NULL,\n"
+                    + "    total_lines INT NOT NULL,\n"
+                    + "    created_at BIGINT NOT NULL,\n"
+                    + "    PRIMARY KEY (tenant_id, user_id, session_id, output_id)\n"
+                    + ")" + options;
             default -> throw new IllegalArgumentException("Unknown schema table: " + table);
         };
     }
 
     /**
      * Estimates conservative worst-case MySQL 8.4 InnoDB {@code utf8mb4} index key lengths in bytes
-     * across all primary keys and secondary indexes of the 4-table WAL schema.
+     * across all primary keys and secondary indexes of the 5-table WAL schema.
      */
     static Map<String, Integer> mysqlIndexKeyByteLengths() {
         int idBytes = 128 * JdbcDialect.MYSQL_UTF8MB4_BYTES_PER_CHAR;
@@ -219,6 +243,7 @@ public final class JdbcAgentSchema {
         lengths.put(SESSION_INDEX_TABLE + "." + IDX_SESSION_INDEX_ARCHIVED, 8);
         lengths.put(SESSION_WAL_TABLE + ".PK", idBytes * 3 + 8);
         lengths.put(SESSION_ATTACHMENT_TABLE + ".PK", idBytes * 4);
+        lengths.put(TOOL_OUTPUT_TABLE + ".PK", idBytes * 4);
         return Map.copyOf(lengths);
     }
 

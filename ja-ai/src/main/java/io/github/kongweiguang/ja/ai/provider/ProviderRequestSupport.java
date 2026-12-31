@@ -19,6 +19,7 @@ import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
+import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
@@ -150,7 +151,9 @@ public final class ProviderRequestSupport {
                 throw JaException.unsupportedMedia(
                         providerLabel + " tool results support text content only;"
                                 + " unsupported attachment modality " + attachment.modality()
-                                + " with MIME type " + attachment.mimeType());
+                                + (attachment.mimeType() != null
+                                        ? " with MIME type " + attachment.mimeType()
+                                        : ""));
             }
         }
     }
@@ -159,9 +162,26 @@ public final class ProviderRequestSupport {
     private static void validateAttachments(
             List<ContentBlock> blocks, ModelCapabilities capabilities, CompletionRequest request) {
         for (ContentBlock block : blocks) {
-            if (block instanceof AttachmentContent attachment
-                    && (!capabilities.supportsModality(attachment.modality())
-                            || !capabilities.supportsMimeType(attachment.mimeType()))) {
+            if (!(block instanceof AttachmentContent attachment)) {
+                continue;
+            }
+            if (attachment instanceof ImageContent image && image.isUrl()) {
+                boolean mimeUnsupported = image.mimeType() != null
+                        && !capabilities.supportsMimeType(image.mimeType());
+                if (!capabilities.supportsModality(MediaModality.IMAGE) || mimeUnsupported) {
+                    throw JaException.unsupportedMedia(
+                            "Model " + request.model().model()
+                                    + " does not support attachment modality " + attachment.modality()
+                                    + (image.mimeType() != null
+                                            ? " with MIME type " + image.mimeType()
+                                            : "")
+                                    + " (supported modalities=" + capabilities.inputModalities()
+                                    + ", allowed MIME types=" + capabilities.allowedMimeTypes() + ")");
+                }
+                continue;
+            }
+            if (!capabilities.supportsModality(attachment.modality())
+                    || !capabilities.supportsMimeType(attachment.mimeType())) {
                 throw JaException.unsupportedMedia(
                         "Model " + request.model().model()
                                 + " does not support attachment modality " + attachment.modality()
@@ -310,7 +330,10 @@ public final class ProviderRequestSupport {
             } else if (block instanceof AttachmentContent attachment) {
                 throw JaException.unsupportedMedia(
                         "Attachment content cannot be projected to plain text: modality="
-                                + attachment.modality() + ", mimeType=" + attachment.mimeType());
+                                + attachment.modality()
+                                + (attachment.mimeType() != null
+                                        ? ", mimeType=" + attachment.mimeType()
+                                        : ""));
             }
         }
         return text.toString();

@@ -62,6 +62,8 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
     private static final String API_KEY_HEADER = "x-goog-api-key";
     private static final String PDF_MIME_TYPE = "application/pdf";
     private static final String SSE_DONE_MARKER = "[DONE]";
+    private static final String UNSUPPORTED_URL_IMAGE_MESSAGE =
+            "Google Gemini requires inline base64 image data; remote image URLs are not supported";
 
     private static final Set<String> GEMINI_PROTECTED_FIELDS = Set.of(
             "contents",
@@ -113,11 +115,25 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
         return ProviderRequestSupport.effectiveCapabilities(model);
     }
 
-    /** Rejects unsupported structured-output and attachment requests before credentials or HTTP traffic. */
+    /** Rejects unsupported structured-output, attachment, and remote URL image requests before credentials or HTTP traffic. */
     @Override
     protected void validateRequest(CompletionRequest request) {
         ProviderRequestSupport.validateRequestConstraints(
                 request, capabilities(request.model()), "Gemini");
+        rejectUrlImages(request);
+    }
+
+    /** Fails fast on remote image URLs because Gemini only accepts inline base64 image payloads here. */
+    private static void rejectUrlImages(CompletionRequest request) {
+        for (Message message : request.messages()) {
+            if (message instanceof UserMessage user) {
+                for (ContentBlock block : user.content()) {
+                    if (block instanceof ImageContent image && image.isUrl()) {
+                        throw JaException.unsupportedMedia(UNSUPPORTED_URL_IMAGE_MESSAGE);
+                    }
+                }
+            }
+        }
     }
 
     /** Builds a Gemini streamGenerateContent request with header auth and sanitized schemas. */
@@ -224,6 +240,9 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
             if (block instanceof TextContent text) {
                 parts.add(JsonObject.builder().put("text", text.text()).build());
             } else if (block instanceof ImageContent image) {
+                if (image.isUrl()) {
+                    throw JaException.unsupportedMedia(UNSUPPORTED_URL_IMAGE_MESSAGE);
+                }
                 parts.add(inlineDataPart(image.mimeType(), image.base64Data()));
             } else if (block instanceof DocumentContent document) {
                 if (PDF_MIME_TYPE.equals(document.mimeType())) {

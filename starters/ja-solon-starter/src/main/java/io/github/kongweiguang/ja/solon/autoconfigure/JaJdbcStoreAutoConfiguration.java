@@ -4,36 +4,38 @@ package io.github.kongweiguang.ja.solon.autoconfigure;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
+import io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore;
 import java.time.Clock;
 import javax.sql.DataSource;
 import org.noear.solon.core.AppContext;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * Optional Solon auto-configuration creating {@link JdbcAgentStore} when
- * {@code ja.storage.mode=jdbc} or {@code ja.storage.mode=auto} with both {@code ja-store-jdbc}
- * and a {@link DataSource} bean.
+ * Optional Solon auto-configuration creating {@link JdbcAgentStore} and
+ * {@link JdbcToolOutputStore} when {@code ja.storage.mode=jdbc} or {@code ja.storage.mode=auto}
+ * with both {@code ja-store-jdbc} and a {@link DataSource} bean.
  *
  * <p>Isolated in its own class so applications omitting {@code ja-store-jdbc} never trigger
  * missing-class linkage errors. Missing {@link DataSource} beans and uninitialized schemas (when
- * {@code ja.storage.jdbc.auto-install-schema=false}) fail fast immediately.
+ * {@code ja.storage.jdbc.auto-install-schema=false}) fail fast immediately. Attachments default to
+ * inline JDBC storage ({@code payload_bytes}) unless a custom persistent
+ * {@link AttachmentBlobStore} bean is supplied.
  *
  * @author kongweiguang
  */
 public final class JaJdbcStoreAutoConfiguration {
-    private static final Logger LOGGER = LoggerFactory.getLogger(JaJdbcStoreAutoConfiguration.class);
 
     private JaJdbcStoreAutoConfiguration() {
     }
 
     /**
      * Resolves the container {@link DataSource}, installs or verifies the Ja schema according
-     * to {@code ja.storage.jdbc.auto-install-schema}, and returns a new {@link JdbcAgentStore}.
+     * to {@code ja.storage.jdbc.auto-install-schema}, registers {@link JdbcToolOutputStore} when
+     * absent, and returns a new {@link JdbcAgentStore}.
      */
     public static AgentStore create(
             AppContext context, JaStorageProperties storageProperties, Clock clock) {
@@ -43,9 +45,12 @@ public final class JaJdbcStoreAutoConfiguration {
 
     /**
      * Resolves the container {@link DataSource}, installs or verifies the Ja schema according to
-     * {@code ja.storage.jdbc.auto-install-schema}, and returns a new {@link JdbcAgentStore} wired
-     * with a non-null {@code blobStore} (falling back to ephemeral
-     * {@link InMemoryAttachmentBlobStore} with a warning if none was resolved).
+     * {@code ja.storage.jdbc.auto-install-schema}, registers {@link JdbcToolOutputStore} when
+     * absent, and returns a new {@link JdbcAgentStore}.
+     *
+     * <p>Uses inline {@code ja_session_attachment.payload_bytes} storage when {@code blobStore} is
+     * {@code null} or ephemeral {@link InMemoryAttachmentBlobStore}, keeping attachment persistence
+     * ACID without creating local blob directories.
      */
     public static AgentStore create(
             AppContext context,
@@ -62,12 +67,12 @@ public final class JaJdbcStoreAutoConfiguration {
         } else {
             JdbcAgentSchema.verify(dataSource);
         }
-        AttachmentBlobStore resolvedBlobStore = blobStore;
-        if (resolvedBlobStore == null) {
-            LOGGER.warn("Ja is using ephemeral InMemoryAttachmentBlobStore; attachment binaries will "
-                    + "NOT survive restart. Add ja-store-local or enable ja-blob-s3 for persistence.");
-            resolvedBlobStore = new InMemoryAttachmentBlobStore();
+        if (context.getBean(ToolOutputStore.class) == null) {
+            context.wrapAndPut(ToolOutputStore.class, new JdbcToolOutputStore(dataSource, clock));
         }
-        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock, resolvedBlobStore);
+        if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {
+            return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock, blobStore);
+        }
+        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock);
     }
 }

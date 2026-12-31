@@ -10,6 +10,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.Message;
 import java.security.MessageDigest;
@@ -53,7 +54,7 @@ public final class SeededSessionSupport {
         boolean[] usedExplicit = new boolean[explicit.size()];
         List<StoredAttachment> derived = new ArrayList<>();
         AttachmentWriter writer = attachment -> {
-            byte[] bytes = decodeBase64(attachment.base64Data());
+            byte[] bytes = decodeBase64(attachment);
             String sha256 = sha256Hex(bytes);
             String fileName = attachment instanceof DocumentContent document
                     ? document.fileName()
@@ -132,6 +133,16 @@ public final class SeededSessionSupport {
         allAttachments.addAll(explicit);
         allAttachments.addAll(derived);
         return new SeededBundle(entries, allAttachments);
+    }
+
+    /** Decodes one inline attachment payload, failing fast for non-inline URL references. */
+    private static byte[] decodeBase64(AttachmentContent attachment) {
+        Objects.requireNonNull(attachment, "attachment");
+        if (!attachment.isInline()) {
+            throw JaException.invalidAttachment(
+                    "Non-inline attachment has no base64 payload to decode");
+        }
+        return decodeBase64(attachment.base64Data());
     }
 
     private static byte[] decodeBase64(String base64Data) {

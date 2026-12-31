@@ -659,8 +659,14 @@ public final class RunFingerprints {
                     } else if (attachment instanceof ImageContent) {
                         writeString(digest, prefix + ".fileName", null);
                     }
-                    // Digest attachment payload rather than feeding raw base64 directly.
-                    writeString(digest, prefix + ".payloadSha256", sha256Hex(attachment.base64Data()));
+                    if (attachment instanceof ImageContent image && image.isUrl()) {
+                        // Distinguish external URLs from inline base64 payloads without hashing raw URLs directly.
+                        writeString(digest, prefix + ".source", "url");
+                        writeString(digest, prefix + ".urlSha256", sha256Hex(image.url()));
+                    } else {
+                        // Digest attachment payload rather than feeding raw base64 directly.
+                        writeString(digest, prefix + ".payloadSha256", sha256Hex(attachment.base64Data()));
+                    }
                 }
             }
         }

@@ -65,6 +65,8 @@ import java.util.function.IntSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -76,8 +78,10 @@ import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.ConfigurationCondition;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.core.type.MethodMetadata;
 import org.springframework.util.ClassUtils;
 
 /**
@@ -190,11 +194,12 @@ public class JaAutoConfiguration {
 
     /**
      * Defaults attachment binary storage to ephemeral in-memory payloads when neither a custom
-     * bean, S3 ({@code ja-blob-s3}), nor local filesystem ({@code ja-store-local}) storage is
-     * registered.
+     * bean, local filesystem ({@code ja-store-local}), nor inline JDBC attachment storage is
+     * active.
      */
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(AttachmentBlobStore.class)
+    @Conditional(NoJdbcAgentStoreCondition.class)
     public AttachmentBlobStore attachmentBlobStore() {
         LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_BLOB_STORE_WARNING);
         return new InMemoryAttachmentBlobStore();
@@ -526,6 +531,40 @@ public class JaAutoConfiguration {
             return Binder.get(context.getEnvironment())
                     .bind("ja.agent.guardrail.max-output-chars", Integer.class)
                     .isBound();
+        }
+    }
+
+    /**
+     * Skips registering an unused {@link InMemoryAttachmentBlobStore} (and emitting its
+     * restart-loss warning) when {@code JaJdbcStoreAutoConfiguration} registered
+     * {@code jdbcAgentStore}, which stores attachments inline unless a custom bean is supplied.
+     *
+     * <p>Matches strictly by bean definition metadata string so {@code JaAutoConfiguration}
+     * never links against {@code ja-store-jdbc} when optional JDBC classes are absent.
+     *
+     * @author kongweiguang
+     */
+    static final class NoJdbcAgentStoreCondition implements ConfigurationCondition {
+        private static final String JDBC_AUTO_CONFIG =
+                "io.github.kongweiguang.ja.spring.autoconfigure.JaJdbcStoreAutoConfiguration";
+
+        @Override
+        public ConfigurationPhase getConfigurationPhase() {
+            return ConfigurationPhase.REGISTER_BEAN;
+        }
+
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            ConfigurableListableBeanFactory beanFactory = context.getBeanFactory();
+            if (beanFactory == null || !beanFactory.containsBeanDefinition("jdbcAgentStore")) {
+                return true;
+            }
+            BeanDefinition definition = beanFactory.getBeanDefinition("jdbcAgentStore");
+            if (JDBC_AUTO_CONFIG.equals(definition.getFactoryBeanName())) {
+                return false;
+            }
+            return !(definition.getSource() instanceof MethodMetadata method
+                    && JDBC_AUTO_CONFIG.equals(method.getDeclaringClassName()));
         }
     }
 }

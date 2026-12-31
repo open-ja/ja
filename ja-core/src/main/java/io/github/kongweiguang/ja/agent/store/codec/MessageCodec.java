@@ -213,7 +213,7 @@ public final class MessageCodec {
     private static JsonArray contentToJson(List<ContentBlock> content, AttachmentWriter writer) {
         List<JsonValue> values = new ArrayList<>(content.size());
         for (ContentBlock block : content) {
-            if (writer != null && block instanceof AttachmentContent attachment) {
+            if (writer != null && block instanceof AttachmentContent attachment && attachment.isInline()) {
                 AttachmentRef reference = writer.write(attachment);
                 if (reference == null) {
                     throw JaException.protocolError("AttachmentWriter returned null reference");
@@ -253,6 +253,13 @@ public final class MessageCodec {
                     .build();
         }
         if (block instanceof ImageContent image) {
+            if (image.isUrl()) {
+                return JsonObject.builder()
+                        .put("type", "image")
+                        .put("url", image.url())
+                        .put("mimeType", nullable(image.mimeType()))
+                        .build();
+            }
             return JsonObject.builder()
                     .put("type", "image")
                     .put("base64Data", image.base64Data())
@@ -317,8 +324,19 @@ public final class MessageCodec {
                     requiredString(object, "thinking"),
                     nullableString(object, "thinkingSignature"),
                     requiredBoolean(object, "redacted"));
-            case "image" -> new ImageContent(
-                    requiredString(object, "base64Data"), requiredString(object, "mimeType"));
+            case "image" -> {
+                String url = nullableString(object, "url");
+                String base64 = nullableString(object, "base64Data");
+                if (url != null && base64 != null) {
+                    throw JaException.protocolError(
+                            "Image block cannot contain both url and base64Data");
+                }
+                if (url != null) {
+                    yield ImageContent.url(url, nullableString(object, "mimeType"));
+                }
+                yield new ImageContent(
+                        requiredString(object, "base64Data"), requiredString(object, "mimeType"));
+            }
             case "document" -> new DocumentContent(
                     requiredString(object, "base64Data"),
                     requiredString(object, "mimeType"),

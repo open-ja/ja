@@ -34,25 +34,21 @@ class JaOptionalDependencyTest {
                     JaAutoConfiguration.class,
                     JaObservabilityAutoConfiguration.class,
                     JaTracingAutoConfiguration.class,
-                    JaS3BlobAutoConfiguration.class,
                     JaJdbcStoreAutoConfiguration.class,
                     JaLocalStoreAutoConfiguration.class,
                     JaWebAutoConfiguration.class,
                     JaProtocolAutoConfiguration.class,
                     JaActuatorAutoConfiguration.class));
 
-    /** Loads the runtime and shared delivery beans without observability, OTel, local/JDBC stores, S3, MVC, or Actuator. */
+    /** Loads the runtime and shared delivery beans without observability, OTel, local/JDBC stores, MVC, or Actuator. */
     @Test
     void runtimeLoadsWithoutObservabilityMicrometerOrMvc() {
         contextRunner
-                .withPropertyValues("ja.agent.blob.s3.enabled=true", "ja.agent.blob.s3.bucket=test-bucket")
                 .withClassLoader(new FilteredClassLoader(
                         "io.github.kongweiguang.ja.observability.",
                         "io.github.kongweiguang.ja.protocol.",
                         "io.github.kongweiguang.ja.store.local.",
                         "io.github.kongweiguang.ja.store.jdbc.",
-                        "io.github.kongweiguang.ja.blob.s3.",
-                        "software.amazon.awssdk.",
                         "io.opentelemetry.",
                         "org.springframework.boot.actuate.",
                         JaObservability.class.getName(),
@@ -69,7 +65,6 @@ class JaOptionalDependencyTest {
                             .isInstanceOf(InMemoryAttachmentBlobStore.class);
                     assertThat(context.containsBean("jaObservabilityMiddleware")).isFalse();
                     assertThat(context.containsBean("otelExecutionTraceBridge")).isFalse();
-                    assertThat(context.containsBean("s3AttachmentBlobStore")).isFalse();
                     assertThat(context.containsBean("jdbcAgentStore")).isFalse();
                     assertThat(context.containsBean("localStorageBundle")).isFalse();
                     assertThat(context.containsBean("agentSseBridge")).isFalse();

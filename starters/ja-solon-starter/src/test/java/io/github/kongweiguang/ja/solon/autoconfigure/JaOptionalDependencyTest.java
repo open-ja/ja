@@ -33,8 +33,6 @@ class JaOptionalDependencyTest {
                         "io.github.kongweiguang.ja.protocol.",
                         "io.github.kongweiguang.ja.store.local.",
                         "io.github.kongweiguang.ja.store.jdbc.",
-                        "io.github.kongweiguang.ja.blob.s3.",
-                        "software.amazon.awssdk.",
                         "io.opentelemetry.",
                         "io.micrometer.",
                         "org.noear.solon.web.sse."));
@@ -58,7 +56,6 @@ class JaOptionalDependencyTest {
             ctx.beanForeach((name, wrap) -> assertThat(wrap.clz().getName())
                     .doesNotContain("ObservabilityMiddleware")
                     .doesNotContain("LocalStorageBundle")
-                    .doesNotContain("S3AttachmentBlobStore")
                     .doesNotContain("AgentSseBridge")
                     .doesNotContain("ProtocolSseBridge")
                     .doesNotContain("ProtocolAdapterRegistry"));

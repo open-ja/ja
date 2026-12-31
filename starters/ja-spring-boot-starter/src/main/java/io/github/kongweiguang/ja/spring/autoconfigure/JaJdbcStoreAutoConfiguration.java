@@ -4,16 +4,15 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
+import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
-import java.nio.file.Path;
+import io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore;
 import java.time.Clock;
 import java.util.Locale;
 import javax.sql.DataSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -22,40 +21,43 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ConfigurationCondition;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 
 /**
- * Optional Spring Boot auto-configuration wiring {@link JdbcAgentStore} when
- * {@code ja.storage.mode=jdbc} or {@code ja.storage.mode=auto} with both {@code ja-store-jdbc}
- * and a {@link DataSource} bean.
+ * Optional Spring Boot auto-configuration wiring {@link JdbcAgentStore} and
+ * {@link JdbcToolOutputStore} when {@code ja.storage.mode=jdbc} or {@code ja.storage.mode=auto}
+ * with both {@code ja-store-jdbc} and a {@link DataSource} bean.
  *
  * <p>Isolated behind {@link ConditionalOnClass} so applications omitting {@code ja-store-jdbc}
  * carry zero JDBC linkage overhead. Explicit JDBC requests with missing {@link DataSource} beans
  * or uninitialized schemas (when {@code ja.storage.jdbc.auto-install-schema=false}) fail fast with
- * actionable diagnostics.
+ * actionable diagnostics. Attachments default to inline JDBC storage ({@code payload_bytes})
+ * unless a custom persistent {@link AttachmentBlobStore} bean is supplied.
  *
  * @author kongweiguang
  */
 @AutoConfiguration(
         before = {JaLocalStoreAutoConfiguration.class, JaAutoConfiguration.class},
-        after = JaS3BlobAutoConfiguration.class,
         afterName = "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration")
 @ConditionalOnClass(name = {
     "javax.sql.DataSource",
     "io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore",
-    "io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema"
+    "io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema",
+    "io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore"
 })
 @Import({JaPropertiesBindings.Agent.class, JaPropertiesBindings.Storage.class})
 @Conditional(JaJdbcStoreAutoConfiguration.JdbcStoreEnabledCondition.class)
 public class JaJdbcStoreAutoConfiguration {
-    private static final Logger LOGGER = LoggerFactory.getLogger(JaJdbcStoreAutoConfiguration.class);
 
     /**
      * Installs or verifies the Ja schema and creates the durable {@link JdbcAgentStore} unless
      * the host already declared a custom {@link AgentStore} bean.
+     *
+     * <p>Uses inline {@code ja_session_attachment.payload_bytes} storage by default for ACID
+     * durability without creating local blob directories; honors a custom non-in-memory
+     * {@link AttachmentBlobStore} bean when explicitly supplied.
      */
     @Bean
     @ConditionalOnMissingBean(AgentStore.class)
@@ -75,44 +77,45 @@ public class JaJdbcStoreAutoConfiguration {
             JdbcAgentSchema.verify(dataSource);
         }
         Clock effectiveClock = clockProvider.getIfAvailable(Clock::systemUTC);
-        AttachmentBlobStore blobStore = blobStoreProvider.getIfAvailable();
-        if (blobStore == null) {
-            LOGGER.warn("Ja is using ephemeral InMemoryAttachmentBlobStore; attachment binaries will "
-                    + "NOT survive restart. Add ja-store-local or enable ja-blob-s3 for persistence.");
-            blobStore = new InMemoryAttachmentBlobStore();
+        AttachmentBlobStore customBlobStore = blobStoreProvider.getIfAvailable();
+        if (customBlobStore != null && !(customBlobStore instanceof InMemoryAttachmentBlobStore)) {
+            return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock, customBlobStore);
         }
-        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock, blobStore);
+        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock);
     }
 
     /**
-     * Opens a standalone {@code LocalFileAttachmentBlobStore} under {@code {localDir}/blobs} when
-     * JDBC mode activates without S3 or a custom blob store and {@code ja-store-local} is on the
-     * classpath.
+     * Registers {@link JdbcToolOutputStore} backed by the same {@link DataSource} unless a host
+     * supplies a custom {@link ToolOutputStore} bean.
      *
-     * @author kongweiguang
+     * <p>Resolves {@code agentStoreProvider} first so {@link JdbcAgentSchema#install} or
+     * {@link JdbcAgentSchema#verify} finishes before any caller queries {@code ja_tool_output};
+     * {@code jdbcAgentStore} does not depend on {@link ToolOutputStore}, so no cycle exists.
      */
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(name = "io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore")
-    @Conditional(JdbcLocalBlobCondition.class)
-    static class JdbcLocalBlobConfiguration {
-        /** Registers the standalone local blob store closed automatically on shutdown. */
-        @Bean(destroyMethod = "close")
-        @ConditionalOnMissingBean(AttachmentBlobStore.class)
-        AttachmentBlobStore localAttachmentBlobStore(JaStorageProperties storageProperties) {
-            Path blobsDir = Path.of(
-                    JaLocalStoreAutoConfiguration.resolveLocalDir(storageProperties))
-                    .resolve("blobs");
-            return JaLocalStoreAutoConfiguration.openLocalBlobStore(blobsDir);
+    @Bean
+    @ConditionalOnMissingBean(ToolOutputStore.class)
+    @Conditional(JdbcToolOutputCondition.class)
+    public ToolOutputStore jdbcToolOutputStore(
+            ObjectProvider<DataSource> dataSourceProvider,
+            ObjectProvider<AgentStore> agentStoreProvider,
+            ObjectProvider<Clock> clockProvider) {
+        agentStoreProvider.getIfAvailable();
+        DataSource dataSource = dataSourceProvider.getIfAvailable();
+        if (dataSource == null) {
+            throw new IllegalStateException(
+                    "ja.storage.mode=jdbc requires a javax.sql.DataSource bean");
         }
+        Clock effectiveClock = clockProvider.getIfAvailable(Clock::systemUTC);
+        return new JdbcToolOutputStore(dataSource, effectiveClock);
     }
 
     /**
-     * Avoids creating local blob directories when JDBC startup will fail fast (no {@link DataSource})
+     * Avoids registering {@link JdbcToolOutputStore} when no {@link DataSource} bean is present
      * or when a host already declared a custom {@link AgentStore} bean.
      *
      * @author kongweiguang
      */
-    static final class JdbcLocalBlobCondition implements ConfigurationCondition {
+    static final class JdbcToolOutputCondition implements ConfigurationCondition {
         @Override
         public ConfigurationPhase getConfigurationPhase() {
             return ConfigurationPhase.REGISTER_BEAN;
