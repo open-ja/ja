@@ -817,18 +817,18 @@ public final class JdbcRunCommitExecutor {
         }
         SuspensionBatch consumed = suspensionDao.prepareConsumeReadyBatch(
                 connection, run.key(), c.consumedSuspensionBatchId(), forUpdate);
+        Set<String> intentIds = new HashSet<>();
         if (c.checkpoint().batchId() != null) {
             List<ToolIntent> intents = intentDao.findBatch(connection, run.key(), c.checkpoint().batchId());
-            Set<String> intentIds = new HashSet<>(intents.size());
             for (ToolIntent intent : intents) {
                 intentIds.add(intent.intentId());
             }
-            for (SuspensionItem item : c.nextSuspension().items()) {
-                if (item.intentId() != null && !intentIds.contains(item.intentId())) {
-                    throw JaException.invalidArgument(
-                            "Suspension item '" + item.itemId() + "' references missing intentId '"
-                                    + item.intentId() + "'");
-                }
+        }
+        for (SuspensionItem item : c.nextSuspension().items()) {
+            if (item.intentId() != null && !intentIds.contains(item.intentId())) {
+                throw JaException.invalidArgument(
+                        "Suspension item '" + item.itemId() + "' references missing intentId '"
+                                + item.intentId() + "'");
             }
         }
         suspensionDao.updateBatch(connection, consumed, now);

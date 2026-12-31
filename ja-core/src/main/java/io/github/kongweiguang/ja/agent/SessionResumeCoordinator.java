@@ -387,8 +387,16 @@ final class SessionResumeCoordinator {
                     && (openSuspension == null || openSuspension.state() != SuspensionState.READY)) {
                 return;
             }
-            RecoveryValidationResult validation =
-                    session.profileSupport.validateRecovery(stored, checkpoint, headerOpt.get(), openSuspension, runKey);
+            List<RunCommand> pendingResumes = stored.state() == RunState.PAUSED
+                    ? session.deps.runStore().pollPendingCommands(runKey, RunCommandKind.RESUME, 16)
+                    : List.of();
+            RecoveryValidationResult validation = session.profileSupport.validateRecovery(
+                    stored,
+                    checkpoint,
+                    headerOpt.get(),
+                    openSuspension,
+                    runKey,
+                    !pendingResumes.isEmpty());
             if (validation instanceof RecoveryValidationResult.Rejected rejected) {
                 session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, "deferred resume");
                 return;
@@ -410,6 +418,12 @@ final class SessionResumeCoordinator {
                 } else {
                     effectiveFence = claimed.get();
                 }
+            }
+            if (!pendingResumes.isEmpty()) {
+                List<String> resumeIds = pendingResumes.stream()
+                        .map(RunCommand::commandId)
+                        .toList();
+                session.deps.runStore().markCommandsConsumed(runKey, effectiveFence, resumeIds, now);
             }
             TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
             DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());

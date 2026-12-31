@@ -137,6 +137,31 @@ class AttachmentMalformedPdfTest {
                 .getBytes(StandardCharsets.US_ASCII));
     }
 
+    /** Verifies literal /Encrypt text inside a content stream is not misclassified as encryption. */
+    @Test
+    void allowsLiteralEncryptTokenInsideContentStream() {
+        String obj1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+        String obj2 = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+        String obj3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n";
+        String streamBody = "BT /F1 12 Tf (/Encrypt is a PDF keyword) Tj ET";
+        String obj4 = "4 0 obj\n<< /Length " + streamBody.length() + " >>\nstream\n"
+                + streamBody + "\nendstream\nendobj\n";
+        String header = "%PDF-1.7\n";
+        int off1 = header.length();
+        int off2 = off1 + obj1.length();
+        int off3 = off2 + obj2.length();
+        int off4 = off3 + obj3.length();
+        int xrefOff = off4 + obj4.length();
+        String xref = String.format(
+                "xref\n0 5\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n"
+                        + "%010d 00000 n \n%010d 00000 n \n"
+                        + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n",
+                off1, off2, off3, off4, xrefOff);
+        byte[] pdfBytes = (header + obj1 + obj2 + obj3 + obj4 + xref)
+                .getBytes(StandardCharsets.US_ASCII);
+        reader.readDocument(new ByteArrayInputStream(pdfBytes), "doc.pdf", "application/pdf");
+    }
+
     /** Asserts PDF bytes fail with INVALID_ATTACHMENT / A0701. */
     private void assertInvalidPdf(byte[] bytes) {
         JaException error = assertThrows(

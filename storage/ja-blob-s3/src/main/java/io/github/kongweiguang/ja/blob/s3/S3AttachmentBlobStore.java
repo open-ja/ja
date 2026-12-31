@@ -8,6 +8,8 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -20,7 +22,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.core.ResponseBytes;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -66,6 +68,8 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
     private static final int HTTP_NOT_FOUND = 404;
 
     private final S3Client s3Client;
+    private final SdkHttpClient ownedHttpClient;
+    private final AutoCloseable ownedCredentialsProvider;
     private final S3BlobStoreOptions options;
     private final S3AttachmentKeyLayout keyLayout;
     private final boolean ownsClient;
@@ -74,14 +78,18 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
     /**
      * Creates a store that builds and owns an {@link S3Client} using {@link UrlConnectionHttpClient}.
      *
-     * <p>Calling {@link #close()} closes the internally created client.
+     * <p>Calling {@link #close()} closes the internally created client, HTTP client, and
+     * closeable credentials provider.
      *
      * @param options validated S3 connection, sizing, and prefix options
      */
     public S3AttachmentBlobStore(S3BlobStoreOptions options) {
         this.options = Objects.requireNonNull(options, "options");
         this.keyLayout = new S3AttachmentKeyLayout(options.prefix());
-        this.s3Client = buildClient(options);
+        OwnedClientBundle bundle = buildClient(options);
+        this.s3Client = bundle.client();
+        this.ownedHttpClient = bundle.httpClient();
+        this.ownedCredentialsProvider = bundle.credentialsProvider();
         this.ownsClient = true;
     }
 
@@ -96,6 +104,8 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
      */
     public S3AttachmentBlobStore(S3Client s3Client, S3BlobStoreOptions options) {
         this.s3Client = Objects.requireNonNull(s3Client, "s3Client");
+        this.ownedHttpClient = null;
+        this.ownedCredentialsProvider = null;
         this.options = Objects.requireNonNull(options, "options");
         this.keyLayout = new S3AttachmentKeyLayout(options.prefix());
         this.ownsClient = false;
@@ -160,19 +170,15 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
                 .bucket(options.bucket())
                 .key(storageKey)
                 .build();
-        try {
-            ResponseBytes<GetObjectResponse> response = s3Client.getObjectAsBytes(request);
+        try (ResponseInputStream<GetObjectResponse> response = s3Client.getObject(request)) {
             GetObjectResponse metadata = response.response();
             Long declaredLength = metadata == null ? null : metadata.contentLength();
             if (declaredLength != null && declaredLength > options.maxObjectBytes()) {
+                response.abort();
                 throw JaException.invalidAttachment(
                         "Stored attachment blob exceeds maxObjectBytes: " + declaredLength);
             }
-            byte[] bytes = response.asByteArray();
-            if (bytes.length > options.maxObjectBytes()) {
-                throw JaException.invalidAttachment(
-                        "Stored attachment blob exceeds maxObjectBytes: " + bytes.length);
-            }
+            byte[] bytes = readBounded(response, options.maxObjectBytes());
             String expectedSha256 = findMetadataValueIgnoreCase(metadata, SHA256_METADATA_KEY);
             if (expectedSha256 != null && !expectedSha256.isBlank()) {
                 String actualSha256 = S3AttachmentKeyLayout.sha256Hex(bytes);
@@ -182,6 +188,11 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
                 }
             }
             return Optional.of(bytes);
+        } catch (IOException error) {
+            throw new IllegalStateException(
+                    "S3 get stream read failed for bucket=" + options.bucket()
+                            + ", key=" + storageKey + ": "
+                            + SensitiveDataSanitizer.sanitizeDiagnostic(error.getMessage(), 160));
         } catch (NoSuchKeyException missing) {
             return Optional.empty();
         } catch (S3Exception error) {
@@ -323,11 +334,64 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
         return null;
     }
 
-    /** Releases the internally constructed {@link S3Client} once; leaves caller-owned clients open. */
+    /** Streams at most {@code maxBytes} from S3, aborting the underlying response immediately on overflow. */
+    private static byte[] readBounded(ResponseInputStream<GetObjectResponse> stream, long maxBytes)
+            throws IOException {
+        int initialCapacity = (int) Math.min(Math.max(maxBytes, 0L), 8192L);
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(initialCapacity);
+        byte[] chunk = new byte[8192];
+        long totalRead = 0L;
+        int read;
+        while ((read = stream.read(chunk)) >= 0) {
+            totalRead += read;
+            if (totalRead > maxBytes) {
+                stream.abort();
+                throw JaException.invalidAttachment(
+                        "Stored attachment blob exceeds maxObjectBytes: " + totalRead);
+            }
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    /** Releases internally constructed AWS SDK resources once; leaves caller-owned clients open. */
     @Override
     public void close() {
         if (closed.compareAndSet(false, true) && ownsClient) {
-            s3Client.close();
+            RuntimeException failure = null;
+            try {
+                s3Client.close();
+            } catch (RuntimeException error) {
+                failure = error;
+            }
+            if (ownedHttpClient != null) {
+                try {
+                    ownedHttpClient.close();
+                } catch (RuntimeException error) {
+                    if (failure == null) {
+                        failure = error;
+                    } else {
+                        failure.addSuppressed(error);
+                    }
+                }
+            }
+            if (ownedCredentialsProvider != null) {
+                try {
+                    ownedCredentialsProvider.close();
+                } catch (Exception error) {
+                    RuntimeException wrapped = error instanceof RuntimeException runtime
+                            ? runtime
+                            : new IllegalStateException("Failed to close S3 credentials provider", error);
+                    if (failure == null) {
+                        failure = wrapped;
+                    } else {
+                        failure.addSuppressed(wrapped);
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
         }
     }
 
@@ -418,14 +482,19 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
         return new IllegalStateException(detail);
     }
 
+    private record OwnedClientBundle(
+            S3Client client, SdkHttpClient httpClient, AutoCloseable credentialsProvider) {
+    }
+
     /** Constructs an AWS SDK v2 {@link S3Client} backed by {@link UrlConnectionHttpClient}. */
-    private static S3Client buildClient(S3BlobStoreOptions options) {
+    private static OwnedClientBundle buildClient(S3BlobStoreOptions options) {
         SdkHttpClient httpClient = UrlConnectionHttpClient.builder()
                 .connectionTimeout(options.requestTimeout())
                 .socketTimeout(options.requestTimeout())
                 .build();
+        AwsCredentialsProvider credentialsProvider = null;
         try {
-            AwsCredentialsProvider credentialsProvider = options.hasStaticCredentials()
+            credentialsProvider = options.hasStaticCredentials()
                     ? StaticCredentialsProvider.create(
                             AwsBasicCredentials.create(options.accessKeyId(), options.secretAccessKey()))
                     : DefaultCredentialsProvider.create();
@@ -442,8 +511,18 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
             if (options.endpointOverride() != null) {
                 builder.endpointOverride(options.endpointOverride());
             }
-            return builder.build();
+            AutoCloseable closeableCredentials = credentialsProvider instanceof AutoCloseable closeable
+                    ? closeable
+                    : null;
+            return new OwnedClientBundle(builder.build(), httpClient, closeableCredentials);
         } catch (RuntimeException error) {
+            if (credentialsProvider instanceof AutoCloseable closeable) {
+                try {
+                    closeable.close();
+                } catch (Exception ignored) {
+                    // Best-effort cleanup on construction failure.
+                }
+            }
             httpClient.close();
             String message = error.getMessage() == null
                     ? error.getClass().getSimpleName()

@@ -690,7 +690,7 @@ public final class RequestPlanner {
         }
         try {
             List<ContextContribution> result =
-                    future.get(contributorTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                    future.get(toTimeoutNanos(contributorTimeout), TimeUnit.NANOSECONDS);
             token.throwIfCancelled();
             return result == null ? List.of() : result;
         } catch (CancellationException error) {
@@ -916,6 +916,18 @@ public final class RequestPlanner {
         List<AgentMiddleware> sorted = new ArrayList<>(middlewares);
         sorted.sort(Comparator.comparingInt(AgentMiddleware::order));
         return List.copyOf(sorted);
+    }
+
+    /**
+     * Converts a positive duration to nanoseconds, clamping sub-nanosecond/zero to {@code 1ns} and
+     * overflowing durations to {@link Long#MAX_VALUE} so timeouts never truncate to {@code 0ms}.
+     */
+    private static long toTimeoutNanos(Duration timeout) {
+        try {
+            return Math.max(1L, timeout.toNanos());
+        } catch (ArithmeticException overflow) {
+            return Long.MAX_VALUE;
+        }
     }
 
     /** Validates and normalizes the per-contributor timeout duration. */

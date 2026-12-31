@@ -522,6 +522,11 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         /** Appends one arguments delta to the call identified by item_id. */
         private void appendArguments(JsonObject root) {
             ToolAssembly assembly = requireTool(root);
+            if (assembly.ended) {
+                throw JaException.protocolError(
+                        "Function argument delta arrived after arguments.done for item_id: "
+                                + itemId(root));
+            }
             // P1-05A: Merge any non-blank call_id/name supplied alongside the delta, rejecting
             // conflicts with the identity established by output_item.added.
             mergeIdentity(assembly, root, itemId(root));

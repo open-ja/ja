@@ -242,7 +242,10 @@ class OpenAiChatProtocolAdapterTest {
                 "http://[::ffff:0:127.0.0.1]/a.png",
                 "http://[64:ff9b:1::127.0.0.1]/a.png",
                 "http://2130706433/a.png",
-                "http://0177.0.0.1/a.png");
+                "http://0177.0.0.1/a.png",
+                "http://169.254.169.254.nip.io/a.png",
+                "http://localtest.me/a.png",
+                "http://sub.lvh.me/a.png");
         for (String blocked : blockedUrls) {
             assertThrows(JaException.class,
                     () -> ProtocolMediaGuard.validateRemoteMediaUrl(blocked, remoteAllowed),

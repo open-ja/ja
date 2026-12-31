@@ -177,8 +177,21 @@ public final class ProtocolMediaGuard {
      * @param policy active media security policy
      * @return validated {@link URI}
      */
+    /** Injectable DNS resolver enabling deterministic SSRF tests without live network lookups. */
+    @FunctionalInterface
+    interface HostAddressResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
+
     public static URI validateRemoteMediaUrl(String rawUrl, ProtocolMediaPolicy policy) {
+        return validateRemoteMediaUrl(rawUrl, policy, InetAddress::getAllByName);
+    }
+
+    /** Validates a remote media URL using the supplied {@link HostAddressResolver}. */
+    static URI validateRemoteMediaUrl(
+            String rawUrl, ProtocolMediaPolicy policy, HostAddressResolver resolver) {
         Objects.requireNonNull(policy, "policy");
+        Objects.requireNonNull(resolver, "resolver");
         if (rawUrl == null || rawUrl.isBlank()) {
             throw JaException.invalidArgument("Remote media URL cannot be blank");
         }
@@ -210,7 +223,7 @@ public final class ProtocolMediaGuard {
         if (rawHost == null || rawHost.isBlank()) {
             throw JaException.invalidArgument("Remote media URL must include a host");
         }
-        if (isBlockedHost(rawHost)) {
+        if (isBlockedHost(rawHost, resolver, false)) {
             throw JaException.invalidArgument("Blocked remote media URL host");
         }
         return uri;
@@ -224,8 +237,14 @@ public final class ProtocolMediaGuard {
         return ((maxInlineBytes + 2L) / 3L) * 4L;
     }
 
-    /** Evaluates hostname suffix rules and zero-DNS literal IPv4/IPv6 CIDR blocks. */
+    /** Evaluates hostname suffix rules, literal IP CIDR blocks, and DNS-resolved IP blocks. */
     static boolean isBlockedHost(String rawHost) {
+        return isBlockedHost(rawHost, InetAddress::getAllByName, false);
+    }
+
+    /** Evaluates hostname suffix rules, literal IP blocks, and DNS-resolved addresses. */
+    static boolean isBlockedHost(
+            String rawHost, HostAddressResolver resolver, boolean failClosedOnDnsError) {
         String host = rawHost.strip().toLowerCase(Locale.ROOT);
         if (host.startsWith("[") && host.endsWith("]") && host.length() >= 2) {
             host = host.substring(1, host.length() - 1);
@@ -240,6 +259,13 @@ public final class ProtocolMediaGuard {
                 || host.endsWith(".localhost")
                 || host.endsWith(".local")
                 || host.endsWith(".internal")
+                || host.endsWith(".nip.io")
+                || host.endsWith(".sslip.io")
+                || host.endsWith(".xip.io")
+                || "localtest.me".equals(host)
+                || host.endsWith(".localtest.me")
+                || "lvh.me".equals(host)
+                || host.endsWith(".lvh.me")
                 || "metadata".equals(host)
                 || "metadata.goog".equals(host)
                 || "instance-data".equals(host)) {
@@ -256,7 +282,19 @@ public final class ProtocolMediaGuard {
             }
             return isBlockedIpBytes(ipv4);
         }
-        return false;
+        try {
+            InetAddress[] resolved = resolver.resolve(host);
+            if (resolved != null) {
+                for (InetAddress address : resolved) {
+                    if (address != null && isBlockedIpBytes(address.getAddress())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (UnknownHostException error) {
+            return failClosedOnDnsError;
+        }
     }
 
     /** Parses a bracket-stripped IPv6 literal without DNS and checks restricted CIDR ranges. */

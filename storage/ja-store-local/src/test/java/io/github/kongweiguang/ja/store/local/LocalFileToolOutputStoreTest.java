@@ -125,4 +125,25 @@ class LocalFileToolOutputStoreTest {
         store.close();
         assertThrows(IllegalStateException.class, () -> store.readLines(SESSION_B, refB.outputId(), 1, 5));
     }
+
+    /** Regression test verifying {@code fromIndex + maxLines} never overflows 32-bit int. */
+    @Test
+    void readLinesHandlesIntegerMaxValueWithoutOverflow(@TempDir Path dir) {
+        try (LocalFileToolOutputStore store =
+                new LocalFileToolOutputStore(dir.resolve("tool-outputs"), FIXED_CLOCK)) {
+            StringBuilder content = new StringBuilder();
+            for (int i = 1; i <= 12; i++) {
+                if (i > 1) {
+                    content.append('\n');
+                }
+                content.append("line-").append(i);
+            }
+            StoredToolOutputRef ref = store.save(SESSION_A, "run-1", "call-1", "shell", content.toString());
+            ToolOutputSlice slice = store.readLines(SESSION_A, ref.outputId(), 10, Integer.MAX_VALUE).orElseThrow();
+            assertEquals("line-10\nline-11\nline-12", slice.content());
+            assertEquals(10, slice.startLine());
+            assertEquals(12, slice.endLine());
+            assertFalse(slice.truncated());
+        }
+    }
 }

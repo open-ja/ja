@@ -127,7 +127,7 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
                     outputId, "", 0, 0, lines.size(), loaded.totalBytes(), false, 0));
         }
         int fromIndex = startLine - 1;
-        int toIndex = Math.min(lines.size(), fromIndex + maxLines);
+        int toIndex = (int) Math.min((long) lines.size(), (long) fromIndex + (long) maxLines);
         String sliceText = String.join("\n", lines.subList(fromIndex, toIndex));
         boolean truncated = toIndex < lines.size();
         return Optional.of(new ToolOutputSlice(

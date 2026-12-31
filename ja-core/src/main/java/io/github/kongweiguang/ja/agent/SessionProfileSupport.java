@@ -64,6 +64,20 @@ final class SessionProfileSupport {
             SessionSnapshot header,
             SuspensionBatch openSuspension,
             RunKey runKey) {
+        return validateRecovery(stored, checkpoint, header, openSuspension, runKey, false);
+    }
+
+    /**
+     * Validates recovery while optionally allowing a {@code PAUSED} run when authorized by an
+     * unconsumed durable {@code RESUME} command.
+     */
+    RecoveryValidationResult validateRecovery(
+            StoredRun stored,
+            RunCheckpoint checkpoint,
+            SessionSnapshot header,
+            SuspensionBatch openSuspension,
+            RunKey runKey,
+            boolean hasPendingResume) {
         String expectedFingerprint = checkpoint != null
                 && checkpoint.output().contractFingerprint() != null
                 ? checkpoint.output().contractFingerprint()
@@ -74,7 +88,8 @@ final class SessionProfileSupport {
                 header,
                 stored.revision(),
                 openSuspension,
-                contractId -> resolveContractForRecovery(runKey, contractId, expectedFingerprint));
+                contractId -> resolveContractForRecovery(runKey, contractId, expectedFingerprint),
+                hasPendingResume);
     }
 
     /** Resolves a registered contract matching the expected fingerprint before falling back to pinned handles. */

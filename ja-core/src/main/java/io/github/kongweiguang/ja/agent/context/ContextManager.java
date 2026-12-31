@@ -318,7 +318,7 @@ public final class ContextManager {
 
         long attachmentTokens = 0L;
         for (SessionEntry entry : effectiveEntries) {
-            attachmentTokens = Math.addExact(
+            attachmentTokens = safeAdd(
                     attachmentTokens, ContextProjection.estimateAttachmentTokens(entry, estimator));
         }
 

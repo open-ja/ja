@@ -488,13 +488,15 @@ public final class ToolBatchExecutor {
         CancellationTokenSource batchCancellation = new CancellationTokenSource();
         AutoCloseable parentReg = cancellation.onCancel(
                 () -> batchCancellation.cancel(cancellation.reason()));
-        try (ExecutorService executor = new ThreadPoolExecutor(
+        ExecutorService executor = new ThreadPoolExecutor(
                 0,
                 poolSize,
                 1L,
                 TimeUnit.SECONDS,
                 new SynchronousQueue<>(),
-                new NamedVirtualThreadFactory("ja-tool-" + runKey.runId() + "-"))) {
+                new NamedVirtualThreadFactory("ja-tool-" + runKey.runId() + "-"));
+        boolean failFastShutdown = false;
+        try {
             ExecutorCompletionService<CompletedCall> completionService =
                     new ExecutorCompletionService<>(executor);
             List<Future<CompletedCall>> futures = new ArrayList<>(plans.size());
@@ -525,6 +527,7 @@ public final class ToolBatchExecutor {
                     future = completionService.take();
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
+                    failFastShutdown = true;
                     batchCancellation.cancel("Interrupted while awaiting parallel tool batch");
                     for (Future<CompletedCall> pending : futures) {
                         pending.cancel(true);
@@ -537,6 +540,7 @@ public final class ToolBatchExecutor {
                             runKey, plan, future, batchCancellation, batchAbortedByFence, events, lifecycle));
                 } catch (IntentFenceLostException | IntentPersistenceException | SessionConflictException error) {
                     fatalAbort = error;
+                    failFastShutdown = true;
                     batchAbortedByFence.set(true);
                     batchCancellation.cancel(abortReason(error));
                     for (Future<CompletedCall> pending : futures) {
@@ -545,6 +549,7 @@ public final class ToolBatchExecutor {
                     break;
                 } catch (JaException error) {
                     if (error.errorCode() != JaErrorCode.BUDGET_EXCEEDED) {
+                        failFastShutdown = true;
                         throw error;
                     }
                     if (budgetExceededErrors.isEmpty()) {
@@ -564,6 +569,26 @@ public final class ToolBatchExecutor {
             }
             return completed;
         } finally {
+            if (failFastShutdown) {
+                // Fail fast on fence loss/interruption rather than hanging indefinitely in executor.close().
+                executor.shutdownNow();
+                try {
+                    executor.awaitTermination(250L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            } else {
+                executor.shutdown();
+                try {
+                    boolean terminated = false;
+                    while (!terminated) {
+                        terminated = executor.awaitTermination(1L, TimeUnit.MINUTES);
+                    }
+                } catch (InterruptedException ignored) {
+                    executor.shutdownNow();
+                    Thread.currentThread().interrupt();
+                }
+            }
             closeQuietly(parentReg, "parent cancellation registration");
             batchCancellation.close();
         }
@@ -1014,9 +1039,14 @@ public final class ToolBatchExecutor {
                             }
                         });
                 invokeThread.set(started);
+                long waitStartNanos = System.nanoTime();
+                long initialTimeoutNanos = timeoutNanos(initialTimeout);
                 Duration invocationTimeout = invocationTimeoutReady.get(
-                        timeoutNanos(initialTimeout), TimeUnit.NANOSECONDS);
-                rawResult = outcome.get(timeoutNanos(invocationTimeout), TimeUnit.NANOSECONDS);
+                        initialTimeoutNanos, TimeUnit.NANOSECONDS);
+                long elapsedNanos = Math.max(0L, System.nanoTime() - waitStartNanos);
+                long invocationTimeoutNanos = timeoutNanos(invocationTimeout);
+                long remainingNanos = Math.max(0L, invocationTimeoutNanos - elapsedNanos);
+                rawResult = outcome.get(remainingNanos, TimeUnit.NANOSECONDS);
                 closedBeforeInvoke = executionGate.compareAndSet(
                         GATE_PENDING, GATE_CLOSED_BEFORE_INVOKE);
                 wonGate = closedBeforeInvoke || executionGate.compareAndSet(

@@ -94,6 +94,7 @@ final class AiSdkStreamSession implements WireTranslationSession {
     private StopReason lastStopReason;
 
     private final Map<Integer, ToolInputState> activeToolInputsByIndex = new LinkedHashMap<>();
+    private final Map<Integer, StringBuilder> deferredToolArgsByIndex = new LinkedHashMap<>();
     private final Set<String> toolInputStarted = new LinkedHashSet<>();
     private final Set<String> toolInputAvailableEmitted = new LinkedHashSet<>();
     private final Set<String> emittedSuspensionBatches = new LinkedHashSet<>();
@@ -364,6 +365,7 @@ final class AiSdkStreamSession implements WireTranslationSession {
         ensureStarted(frames);
         closeOpenPartsAndStep(frames);
         activeToolInputsByIndex.clear();
+        deferredToolArgsByIndex.clear();
         contentEmittedInTurn = false;
         lastStopReason = null;
         turnUsageAccumulated = false;
@@ -464,6 +466,12 @@ final class AiSdkStreamSession implements WireTranslationSession {
             AssistantMessageEvent.ToolCallStart start, List<WireFrame> frames) {
         closeActiveReasoning(frames);
         closeActiveText(frames);
+        if (start.toolCallId() == null || start.toolCallId().isBlank()
+                || start.toolName() == null || start.toolName().isBlank()) {
+            deferredToolArgsByIndex.computeIfAbsent(
+                    start.contentIndex(), ignored -> new StringBuilder());
+            return;
+        }
         activeToolInputsByIndex.put(
                 start.contentIndex(), new ToolInputState(start.toolCallId(), start.toolName()));
         ensureToolInputStarted(start.toolCallId(), start.toolName(), frames);
@@ -477,20 +485,37 @@ final class AiSdkStreamSession implements WireTranslationSession {
         ToolInputState state = activeToolInputsByIndex.get(delta.contentIndex());
         if (state == null) {
             ToolCall resolved = resolveToolCallAt(delta.partial().content(), delta.contentIndex());
-            if (resolved != null) {
+            if (resolved != null && resolved.id() != null && !resolved.id().isBlank()
+                    && resolved.name() != null && !resolved.name().isBlank()) {
                 state = new ToolInputState(resolved.id(), resolved.name());
                 activeToolInputsByIndex.put(delta.contentIndex(), state);
                 ensureToolInputStarted(state.toolCallId, state.toolName, frames);
+            } else if (!delta.delta().isEmpty()) {
+                deferredToolArgsByIndex.computeIfAbsent(
+                        delta.contentIndex(), ignored -> new StringBuilder()).append(delta.delta());
+                return;
             }
         }
-        if (state != null && !delta.delta().isEmpty()) {
-            contentEmittedInTurn = true;
-            anyContentEmitted = true;
-            frames.add(partFrame(JsonObject.builder()
-                    .put("type", "tool-input-delta")
-                    .put("toolCallId", state.toolCallId)
-                    .put("inputTextDelta", delta.delta())
-                    .build()));
+        if (state != null) {
+            StringBuilder deferred = deferredToolArgsByIndex.remove(delta.contentIndex());
+            if (deferred != null && !deferred.isEmpty()) {
+                contentEmittedInTurn = true;
+                anyContentEmitted = true;
+                frames.add(partFrame(JsonObject.builder()
+                        .put("type", "tool-input-delta")
+                        .put("toolCallId", state.toolCallId)
+                        .put("inputTextDelta", deferred.toString())
+                        .build()));
+            }
+            if (!delta.delta().isEmpty()) {
+                contentEmittedInTurn = true;
+                anyContentEmitted = true;
+                frames.add(partFrame(JsonObject.builder()
+                        .put("type", "tool-input-delta")
+                        .put("toolCallId", state.toolCallId)
+                        .put("inputTextDelta", delta.delta())
+                        .build()));
+            }
         }
     }
 
@@ -498,9 +523,19 @@ final class AiSdkStreamSession implements WireTranslationSession {
     private void handleToolCallEnd(
             AssistantMessageEvent.ToolCallEnd end, List<WireFrame> frames) {
         ToolCall toolCall = end.toolCall();
+        StringBuilder deferred = deferredToolArgsByIndex.remove(end.contentIndex());
         closeActiveReasoning(frames);
         closeActiveText(frames);
         ensureToolInputStarted(toolCall.id(), toolCall.name(), frames);
+        if (deferred != null && !deferred.isEmpty()) {
+            contentEmittedInTurn = true;
+            anyContentEmitted = true;
+            frames.add(partFrame(JsonObject.builder()
+                    .put("type", "tool-input-delta")
+                    .put("toolCallId", toolCall.id())
+                    .put("inputTextDelta", deferred.toString())
+                    .build()));
+        }
         ensureToolInputAvailable(toolCall.id(), toolCall.name(), toolCall.arguments(), frames);
         activeToolInputsByIndex.remove(end.contentIndex());
     }
@@ -944,6 +979,7 @@ final class AiSdkStreamSession implements WireTranslationSession {
             }
         }
         activeToolInputsByIndex.clear();
+        deferredToolArgsByIndex.clear();
     }
 
     /** Closes open reasoning/text/tool-input parts and any open turn step before terminal parts. */

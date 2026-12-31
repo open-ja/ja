@@ -89,6 +89,7 @@ final class AgUiStreamSession implements WireTranslationSession {
     private boolean anyContentEmitted;
 
     private final Map<Integer, String> contentIndexToToolCallId = new LinkedHashMap<>();
+    private final Map<Integer, StringBuilder> deferredToolArgsByIndex = new LinkedHashMap<>();
     private final Set<String> openToolCallIds = new LinkedHashSet<>();
     private final Set<String> closedToolCallIds = new LinkedHashSet<>();
     private final Set<String> knownToolCallIds = new LinkedHashSet<>();
@@ -342,6 +343,7 @@ final class AgUiStreamSession implements WireTranslationSession {
         ensureRunStarted(frames);
         closeAllOpenBlocksAndStep(frames);
         contentIndexToToolCallId.clear();
+        deferredToolArgsByIndex.clear();
         lastParentMessageId = null;
         contentEmittedInTurn = false;
         currentTurnIndex = event.turnIndex();
@@ -443,6 +445,12 @@ final class AgUiStreamSession implements WireTranslationSession {
             AssistantMessageEvent.ToolCallStart start, List<WireFrame> frames) {
         closeOpenReasoning(frames);
         closeOpenText(frames);
+        if (start.toolCallId() == null || start.toolCallId().isBlank()
+                || start.toolName() == null || start.toolName().isBlank()) {
+            deferredToolArgsByIndex.computeIfAbsent(
+                    start.contentIndex(), ignored -> new StringBuilder());
+            return;
+        }
         contentIndexToToolCallId.put(start.contentIndex(), start.toolCallId());
         ensureToolCallStarted(start.toolCallId(), start.toolName(), frames);
     }
@@ -456,12 +464,27 @@ final class AgUiStreamSession implements WireTranslationSession {
         String toolCallId = contentIndexToToolCallId.get(delta.contentIndex());
         String toolName = resolved == null ? "tool" : resolved.name();
         if (toolCallId == null) {
-            toolCallId = resolved != null
-                    ? resolved.id()
-                    : "tc-" + currentTurnIndex + "-" + draftEpoch + "-" + delta.contentIndex();
+            if (resolved == null || resolved.id() == null || resolved.id().isBlank()) {
+                if (!delta.delta().isEmpty()) {
+                    deferredToolArgsByIndex.computeIfAbsent(
+                            delta.contentIndex(), ignored -> new StringBuilder()).append(delta.delta());
+                }
+                return;
+            }
+            toolCallId = resolved.id();
             contentIndexToToolCallId.put(delta.contentIndex(), toolCallId);
         }
         ensureToolCallStarted(toolCallId, toolName, frames);
+        StringBuilder deferred = deferredToolArgsByIndex.remove(delta.contentIndex());
+        if (deferred != null && !deferred.isEmpty()) {
+            toolCallArgsEmitted.add(toolCallId);
+            frames.add(eventFrame(JsonObject.builder()
+                    .put("type", "TOOL_CALL_ARGS")
+                    .put("toolCallId", toolCallId)
+                    .put("delta", deferred.toString())
+                    .put("timestamp", nowMillis())
+                    .build()));
+        }
         if (!delta.delta().isEmpty()) {
             toolCallArgsEmitted.add(toolCallId);
             frames.add(eventFrame(JsonObject.builder()
@@ -477,22 +500,26 @@ final class AgUiStreamSession implements WireTranslationSession {
     private void handleToolCallEnd(
             AssistantMessageEvent.ToolCallEnd end, List<WireFrame> frames) {
         ToolCall toolCall = end.toolCall();
+        StringBuilder deferred = deferredToolArgsByIndex.remove(end.contentIndex());
         contentIndexToToolCallId.put(end.contentIndex(), toolCall.id());
         if (!knownToolCallIds.contains(toolCall.id())) {
             closeOpenReasoning(frames);
             closeOpenText(frames);
             ensureToolCallStarted(toolCall.id(), toolCall.name(), frames);
         }
-        if (!closedToolCallIds.contains(toolCall.id())
-                && !toolCallArgsEmitted.contains(toolCall.id())
-                && !toolCall.arguments().fields().isEmpty()) {
-            toolCallArgsEmitted.add(toolCall.id());
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "TOOL_CALL_ARGS")
-                    .put("toolCallId", toolCall.id())
-                    .put("delta", codec.toJson(toolCall.arguments()))
-                    .put("timestamp", nowMillis())
-                    .build()));
+        if (!closedToolCallIds.contains(toolCall.id()) && !toolCallArgsEmitted.contains(toolCall.id())) {
+            String args = deferred != null && !deferred.isEmpty()
+                    ? deferred.toString()
+                    : (!toolCall.arguments().fields().isEmpty() ? codec.toJson(toolCall.arguments()) : null);
+            if (args != null) {
+                toolCallArgsEmitted.add(toolCall.id());
+                frames.add(eventFrame(JsonObject.builder()
+                        .put("type", "TOOL_CALL_ARGS")
+                        .put("toolCallId", toolCall.id())
+                        .put("delta", args)
+                        .put("timestamp", nowMillis())
+                        .build()));
+            }
         }
         closeToolCall(toolCall.id(), frames);
     }
@@ -505,6 +532,7 @@ final class AgUiStreamSession implements WireTranslationSession {
         ensureRunStarted(frames);
         closeOpenBlocks(frames);
         contentIndexToToolCallId.clear();
+        deferredToolArgsByIndex.clear();
         draftEpoch++;
         lastParentMessageId = null;
         contentEmittedInTurn = false;

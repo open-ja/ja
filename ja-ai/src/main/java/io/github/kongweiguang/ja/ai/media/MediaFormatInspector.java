@@ -32,6 +32,7 @@ import java.util.zip.CRC32;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
@@ -58,6 +59,25 @@ public final class MediaFormatInspector {
 
     private static final int MAX_IMAGE_DIMENSION = 16_384;
     private static final long MAX_IMAGE_PIXELS = 64_000_000L;
+    private static final long MAX_DECODED_BUFFER_PIXELS = 4_000_000L;
+    /** RFC 9649 Section 4.2.2 2D backward-reference distance lookup table (120 (dx, dy) entries). */
+    private static final int[][] VP8L_DISTANCE_MAP = {
+        {0, 1}, {1, 0}, {1, 1}, {-1, 1}, {0, 2}, {2, 0}, {1, 2}, {-1, 2},
+        {2, 1}, {-2, 1}, {2, 2}, {-2, 2}, {0, 3}, {3, 0}, {1, 3}, {-1, 3},
+        {3, 1}, {-3, 1}, {2, 3}, {-2, 3}, {3, 2}, {-3, 2}, {0, 4}, {4, 0},
+        {1, 4}, {-1, 4}, {4, 1}, {-4, 1}, {3, 3}, {-3, 3}, {2, 4}, {-2, 4},
+        {4, 2}, {-4, 2}, {0, 5}, {3, 4}, {-3, 4}, {4, 3}, {-4, 3}, {5, 0},
+        {1, 5}, {-1, 5}, {5, 1}, {-5, 1}, {2, 5}, {-2, 5}, {5, 2}, {-5, 2},
+        {4, 4}, {-4, 4}, {3, 5}, {-3, 5}, {5, 3}, {-5, 3}, {0, 6}, {6, 0},
+        {1, 6}, {-1, 6}, {6, 1}, {-6, 1}, {2, 6}, {-2, 6}, {6, 2}, {-6, 2},
+        {4, 5}, {-4, 5}, {5, 4}, {-5, 4}, {3, 6}, {-3, 6}, {6, 3}, {-6, 3},
+        {0, 7}, {7, 0}, {1, 7}, {-1, 7}, {5, 5}, {-5, 5}, {7, 1}, {-7, 1},
+        {4, 6}, {-4, 6}, {6, 4}, {-6, 4}, {2, 7}, {-2, 7}, {7, 2}, {-7, 2},
+        {3, 7}, {-3, 7}, {7, 3}, {-7, 3}, {5, 6}, {-5, 6}, {6, 5}, {-6, 5},
+        {8, 0}, {4, 7}, {-4, 7}, {7, 4}, {-7, 4}, {8, 1}, {8, 2}, {6, 6},
+        {-6, 6}, {8, 3}, {5, 7}, {-5, 7}, {7, 5}, {-7, 5}, {8, 4}, {6, 7},
+        {-6, 7}, {7, 6}, {-7, 6}, {8, 5}, {7, 7}, {-7, 7}, {8, 6}, {8, 7}
+    };
     private static final int MAX_PDF_PAGES = 500;
     private static final int MAX_PDF_XREF_ENTRIES = 1_000_000;
     private static final int MAX_PDF_PAGE_TREE_NODES = 10_000;
@@ -753,11 +773,25 @@ public final class MediaFormatInspector {
                     throw JaException.invalidAttachment(
                             format + " image dimensions are inconsistent");
                 }
-                BufferedImage image = reader.read(0);
+                long totalPixels = (long) decodedWidth * (long) decodedHeight;
+                BufferedImage image;
+                if (totalPixels > MAX_DECODED_BUFFER_PIXELS) {
+                    // Subsample oversized rasters so entropy validation catches corrupt streams
+                    // without allocating up to 256 MB BufferedImages on heap.
+                    int subsample = Math.max(
+                            2, (int) Math.ceil(Math.sqrt((double) totalPixels / MAX_DECODED_BUFFER_PIXELS)));
+                    ImageReadParam param = reader.getDefaultReadParam();
+                    param.setSourceSubsampling(subsample, subsample, 0, 0);
+                    image = reader.read(0, param);
+                } else {
+                    image = reader.read(0);
+                }
                 if (image == null) {
                     throw JaException.invalidAttachment(format + " image frame cannot be decoded");
                 }
-                validateDimensions(format, image.getWidth(), image.getHeight());
+                if (totalPixels <= MAX_DECODED_BUFFER_PIXELS) {
+                    validateDimensions(format, image.getWidth(), image.getHeight());
+                }
                 if (!warnings.isEmpty()) {
                     throw JaException.invalidAttachment(format + " image bitstream is corrupt");
                 }
@@ -1080,7 +1114,7 @@ public final class MediaFormatInspector {
             throw JaException.invalidAttachment(
                     "Attachment is not a valid PDF document: missing PDF header");
         }
-        if (containsPdfNameToken(data, PDF_ENCRYPT_TOKEN)) {
+        if (containsPdfNameTokenOutsideStreams(data, PDF_ENCRYPT_TOKEN)) {
             throw JaException.invalidAttachment("Encrypted PDF attachments are not supported");
         }
         int startxrefPosition = lastIndexOfPdfKeyword(data, PDF_STARTXREF);
@@ -1109,6 +1143,7 @@ public final class MediaFormatInspector {
         }
         int xrefPosition = (int) xrefOffset;
         Map<Long, Long> objectOffsets = new HashMap<>();
+        Map<Long, PdfCompressedObjectRef> compressedObjects = new HashMap<>();
         PdfDictionary trailerDictionary;
         if (isPdfKeywordAt(data, xrefPosition, "xref")) {
             trailerDictionary = parseClassicXref(data, xrefPosition, objectOffsets);
@@ -1129,15 +1164,15 @@ public final class MediaFormatInspector {
                 throw JaException.invalidAttachment(
                         "PDF startxref object is not a cross-reference stream");
             }
-            validateXrefStream(data, trailerDictionary, objectOffsets);
+            validateXrefStream(data, trailerDictionary, objectOffsets, compressedObjects);
         }
         PdfRef rootReference = findPdfNameReference(data, trailerDictionary, "/Root");
         if (rootReference == null) {
             throw JaException.invalidAttachment(
                     "PDF trailer or xref stream dictionary is missing a valid /Root reference");
         }
-        PdfDictionary catalog = resolvePdfObject(
-                data, rootReference, objectOffsets, true);
+        PdfObjectResolver resolver = new PdfObjectResolver(data, objectOffsets, compressedObjects);
+        PdfDictionary catalog = resolver.resolveDictionary(rootReference);
         if (!pdfDictionaryHasNameValue(data, catalog, "/Type", "/Catalog")) {
             throw JaException.invalidAttachment(
                     "PDF document is missing a valid /Type /Catalog object");
@@ -1147,27 +1182,41 @@ public final class MediaFormatInspector {
             throw JaException.invalidAttachment(
                     "PDF catalog is missing a valid /Pages reference");
         }
-        validatePdfPageTree(data, pagesReference, objectOffsets);
+        validatePdfPageTree(data, pagesReference, resolver);
     }
 
     /**
      * Validates an xref stream dictionary and its bounded decoded entries.
      *
-     * <p>The required {@code /Size}, three {@code /W} entry widths, stream line ending, declared
-     * {@code /Length}, filter, clean decompression, and exact decoded row count are checked before
-     * any object offsets are trusted. This replaces the previous keyword-only check.
+     * <p>Supports {@code /Index} subsections, PNG row predictors under {@code /DecodeParms}, and
+     * type-2 compressed object stream references ({@code /ObjStm}) in addition to classic type-1
+     * byte offsets so PDF 1.5+ files from modern exporters validate cleanly.
      */
     private static void validateXrefStream(
-            byte[] data, PdfDictionary dictionary, Map<Long, Long> objectOffsets) {
+            byte[] data,
+            PdfDictionary dictionary,
+            Map<Long, Long> objectOffsets,
+            Map<Long, PdfCompressedObjectRef> compressedObjects) {
         Long size = findPdfNameInteger(data, dictionary, "/Size");
         if (size == null || size <= 0 || size > MAX_PDF_XREF_ENTRIES) {
             throw JaException.invalidAttachment("PDF xref stream has an invalid /Size");
         }
         int[] widths = parseXrefWidths(data, dictionary);
         int entryWidth = widths[0] + widths[1] + widths[2];
+        long[] indexPairs = parseXrefIndex(data, dictionary, size);
+        long entryCount = 0L;
+        for (int i = 1; i < indexPairs.length; i += 2) {
+            entryCount = Math.addExact(entryCount, indexPairs[i]);
+        }
+        if (entryCount <= 0 || entryCount > MAX_PDF_XREF_ENTRIES) {
+            throw JaException.invalidAttachment("PDF xref stream entry count is invalid");
+        }
+        int predictor = findPdfXrefPredictor(data, dictionary);
+        boolean hasPngPredictor = predictor >= 10 && predictor <= 15;
+        int rowWidth = hasPngPredictor ? entryWidth + 1 : entryWidth;
         long expectedDecoded;
         try {
-            expectedDecoded = Math.multiplyExact(size, (long) entryWidth);
+            expectedDecoded = Math.multiplyExact(entryCount, (long) rowWidth);
         } catch (ArithmeticException error) {
             throw JaException.invalidAttachment("PDF xref stream size overflows");
         }
@@ -1195,40 +1244,300 @@ public final class MediaFormatInspector {
             throw JaException.invalidAttachment("PDF xref stream is missing its endstream marker");
         }
         String filter = findPdfFilterName(data, dictionary);
-        byte[] decoded;
+        byte[] rawDecoded;
         if (filter == null) {
-            decoded = Arrays.copyOfRange(data, dataStart, dataEnd);
+            rawDecoded = Arrays.copyOfRange(data, dataStart, dataEnd);
         } else if ("FlateDecode".equals(filter) || "Fl".equals(filter)) {
-            decoded = inflatePdfStream(data, dataStart, dataEnd, expectedDecoded);
+            rawDecoded = inflatePdfStream(data, dataStart, dataEnd, expectedDecoded);
         } else {
             throw JaException.invalidAttachment(
                     "PDF xref stream uses an unsupported filter");
         }
-        if (decoded.length != expectedDecoded) {
+        if (rawDecoded.length != expectedDecoded) {
             throw JaException.invalidAttachment(
                     "PDF xref stream decoded size does not match /Size and /W");
         }
-        for (long objectNumber = 0; objectNumber < size; objectNumber++) {
-            int rowOffset = (int) (objectNumber * entryWidth);
-            long type = widths[0] == 0
-                    ? 1
-                    : readUIntBE(decoded, rowOffset, widths[0]);
-            int fieldOffset = rowOffset + widths[0];
-            long secondField = readUIntBE(decoded, fieldOffset, widths[1]);
-            fieldOffset += widths[1];
-            long thirdField = readUIntBE(decoded, fieldOffset, widths[2]);
-            if (type == 1) {
-                if (secondField <= 0 || secondField >= data.length) {
-                    throw JaException.invalidAttachment(
-                            "PDF xref stream entry offset is out of bounds");
+        byte[] decoded = hasPngPredictor
+                ? decodePngPredictor(rawDecoded, (int) entryCount, entryWidth)
+                : rawDecoded;
+        int rowIndex = 0;
+        for (int pair = 0; pair < indexPairs.length; pair += 2) {
+            long firstObject = indexPairs[pair];
+            long subsectionCount = indexPairs[pair + 1];
+            for (long offset = 0; offset < subsectionCount; offset++, rowIndex++) {
+                long objectNumber = firstObject + offset;
+                int rowOffset = rowIndex * entryWidth;
+                long type = widths[0] == 0
+                        ? 1
+                        : readUIntBE(decoded, rowOffset, widths[0]);
+                int fieldOffset = rowOffset + widths[0];
+                long secondField = readUIntBE(decoded, fieldOffset, widths[1]);
+                fieldOffset += widths[1];
+                long thirdField = readUIntBE(decoded, fieldOffset, widths[2]);
+                if (type == 1) {
+                    if (secondField <= 0 || secondField >= data.length) {
+                        throw JaException.invalidAttachment(
+                                "PDF xref stream entry offset is out of bounds");
+                    }
+                    objectOffsets.put(objectNumber, secondField);
+                } else if (type == 2) {
+                    if (secondField < 0 || thirdField < 0) {
+                        throw JaException.invalidAttachment("PDF xref stream entry fields are invalid");
+                    }
+                    compressedObjects.put(objectNumber, new PdfCompressedObjectRef(secondField, (int) thirdField));
+                } else if (type != 0) {
+                    throw JaException.invalidAttachment("PDF xref stream entry type is invalid");
+                } else if (thirdField < 0) {
+                    throw JaException.invalidAttachment("PDF xref stream entry fields are invalid");
                 }
-                objectOffsets.put(objectNumber, secondField);
-            } else if (type != 0 && type != 2) {
-                throw JaException.invalidAttachment("PDF xref stream entry type is invalid");
-            } else if ((type == 0 && thirdField < 0) || (type == 2 && secondField < 0)) {
-                throw JaException.invalidAttachment("PDF xref stream entry fields are invalid");
             }
         }
+    }
+
+    /** Parses optional xref stream {@code /Index} subsection pairs, defaulting to {@code [0, size]}. */
+    private static long[] parseXrefIndex(byte[] data, PdfDictionary dictionary, long size) {
+        int valuePosition = findPdfNameInRange(data, dictionary.start(), dictionary.end(), "/Index");
+        if (valuePosition < 0) {
+            return new long[] {0L, size};
+        }
+        int position = skipPdfWhitespaceAndComments(data, valuePosition);
+        if (position >= dictionary.end() || data[position] != '[') {
+            throw JaException.invalidAttachment("PDF xref stream /Index value is not an array");
+        }
+        int arrayEnd = findPdfArrayEnd(data, position);
+        int limit = arrayEnd - 1;
+        int cursor = position + 1;
+        List<Long> values = new ArrayList<>();
+        while (true) {
+            cursor = skipPdfWhitespaceAndComments(data, cursor);
+            if (cursor >= limit) {
+                break;
+            }
+            PdfNumber num = parsePdfUnsignedNumber(data, cursor, limit);
+            if (num == null) {
+                throw JaException.invalidAttachment("PDF xref stream /Index entry is invalid");
+            }
+            values.add(num.value());
+            cursor = num.end();
+        }
+        if (values.isEmpty() || (values.size() & 1) != 0) {
+            throw JaException.invalidAttachment("PDF xref stream /Index must contain pairs");
+        }
+        long[] result = new long[values.size()];
+        for (int i = 0; i < values.size(); i++) {
+            result[i] = values.get(i);
+        }
+        return result;
+    }
+
+    /** Extracts optional {@code /DecodeParms /Predictor} integer from an xref stream dictionary. */
+    private static int findPdfXrefPredictor(byte[] data, PdfDictionary dictionary) {
+        int parmsPos = findPdfNameInRange(
+                data, dictionary.start(), dictionary.end(), "/DecodeParms");
+        if (parmsPos < 0) {
+            return 1;
+        }
+        int position = skipPdfWhitespaceAndComments(data, parmsPos);
+        if (position >= dictionary.end() || !matchesAscii(data, position, "<<")) {
+            return 1;
+        }
+        PdfDictionary parms = new PdfDictionary(position, findPdfDictionaryEnd(data, position));
+        Long predictor = findPdfNameInteger(data, parms, "/Predictor");
+        if (predictor == null) {
+            return 1;
+        }
+        int value = predictor.intValue();
+        if (value != 1 && (value < 10 || value > 15)) {
+            throw JaException.invalidAttachment("PDF xref stream uses unsupported /Predictor");
+        }
+        return value;
+    }
+
+    /** Applies PNG row unfiltering (filter types 0–4) to a decoded xref stream payload. */
+    private static byte[] decodePngPredictor(byte[] input, int rows, int rowBytes) {
+        byte[] output = new byte[rows * rowBytes];
+        int stride = rowBytes + 1;
+        for (int row = 0; row < rows; row++) {
+            int inStart = row * stride;
+            int outStart = row * rowBytes;
+            int prevStart = outStart - rowBytes;
+            int filter = input[inStart] & 0xFF;
+            for (int col = 0; col < rowBytes; col++) {
+                int raw = input[inStart + 1 + col] & 0xFF;
+                int left = col > 0 ? output[outStart + col - 1] & 0xFF : 0;
+                int up = row > 0 ? output[prevStart + col] & 0xFF : 0;
+                int upLeft = (row > 0 && col > 0) ? output[prevStart + col - 1] & 0xFF : 0;
+                int value = switch (filter) {
+                    case 0 -> raw;
+                    case 1 -> raw + left;
+                    case 2 -> raw + up;
+                    case 3 -> raw + ((left + up) >>> 1);
+                    case 4 -> raw + paethPredictor(left, up, upLeft);
+                    default -> throw JaException.invalidAttachment(
+                            "PDF xref stream PNG predictor filter byte is invalid");
+                };
+                output[outStart + col] = (byte) (value & 0xFF);
+            }
+        }
+        return output;
+    }
+
+    /** Standard PNG Paeth predictor used by PDF {@code /Predictor 12–15} xref streams. */
+    private static int paethPredictor(int a, int b, int c) {
+        int p = a + b - c;
+        int pa = Math.abs(p - a);
+        int pb = Math.abs(p - b);
+        int pc = Math.abs(p - c);
+        if (pa <= pb && pa <= pc) {
+            return a;
+        }
+        return pb <= pc ? b : c;
+    }
+
+    private record PdfCompressedObjectRef(long objectStreamNumber, int indexInStream) {
+    }
+
+    /** Resolves both direct/indirect xref objects and type-2 objects inside {@code /ObjStm}. */
+    private static final class PdfObjectResolver {
+        private final byte[] fileData;
+        private final Map<Long, Long> objectOffsets;
+        private final Map<Long, PdfCompressedObjectRef> compressedObjects;
+        private final Map<Long, byte[]> inflatedStreams = new HashMap<>();
+
+        private PdfObjectResolver(
+                byte[] fileData,
+                Map<Long, Long> objectOffsets,
+                Map<Long, PdfCompressedObjectRef> compressedObjects) {
+            this.fileData = fileData;
+            this.objectOffsets = objectOffsets;
+            this.compressedObjects = compressedObjects;
+        }
+
+        private PdfResolvedObject resolve(PdfRef reference) {
+            Long offset = objectOffsets.get(reference.number());
+            if (offset != null) {
+                int start = findPdfObjectStart(fileData, reference, objectOffsets, true);
+                return new PdfResolvedObject(fileData, start);
+            }
+            PdfCompressedObjectRef compressed = compressedObjects.get(reference.number());
+            if (compressed == null) {
+                throw JaException.invalidAttachment(
+                        "PDF object reference is missing from the xref table");
+            }
+            byte[] streamBytes = loadObjectStream(compressed.objectStreamNumber());
+            int start = locateCompressedObject(streamBytes, reference.number(), compressed.indexInStream());
+            return new PdfResolvedObject(streamBytes, start);
+        }
+
+        private PdfDictionary resolveDictionary(PdfRef reference) {
+            PdfResolvedObject resolved = resolve(reference);
+            return parsePdfObjectDictionary(resolved.source(), resolved.offset());
+        }
+
+        private byte[] loadObjectStream(long objStmNumber) {
+            byte[] cached = inflatedStreams.get(objStmNumber);
+            if (cached != null) {
+                return cached;
+            }
+            Long stmOffset = objectOffsets.get(objStmNumber);
+            if (stmOffset == null) {
+                throw JaException.invalidAttachment(
+                        "PDF /ObjStm container object is missing from the xref table");
+            }
+            PdfObjectHeader header = parsePdfObjectHeaderAt(fileData, stmOffset.intValue());
+            if (header == null || header.number() != objStmNumber) {
+                throw JaException.invalidAttachment("PDF /ObjStm object header is invalid");
+            }
+            PdfDictionary dict = parsePdfObjectDictionary(fileData, header.afterKeyword());
+            if (!pdfDictionaryHasNameValue(fileData, dict, "/Type", "/ObjStm")) {
+                throw JaException.invalidAttachment("PDF compressed object container is not /ObjStm");
+            }
+            long length = findPdfStreamLength(fileData, dict, objectOffsets);
+            int streamPos = skipPdfWhitespaceAndComments(fileData, dict.end());
+            if (!isPdfKeywordAt(fileData, streamPos, "stream")) {
+                throw JaException.invalidAttachment("PDF /ObjStm is missing stream keyword");
+            }
+            int dataStart = pdfStreamDataStart(fileData, streamPos + 6);
+            long dataEnd = (long) dataStart + length;
+            if (length <= 0 || dataEnd > fileData.length) {
+                throw JaException.invalidAttachment("PDF /ObjStm stream length is invalid");
+            }
+            String filter = findPdfFilterName(fileData, dict);
+            byte[] decoded;
+            if (filter == null) {
+                decoded = Arrays.copyOfRange(fileData, dataStart, (int) dataEnd);
+            } else if ("FlateDecode".equals(filter) || "Fl".equals(filter)) {
+                decoded = inflatePdfStream(
+                        fileData, dataStart, (int) dataEnd, MAX_PDF_XREF_STREAM_DECODED_BYTES);
+            } else {
+                throw JaException.invalidAttachment("PDF /ObjStm uses an unsupported filter");
+            }
+            Long first = findPdfNameInteger(fileData, dict, "/First");
+            Long count = findPdfNameInteger(fileData, dict, "/N");
+            if (first == null || count == null || first < 0 || first > decoded.length || count <= 0) {
+                throw JaException.invalidAttachment("PDF /ObjStm header metadata is invalid");
+            }
+            byte[] packed = new byte[8 + decoded.length];
+            writeIntBE(packed, 0, first.intValue());
+            writeIntBE(packed, 4, count.intValue());
+            System.arraycopy(decoded, 0, packed, 8, decoded.length);
+            inflatedStreams.put(objStmNumber, packed);
+            return packed;
+        }
+
+        private int locateCompressedObject(byte[] packed, long expectedObjNum, int expectedIndex) {
+            int first = readIntBE(packed, 0);
+            int count = readIntBE(packed, 4);
+            int bodyOffset = 8;
+            if (expectedIndex < 0 || expectedIndex >= count) {
+                throw JaException.invalidAttachment("PDF /ObjStm index is out of bounds");
+            }
+            int cursor = bodyOffset;
+            int headerLimit = bodyOffset + first;
+            for (int i = 0; i < count; i++) {
+                cursor = skipPdfWhitespaceAndComments(packed, cursor);
+                PdfNumber objNum = parsePdfUnsignedNumber(packed, cursor, headerLimit);
+                if (objNum == null) {
+                    throw JaException.invalidAttachment("PDF /ObjStm index table is malformed");
+                }
+                cursor = skipPdfWhitespaceAndComments(packed, objNum.end());
+                PdfNumber relOffset = parsePdfUnsignedNumber(packed, cursor, headerLimit);
+                if (relOffset == null) {
+                    throw JaException.invalidAttachment("PDF /ObjStm index offset is malformed");
+                }
+                cursor = relOffset.end();
+                if (i == expectedIndex) {
+                    if (objNum.value() != expectedObjNum) {
+                        throw JaException.invalidAttachment(
+                                "PDF /ObjStm object number does not match xref entry");
+                    }
+                    int start = bodyOffset + first + (int) relOffset.value();
+                    if (start < bodyOffset + first || start >= packed.length) {
+                        throw JaException.invalidAttachment(
+                                "PDF /ObjStm object offset is out of bounds");
+                    }
+                    return start;
+                }
+            }
+            throw JaException.invalidAttachment("PDF object not found inside /ObjStm");
+        }
+
+        private static void writeIntBE(byte[] target, int offset, int value) {
+            target[offset] = (byte) ((value >>> 24) & 0xFF);
+            target[offset + 1] = (byte) ((value >>> 16) & 0xFF);
+            target[offset + 2] = (byte) ((value >>> 8) & 0xFF);
+            target[offset + 3] = (byte) (value & 0xFF);
+        }
+
+        private static int readIntBE(byte[] source, int offset) {
+            return ((source[offset] & 0xFF) << 24)
+                    | ((source[offset + 1] & 0xFF) << 16)
+                    | ((source[offset + 2] & 0xFF) << 8)
+                    | (source[offset + 3] & 0xFF);
+        }
+    }
+
+    private record PdfResolvedObject(byte[] source, int offset) {
     }
 
     /** Parses and validates the three bounded entry widths from an xref stream /W array. */
@@ -1456,8 +1765,8 @@ public final class MediaFormatInspector {
      * depth, node, and page limits.
      */
     private static int validatePdfPageTree(
-            byte[] data, PdfRef pagesReference, Map<Long, Long> objectOffsets) {
-        PdfPageTreeWalker walker = new PdfPageTreeWalker(data, objectOffsets);
+            byte[] data, PdfRef pagesReference, PdfObjectResolver resolver) {
+        PdfPageTreeWalker walker = new PdfPageTreeWalker(resolver);
         int total = walker.visit(pagesReference, 0);
         if (total < 1) {
             throw JaException.invalidAttachment("PDF page tree contains no pages");
@@ -1467,15 +1776,13 @@ public final class MediaFormatInspector {
 
     /** Recursive bounded page-tree walker with cycle detection and actual leaf counting. */
     private static final class PdfPageTreeWalker {
-        private final byte[] data;
-        private final Map<Long, Long> objectOffsets;
+        private final PdfObjectResolver resolver;
         private final Set<Long> visited = new HashSet<>();
         private int visitedNodes;
 
-        /** Creates a walker sharing the parsed xref offset map. */
-        private PdfPageTreeWalker(byte[] data, Map<Long, Long> objectOffsets) {
-            this.data = data;
-            this.objectOffsets = objectOffsets;
+        /** Creates a walker sharing the parsed xref/object-stream resolver. */
+        private PdfPageTreeWalker(PdfObjectResolver resolver) {
+            this.resolver = resolver;
         }
 
         /** Validates one page-tree node and returns its actual reachable leaf page count. */
@@ -1492,31 +1799,32 @@ public final class MediaFormatInspector {
                 throw JaException.invalidAttachment(
                         "PDF page tree exceeds its bounded node limit");
             }
-            int objectStart = findPdfObjectStart(
-                    data, reference, objectOffsets, true);
-            int valueStart = skipPdfWhitespaceAndComments(data, objectStart);
-            if (!matchesAscii(data, valueStart, "<<")) {
+            PdfResolvedObject resolved = resolver.resolve(reference);
+            byte[] src = resolved.source();
+            int valueStart = skipPdfWhitespaceAndComments(src, resolved.offset());
+            if (!matchesAscii(src, valueStart, "<<")) {
                 throw JaException.invalidAttachment(
                         "PDF page tree object is missing a dictionary");
             }
             PdfDictionary dictionary =
-                    new PdfDictionary(valueStart, findPdfDictionaryEnd(data, valueStart));
-            if (pdfDictionaryHasNameValue(data, dictionary, "/Type", "/Pages")) {
-                Long declaredCount = findPdfNameInteger(data, dictionary, "/Count");
+                    new PdfDictionary(valueStart, findPdfDictionaryEnd(src, valueStart));
+            if (pdfDictionaryHasNameValue(src, dictionary, "/Type", "/Pages")) {
+                Long declaredCount = findPdfNameInteger(src, dictionary, "/Count");
                 if (declaredCount == null || declaredCount < 0) {
                     throw JaException.invalidAttachment(
                             "PDF pages object is missing a valid /Count");
                 }
-                PdfRange kids = findPdfKidsRange(data, dictionary);
+                PdfResolvedRange kids = findPdfKidsRange(src, dictionary);
+                byte[] kidsSrc = kids.source();
                 int actual = 0;
                 int cursor = kids.start() + 1;
                 int limit = kids.end() - 1;
                 while (true) {
-                    cursor = skipPdfWhitespaceAndComments(data, cursor);
+                    cursor = skipPdfWhitespaceAndComments(kidsSrc, cursor);
                     if (cursor >= limit) {
                         break;
                     }
-                    PdfRefToken child = parsePdfRefToken(data, cursor, limit);
+                    PdfRefToken child = parsePdfRefToken(kidsSrc, cursor, limit);
                     if (child == null) {
                         throw JaException.invalidAttachment(
                                 "PDF pages /Kids contains an invalid reference");
@@ -1535,7 +1843,7 @@ public final class MediaFormatInspector {
                 }
                 return actual;
             }
-            if (pdfDictionaryHasNameValue(data, dictionary, "/Type", "/Page")) {
+            if (pdfDictionaryHasNameValue(src, dictionary, "/Type", "/Page")) {
                 return 1;
             }
             throw JaException.invalidAttachment(
@@ -1543,29 +1851,32 @@ public final class MediaFormatInspector {
         }
 
         /** Resolves an inline or indirect /Kids array for one /Pages node. */
-        private PdfRange findPdfKidsRange(byte[] data, PdfDictionary dictionary) {
+        private PdfResolvedRange findPdfKidsRange(byte[] src, PdfDictionary dictionary) {
             int valuePosition = findPdfNameInRange(
-                    data, dictionary.start(), dictionary.end(), "/Kids");
+                    src, dictionary.start(), dictionary.end(), "/Kids");
             if (valuePosition < 0) {
                 throw JaException.invalidAttachment("PDF pages object is missing its /Kids array");
             }
-            int position = skipPdfWhitespaceAndComments(data, valuePosition);
-            if (position < data.length && data[position] == '[') {
-                return new PdfRange(position, findPdfArrayEnd(data, position));
+            int position = skipPdfWhitespaceAndComments(src, valuePosition);
+            if (position < src.length && src[position] == '[') {
+                return new PdfResolvedRange(src, position, findPdfArrayEnd(src, position));
             }
-            PdfRefToken reference = parsePdfRefToken(data, position, dictionary.end());
+            PdfRefToken reference = parsePdfRefToken(src, position, dictionary.end());
             if (reference == null) {
                 throw JaException.invalidAttachment("PDF pages /Kids reference is malformed");
             }
-            int objectStart = findPdfObjectStart(
-                    data, reference.reference(), objectOffsets, true);
-            int arrayStart = skipPdfWhitespaceAndComments(data, objectStart);
-            if (arrayStart >= data.length || data[arrayStart] != '[') {
+            PdfResolvedObject resolved = resolver.resolve(reference.reference());
+            byte[] arraySrc = resolved.source();
+            int arrayStart = skipPdfWhitespaceAndComments(arraySrc, resolved.offset());
+            if (arrayStart >= arraySrc.length || arraySrc[arrayStart] != '[') {
                 throw JaException.invalidAttachment(
                         "PDF pages /Kids target is not an array");
             }
-            return new PdfRange(arrayStart, findPdfArrayEnd(data, arrayStart));
+            return new PdfResolvedRange(arraySrc, arrayStart, findPdfArrayEnd(arraySrc, arrayStart));
         }
+    }
+
+    private record PdfResolvedRange(byte[] source, int start, int end) {
     }
 
     /** Parses a classic xref table into object offsets and returns its bounded trailer dictionary. */
@@ -2047,22 +2358,49 @@ public final class MediaFormatInspector {
         return false;
     }
 
-    /** Scans PDF name tokens for a complete name such as /Encrypt. */
-    private static boolean containsPdfNameToken(byte[] data, byte[] token) {
-        for (int index = 0; index + token.length <= data.length; index++) {
-            if (!matches(data, index, token)) {
-                continue;
+    /**
+     * Scans PDF name tokens outside {@code stream ... endstream} bodies so literal text such as
+     * {@code "/Encrypt"} inside a document content stream is never falsely rejected as encrypted.
+     */
+    private static boolean containsPdfNameTokenOutsideStreams(byte[] data, byte[] token) {
+        int index = 0;
+        while (index + token.length <= data.length) {
+            if (isPdfKeywordAt(data, index, "stream")
+                    && (index == 0 || !isPdfRegular(data[index - 1]))) {
+                int afterKeyword = index + 6;
+                if (afterKeyword < data.length
+                        && (data[afterKeyword] == '\n' || data[afterKeyword] == '\r')) {
+                    int endStream = indexOfPdfKeyword(data, afterKeyword, "endstream");
+                    if (endStream >= 0) {
+                        index = endStream + 9;
+                        continue;
+                    }
+                    break;
+                }
             }
-            if (index > 0 && isPdfRegular(data[index - 1])) {
-                continue;
+            if (matches(data, index, token)
+                    && (index == 0 || !isPdfRegular(data[index - 1]))
+                    && (index + token.length >= data.length
+                            || !isPdfRegular(data[index + token.length]))) {
+                return true;
             }
-            int after = index + token.length;
-            if (after < data.length && isPdfRegular(data[after])) {
-                continue;
-            }
-            return true;
+            index++;
         }
         return false;
+    }
+
+    /** Finds the next occurrence of a standalone PDF keyword starting at {@code from}. */
+    private static int indexOfPdfKeyword(byte[] data, int from, String keyword) {
+        byte[] bytes = keyword.getBytes(StandardCharsets.US_ASCII);
+        for (int index = Math.max(0, from); index + bytes.length <= data.length; index++) {
+            if (matches(data, index, bytes)
+                    && (index == 0 || !isPdfRegular(data[index - 1]))
+                    && (index + bytes.length >= data.length
+                            || !isPdfRegular(data[index + bytes.length]))) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     /** Skips PDF whitespace without treating the %%EOF marker as a comment. */
@@ -2507,7 +2845,8 @@ public final class MediaFormatInspector {
                 } else if (green < GREEN_BASE_ALPHABET) {
                     int length = readPrefixValue(green - GREEN_LITERALS);
                     int distanceSymbol = trees[base + 4].readSymbol(reader);
-                    int distance = readPrefixValue(distanceSymbol);
+                    int planeCode = readPrefixValue(distanceSymbol);
+                    int distance = decodeVp8lPlaneDistance(planeCode, width);
                     if (distance <= 0 || distance > position) {
                         throw JaException.invalidAttachment(
                                 "WebP VP8L backward distance is invalid");
@@ -2534,6 +2873,19 @@ public final class MediaFormatInspector {
                 }
             }
             return pixels;
+        }
+
+        /** Translates an RFC 9649 VP8L plane code into a 1D backward pixel distance. */
+        private static int decodeVp8lPlaneDistance(int planeCode, int imageWidth) {
+            if (planeCode <= 0) {
+                return -1;
+            }
+            if (planeCode > VP8L_DISTANCE_MAP.length) {
+                return planeCode - VP8L_DISTANCE_MAP.length;
+            }
+            int[] offset = VP8L_DISTANCE_MAP[planeCode - 1];
+            int dist = offset[0] + offset[1] * imageWidth;
+            return Math.max(1, dist);
         }
 
         /** Reads one of the five prefix-code trees for the next Huffman group. */

@@ -68,6 +68,7 @@ final class OpenAiChatStreamSession implements WireTranslationSession {
     private final long createdEpochSec;
     private final Map<Integer, Integer> toolIndexByContentIndex = new LinkedHashMap<>();
     private final Set<Integer> toolArgsEmittedByContentIndex = new LinkedHashSet<>();
+    private final Map<Integer, StringBuilder> deferredToolArgsByContentIndex = new LinkedHashMap<>();
 
     private String modelId;
     private int nextToolIndex;
@@ -310,6 +311,12 @@ final class OpenAiChatStreamSession implements WireTranslationSession {
                         newDeltaBuilder().put("reasoning_content", d.delta()).build()));
             }
             case AssistantMessageEvent.ToolCallStart d -> {
+                if (d.toolCallId() == null || d.toolCallId().isBlank()
+                        || d.toolName() == null || d.toolName().isBlank()) {
+                    deferredToolArgsByContentIndex.computeIfAbsent(
+                            d.contentIndex(), ignored -> new StringBuilder());
+                    yield List.of();
+                }
                 int openAiIndex = nextToolIndex++;
                 toolIndexByContentIndex.put(d.contentIndex(), openAiIndex);
                 toolArgsEmittedByContentIndex.remove(d.contentIndex());
@@ -334,9 +341,9 @@ final class OpenAiChatStreamSession implements WireTranslationSession {
                 }
                 Integer openAiIndex = toolIndexByContentIndex.get(d.contentIndex());
                 if (openAiIndex == null) {
-                    openAiIndex = nextToolIndex++;
-                    toolIndexByContentIndex.put(d.contentIndex(), openAiIndex);
-                    turnHasToolCalls = true;
+                    deferredToolArgsByContentIndex.computeIfAbsent(
+                            d.contentIndex(), ignored -> new StringBuilder()).append(d.delta());
+                    yield List.of();
                 }
                 toolArgsEmittedByContentIndex.add(d.contentIndex());
                 contentEmittedInTurn = true;
@@ -374,7 +381,10 @@ final class OpenAiChatStreamSession implements WireTranslationSession {
             return List.of();
         }
         ToolCall toolCall = end.toolCall();
-        String encodedArgs = encodeToolArguments(toolCall);
+        StringBuilder deferred = deferredToolArgsByContentIndex.remove(end.contentIndex());
+        String encodedArgs = deferred != null && !deferred.isEmpty()
+                ? deferred.toString()
+                : encodeToolArguments(toolCall);
         Integer existingIndex = toolIndexByContentIndex.get(end.contentIndex());
         toolArgsEmittedByContentIndex.add(end.contentIndex());
         contentEmittedInTurn = true;
@@ -609,6 +619,7 @@ final class OpenAiChatStreamSession implements WireTranslationSession {
     private void resetTurnState() {
         toolIndexByContentIndex.clear();
         toolArgsEmittedByContentIndex.clear();
+        deferredToolArgsByContentIndex.clear();
         turnHasToolCalls = false;
         contentEmittedInTurn = false;
         lastStopReason = null;

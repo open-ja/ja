@@ -9,6 +9,8 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
+import io.github.kongweiguang.ja.agent.store.RunCommand;
+import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.SessionStore;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
@@ -319,8 +321,11 @@ public final class RunRecoveryScanner implements AutoCloseable {
                                 ? suspensionStore.findBatch(run.key(), checkpoint.batchId()).orElse(null)
                                 : suspensionStore.findOpen(run.key()).orElse(null))
                         : null;
-                RecoveryValidationResult validation =
-                        recoveryValidator.validate(run, checkpoint, sessionOpt.get(), openSuspension);
+                List<RunCommand> pendingResumes = run.state() == RunState.PAUSED
+                        ? runExecutionStore.pollPendingCommands(run.key(), RunCommandKind.RESUME, 16)
+                        : List.of();
+                RecoveryValidationResult validation = recoveryValidator.validate(
+                        run, checkpoint, sessionOpt.get(), openSuspension, !pendingResumes.isEmpty());
                 if (validation instanceof RecoveryValidationResult.Rejected rejected) {
                     if (rejected.terminal() && isSupersededByActiveOrAdvancedRun(run)) {
                         return Outcome.SKIPPED;
@@ -348,6 +353,13 @@ public final class RunRecoveryScanner implements AutoCloseable {
                         run.key(), ownerId, claimNow, claimNow.plus(leaseDuration));
                 if (claimed.isEmpty()) {
                     return Outcome.SKIPPED;
+                }
+                if (!pendingResumes.isEmpty()) {
+                    List<String> resumeIds = pendingResumes.stream()
+                            .map(RunCommand::commandId)
+                            .toList();
+                    runExecutionStore.markCommandsConsumed(
+                            run.key(), claimed.get(), resumeIds, claimNow);
                 }
                 claimHandler.accept(run.key(), claimed.get(), permit);
                 permitTransferred = true;

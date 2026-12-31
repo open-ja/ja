@@ -371,6 +371,7 @@ public final class JsonlAgentStore implements AgentStore {
                 writeLog(path, List.of(
                         SessionStoreJson.sessionLine(header),
                         SessionStoreJson.toJson(entriesLine.build())));
+                cleanupAttachmentBackups(written);
             } catch (RuntimeException error) {
                 rollbackAttachments(written, error);
                 throw error;
@@ -402,6 +403,7 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.result().checkpoint(),
                         delta.journalEvents());
                 writeLog(path, append(log.lines(), line));
+                cleanupAttachmentBackups(written);
             } catch (RuntimeException error) {
                 rollbackAttachments(written, error);
                 throw error;
@@ -581,6 +583,7 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.consumedCommandIds(),
                         delta.result().run().updatedAt());
                 writeLog(path, append(log.lines(), line));
+                cleanupAttachmentBackups(written);
             } catch (RuntimeException error) {
                 rollbackAttachments(written, error);
                 throw error;
@@ -806,6 +809,7 @@ public final class JsonlAgentStore implements AgentStore {
                                     admission.initialCheckpoint(),
                                     built.journalEvents()));
                     writeLog(childPath, lines);
+                    cleanupAttachmentBackups(written);
                 } catch (RuntimeException error) {
                     rollbackAttachments(written, error);
                     throw error;
@@ -1552,6 +1556,7 @@ public final class JsonlAgentStore implements AgentStore {
         Path attachmentDir = attachmentDirectory(sessionPath);
         boolean directoryExisted = Files.exists(attachmentDir);
         List<Path> createdFiles = new ArrayList<>();
+        Map<Path, Path> overwrittenBackups = new LinkedHashMap<>();
         try {
             if (!directoryExisted) {
                 Files.createDirectories(attachmentDir);
@@ -1564,6 +1569,11 @@ public final class JsonlAgentStore implements AgentStore {
                 String attachmentId = requireSafeAttachmentId(attachment.reference().attachmentId());
                 Path target = attachmentFile(sessionPath, attachmentId);
                 boolean existed = Files.exists(target);
+                if (existed && !overwrittenBackups.containsKey(target)) {
+                    Path backup = Files.createTempFile(attachmentDir, "att-", ".bak");
+                    Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                    overwrittenBackups.put(target, backup);
+                }
                 Path temporary = null;
                 try {
                     temporary = Files.createTempFile(attachmentDir, "att-", ".tmp");
@@ -1582,25 +1592,64 @@ public final class JsonlAgentStore implements AgentStore {
                     createdFiles.add(target);
                 }
             }
-            return new AttachmentWrite(attachmentDir, !directoryExisted, List.copyOf(createdFiles));
+            return new AttachmentWrite(
+                    attachmentDir,
+                    !directoryExisted,
+                    List.copyOf(createdFiles),
+                    Map.copyOf(overwrittenBackups));
         } catch (IOException error) {
             rollbackAttachments(
-                    new AttachmentWrite(attachmentDir, !directoryExisted, List.copyOf(createdFiles)),
+                    new AttachmentWrite(
+                            attachmentDir,
+                            !directoryExisted,
+                            List.copyOf(createdFiles),
+                            Map.copyOf(overwrittenBackups)),
                     error);
             throw new SessionStorageException(
                     "Cannot write attachment payload for session file: " + sessionPath, error);
         } catch (RuntimeException error) {
             rollbackAttachments(
-                    new AttachmentWrite(attachmentDir, !directoryExisted, List.copyOf(createdFiles)),
+                    new AttachmentWrite(
+                            attachmentDir,
+                            !directoryExisted,
+                            List.copyOf(createdFiles),
+                            Map.copyOf(overwrittenBackups)),
                     error);
             throw error;
         }
     }
 
-    /** Removes newly written attachments only when failure happened before atomic log rename. */
+    /** Removes backup copies after the JSONL log rename publishes the new attachment state. */
+    private void cleanupAttachmentBackups(AttachmentWrite written) {
+        if (written == null || written.overwrittenBackups().isEmpty()) {
+            return;
+        }
+        for (Path backup : written.overwrittenBackups().values()) {
+            try {
+                Files.deleteIfExists(backup);
+            } catch (IOException cleanupError) {
+                LOGGER.warn("Failed to delete attachment backup file {}", backup, cleanupError);
+            }
+        }
+    }
+
+    /** Removes newly written attachments and restores overwritten backups when failure precedes log rename. */
     private void rollbackAttachments(AttachmentWrite written, Exception failure) {
         if (written == null || written.directory() == null || causedByPostRenameFailure(failure)) {
+            cleanupAttachmentBackups(written);
             return;
+        }
+        for (Map.Entry<Path, Path> entry : written.overwrittenBackups().entrySet()) {
+            try {
+                moveAtomically(entry.getValue(), entry.getKey());
+            } catch (IOException restoreError) {
+                LOGGER.warn("Failed to restore overwritten attachment file {}", entry.getKey(), restoreError);
+                try {
+                    Files.deleteIfExists(entry.getValue());
+                } catch (IOException ignored) {
+                    // Best-effort cleanup of failed backup restore.
+                }
+            }
         }
         for (Path file : written.createdFiles()) {
             try {
@@ -1880,9 +1929,13 @@ public final class JsonlAgentStore implements AgentStore {
     private record Log(SessionState state, List<String> lines) {
     }
 
-    private record AttachmentWrite(Path directory, boolean directoryCreated, List<Path> createdFiles) {
+    private record AttachmentWrite(
+            Path directory,
+            boolean directoryCreated,
+            List<Path> createdFiles,
+            Map<Path, Path> overwrittenBackups) {
         private static AttachmentWrite none() {
-            return new AttachmentWrite(null, false, List.of());
+            return new AttachmentWrite(null, false, List.of(), Map.of());
         }
     }
 }

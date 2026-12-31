@@ -104,14 +104,16 @@ final class JdbcTransactions {
             Throwable failure = null;
             boolean committed = false;
             try {
+                // Raise isolation before beginning the transaction so drivers like MySQL/PostgreSQL
+                // never reject setTransactionIsolation inside an active snapshot transaction.
+                if (shouldRaiseToRepeatableRead(connection, originalIsolation)) {
+                    connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    isolationChanged = true;
+                }
                 connection.setAutoCommit(false);
                 if (!originalReadOnly) {
                     connection.setReadOnly(true);
                     readOnlyChanged = true;
-                }
-                if (shouldRaiseToRepeatableRead(connection, originalIsolation)) {
-                    connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-                    isolationChanged = true;
                 }
                 T result = work.run(connection);
                 connection.commit();

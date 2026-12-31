@@ -206,7 +206,28 @@ public final class RecoveryValidator {
             SessionSnapshot session,
             SuspensionBatch openSuspension) {
         Objects.requireNonNull(run, "run");
-        return validate(run, checkpoint, session, run.revision(), openSuspension);
+        return validate(run, checkpoint, session, run.revision(), openSuspension, false);
+    }
+
+    /**
+     * Validates recovery eligibility using the stored run's current revision, allowing a
+     * {@link RunState#PAUSED} run when an unconsumed durable {@code RESUME} command authorizes it.
+     */
+    public RecoveryValidationResult validate(
+            StoredRun run,
+            RunCheckpoint checkpoint,
+            SessionSnapshot session,
+            SuspensionBatch openSuspension,
+            boolean hasPendingResume) {
+        Objects.requireNonNull(run, "run");
+        return validate(
+                run,
+                checkpoint,
+                session,
+                run.revision(),
+                openSuspension,
+                contractResolver,
+                hasPendingResume);
     }
 
     /** Validates recovery eligibility against an explicit expected revision before claiming. */
@@ -216,7 +237,26 @@ public final class RecoveryValidator {
             SessionSnapshot session,
             long expectedRevision,
             SuspensionBatch openSuspension) {
-        return validate(run, checkpoint, session, expectedRevision, openSuspension, contractResolver);
+        return validate(
+                run, checkpoint, session, expectedRevision, openSuspension, contractResolver, false);
+    }
+
+    /** Validates recovery eligibility against an explicit revision with explicit resume flag. */
+    public RecoveryValidationResult validate(
+            StoredRun run,
+            RunCheckpoint checkpoint,
+            SessionSnapshot session,
+            long expectedRevision,
+            SuspensionBatch openSuspension,
+            boolean hasPendingResume) {
+        return validate(
+                run,
+                checkpoint,
+                session,
+                expectedRevision,
+                openSuspension,
+                contractResolver,
+                hasPendingResume);
     }
 
     /**
@@ -232,13 +272,35 @@ public final class RecoveryValidator {
             long expectedRevision,
             SuspensionBatch openSuspension,
             Function<String, Optional<OutputContract<?>>> effectiveContractResolver) {
+        return validate(
+                run,
+                checkpoint,
+                session,
+                expectedRevision,
+                openSuspension,
+                effectiveContractResolver,
+                false);
+    }
+
+    /**
+     * Validates recovery with both a live-handle contract fallback and explicit durable
+     * {@code RESUME} authorization for paused runs.
+     */
+    public RecoveryValidationResult validate(
+            StoredRun run,
+            RunCheckpoint checkpoint,
+            SessionSnapshot session,
+            long expectedRevision,
+            SuspensionBatch openSuspension,
+            Function<String, Optional<OutputContract<?>>> effectiveContractResolver,
+            boolean hasPendingResume) {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(effectiveContractResolver, "effectiveContractResolver");
         if (expectedRevision < 0L) {
             return rejected("INVALID_REVISION", "Expected revision must be non-negative", true);
         }
-        RecoveryValidationResult stateResult = validateState(run, openSuspension);
+        RecoveryValidationResult stateResult = validateState(run, openSuspension, hasPendingResume);
         if (stateResult != null) {
             return stateResult;
         }
@@ -303,7 +365,7 @@ public final class RecoveryValidator {
 
     /** Allows recoverable non-terminal states and validates suspended batch readiness. */
     private static RecoveryValidationResult validateState(
-            StoredRun run, SuspensionBatch openSuspension) {
+            StoredRun run, SuspensionBatch openSuspension, boolean hasPendingResume) {
         RunState state = run.state();
         if (state.isTerminal()) {
             return rejected(
@@ -314,10 +376,12 @@ public final class RecoveryValidator {
         return switch (state) {
             case ACCEPTED, RUNNING, CANCEL_REQUESTED -> null;
             case SUSPENDED -> validateSuspendedBatch(openSuspension);
-            case PAUSED -> rejected(
-                    "RUN_PAUSED",
-                    "Run is paused; automatic recovery is blocked until resumed explicitly",
-                    false);
+            case PAUSED -> hasPendingResume
+                    ? null
+                    : rejected(
+                            "RUN_PAUSED",
+                            "Run is paused; automatic recovery is blocked until resumed explicitly",
+                            false);
             case OUTCOME_UNKNOWN -> rejected(
                     "RUN_OUTCOME_UNKNOWN",
                     "Run has unknown side-effect outcome; automatic recovery is blocked",

@@ -16,7 +16,9 @@ import io.github.kongweiguang.ja.agent.tool.StoredToolOutputRef;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.net.URI;
@@ -34,7 +36,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.core.ResponseBytes;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
@@ -94,6 +97,22 @@ class S3AttachmentBlobStoreTest {
             assertEquals(Optional.empty(), store.get(SESSION_A, key));
             // Second delete is idempotent.
             store.delete(SESSION_A, key);
+        }
+    }
+
+    /** Verifies oversized S3 responses abort the stream immediately without buffering past limit. */
+    @Test
+    void getAbortsStreamWhenActualBytesExceedMaxObjectBytes() {
+        InMemoryS3Stub stub = new InMemoryS3Stub();
+        S3BlobStoreOptions options = S3BlobStoreOptions.builder("test-bucket")
+                .maxObjectBytes(1024L)
+                .build();
+        byte[] payload = "ok".getBytes(StandardCharsets.UTF_8);
+        AttachmentRef ref = refFor("att-big.bin", "application/octet-stream", payload);
+        try (S3AttachmentBlobStore store = new S3AttachmentBlobStore(stub.client(), options)) {
+            String key = store.put(SESSION_A, ref, payload);
+            stub.contentLengthOverride = 2048L;
+            assertThrows(JaException.class, () -> store.get(SESSION_A, key));
         }
     }
 
@@ -443,7 +462,7 @@ class S3AttachmentBlobStoreTest {
         S3Client client() {
             InvocationHandler handler = (proxy, method, args) -> switch (method.getName()) {
                 case "putObject" -> handlePut((PutObjectRequest) args[0], (RequestBody) args[1]);
-                case "getObjectAsBytes" -> handleGet((GetObjectRequest) args[0]);
+                case "getObject" -> handleGet((GetObjectRequest) args[0]);
                 case "deleteObject" -> handleDelete((DeleteObjectRequest) args[0]);
                 case "listObjectsV2" -> handleList((ListObjectsV2Request) args[0]);
                 case "deleteObjects" -> handleDeleteObjects((DeleteObjectsRequest) args[0]);
@@ -475,7 +494,7 @@ class S3AttachmentBlobStoreTest {
             return PutObjectResponse.builder().build();
         }
 
-        private ResponseBytes<GetObjectResponse> handleGet(GetObjectRequest request) {
+        private ResponseInputStream<GetObjectResponse> handleGet(GetObjectRequest request) {
             if (throw404OnGet) {
                 throw S3Exception.builder().statusCode(404).message("Not Found").build();
             }
@@ -488,7 +507,8 @@ class S3AttachmentBlobStoreTest {
                     .contentLength(contentLengthOverride != null ? contentLengthOverride : (long) stored.bytes.length)
                     .metadata(stored.metadata)
                     .build();
-            return ResponseBytes.fromByteArray(response, stored.bytes.clone());
+            InputStream stream = new ByteArrayInputStream(stored.bytes.clone());
+            return new ResponseInputStream<>(response, AbortableInputStream.create(stream));
         }
 
         private DeleteObjectResponse handleDelete(DeleteObjectRequest request) {

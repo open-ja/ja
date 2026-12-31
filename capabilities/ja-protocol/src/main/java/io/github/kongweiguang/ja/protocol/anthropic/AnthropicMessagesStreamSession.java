@@ -28,7 +28,9 @@ import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import io.github.kongweiguang.ja.protocol.ProtocolJournalSupport;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -59,8 +61,10 @@ final class AnthropicMessagesStreamSession implements WireTranslationSession {
     private int nextBlockIndex;
     private OpenBlockKind openBlockKind = OpenBlockKind.NONE;
     private int openBlockIndex = -1;
+    private int openToolContentIndex = -1;
     private String openToolCallId;
     private boolean openToolHasDelta;
+    private final Map<Integer, PendingToolBlock> pendingToolsByContentIndex = new LinkedHashMap<>();
     private boolean turnHasToolUse;
     private boolean openToolSuspension;
     private boolean contentEmittedInTurn;
@@ -370,25 +374,65 @@ final class AnthropicMessagesStreamSession implements WireTranslationSession {
             return;
         }
         if (delta instanceof AssistantMessageEvent.ToolCallStart toolStart) {
+            int contentIndex = toolStart.contentIndex();
+            String id = toolStart.toolCallId();
+            String name = toolStart.toolName();
+            if (isBlank(id) || isBlank(name)) {
+                // Defer opening until non-blank identity arrives so blank placeholder chunks
+                // never emit duplicate tool_use blocks.
+                pendingToolsByContentIndex.put(
+                        contentIndex, new PendingToolBlock(id, name, new StringBuilder()));
+                return;
+            }
+            if (openBlockKind == OpenBlockKind.TOOL_USE && openToolContentIndex != contentIndex) {
+                // Interleaved parallel tool call: buffer until the currently open block closes.
+                pendingToolsByContentIndex.put(
+                        contentIndex, new PendingToolBlock(id, name, new StringBuilder()));
+                return;
+            }
             ensureMessageStarted(frames);
-            openToolBlock(toolStart.toolCallId(), toolStart.toolName(), frames);
+            openToolBlock(id, name, frames);
+            openToolContentIndex = contentIndex;
             return;
         }
         if (delta instanceof AssistantMessageEvent.ToolCallDelta toolDelta) {
-            if (openBlockKind == OpenBlockKind.TOOL_USE && !toolDelta.delta().isEmpty()) {
+            if (toolDelta.delta().isEmpty()) {
+                return;
+            }
+            int contentIndex = toolDelta.contentIndex();
+            if (openBlockKind == OpenBlockKind.TOOL_USE && openToolContentIndex == contentIndex) {
                 openToolHasDelta = true;
                 emitInputJsonDelta(toolDelta.delta(), frames);
+                return;
             }
+            PendingToolBlock pending = pendingToolsByContentIndex.computeIfAbsent(
+                    contentIndex, ignored -> new PendingToolBlock(null, null, new StringBuilder()));
+            pending.arguments.append(toolDelta.delta());
             return;
         }
         if (delta instanceof AssistantMessageEvent.ToolCallEnd toolEnd) {
             ToolCall call = toolEnd.toolCall();
+            int contentIndex = toolEnd.contentIndex();
+            PendingToolBlock pending = pendingToolsByContentIndex.remove(contentIndex);
             ensureMessageStarted(frames);
+            if (openBlockKind == OpenBlockKind.TOOL_USE
+                    && openToolContentIndex == contentIndex
+                    && Objects.equals(openToolCallId, call.id())) {
+                if (!openToolHasDelta && call.arguments().size() > 0) {
+                    emitInputJsonDelta(codec.toJson(call.arguments()), frames);
+                }
+                closeOpenBlock(frames);
+                return;
+            }
             if (openBlockKind != OpenBlockKind.TOOL_USE
                     || !Objects.equals(openToolCallId, call.id())) {
                 openToolBlock(call.id(), call.name(), frames);
+                openToolContentIndex = contentIndex;
             }
-            if (!openToolHasDelta && call.arguments().size() > 0) {
+            if (pending != null && !pending.arguments.isEmpty()) {
+                openToolHasDelta = true;
+                emitInputJsonDelta(pending.arguments.toString(), frames);
+            } else if (!openToolHasDelta && call.arguments().size() > 0) {
                 emitInputJsonDelta(codec.toJson(call.arguments()), frames);
             }
             closeOpenBlock(frames);
@@ -618,6 +662,7 @@ final class AnthropicMessagesStreamSession implements WireTranslationSession {
         frames.add(WireFrame.of("content_block_stop", codec.toJson(payload)));
         openBlockKind = OpenBlockKind.NONE;
         openBlockIndex = -1;
+        openToolContentIndex = -1;
         openToolCallId = null;
         openToolHasDelta = false;
     }
@@ -717,6 +762,7 @@ final class AnthropicMessagesStreamSession implements WireTranslationSession {
         rawStopReason = null;
         contentEmittedInTurn = false;
         turnUsageAccumulated = false;
+        pendingToolsByContentIndex.clear();
     }
 
     /** Checks persisted open suspension batch for pending tool/external-call items. */
@@ -801,5 +847,13 @@ final class AnthropicMessagesStreamSession implements WireTranslationSession {
         THINKING,
         TEXT,
         TOOL_USE
+    }
+
+    /** Buffered state for deferred or interleaved parallel tool calls awaiting wire emission. */
+    private record PendingToolBlock(String id, String name, StringBuilder arguments) {
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }
