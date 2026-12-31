@@ -5,12 +5,13 @@ import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.tool.search.Bm25ToolSearchStrategy;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchStrategy;
-import io.github.kongweiguang.ja.spring.properties.JaToolSearchProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolSearchProperties;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
@@ -26,13 +27,20 @@ import org.springframework.context.annotation.Bean;
  */
 @AutoConfiguration(before = JaAutoConfiguration.class)
 @ConditionalOnClass({AgentRuntime.class, ToolSearchOptions.class})
-@EnableConfigurationProperties(JaToolSearchProperties.class)
+@EnableConfigurationProperties
 @ConditionalOnProperty(
         prefix = "ja.agent",
         name = "enabled",
         havingValue = "true",
         matchIfMissing = true)
 public class JaToolSearchAutoConfiguration {
+    /** Registers and binds {@code ja.agent.tool-search.*} directly onto the shared properties type. */
+    @Bean
+    @ConditionalOnMissingBean(JaToolSearchProperties.class)
+    @ConfigurationProperties(prefix = "ja.agent.tool-search")
+    public JaToolSearchProperties jaToolSearchProperties() {
+        return new JaToolSearchProperties();
+    }
     /** Registers the pure-Java BM25 ranking strategy unless the host provides a custom one. */
     @Bean
     @ConditionalOnMissingBean(ToolSearchStrategy.class)

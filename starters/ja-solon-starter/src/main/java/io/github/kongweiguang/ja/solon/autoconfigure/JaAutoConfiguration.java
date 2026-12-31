@@ -49,12 +49,14 @@ import io.github.kongweiguang.ja.ai.spi.ProviderRegistry;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
-import io.github.kongweiguang.ja.solon.properties.JaContextProperties;
-import io.github.kongweiguang.ja.solon.properties.JaGuardrailProperties;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
-import io.github.kongweiguang.ja.solon.properties.JaStorageProperties;
-import io.github.kongweiguang.ja.solon.properties.JaToolOutputProperties;
+import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaRuntimeWiringSupport;
+import io.github.kongweiguang.ja.starter.common.properties.JaContextProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaGuardrailProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaSubrunProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolOutputProperties;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -120,19 +122,19 @@ public final class JaAutoConfiguration {
     public static void initialize(AppContext context, Deque<AutoCloseable> ownedCloseables) {
         JaProperties properties = context.getBean(JaProperties.class);
         if (properties == null) {
-            properties = JaProperties.bind(context.cfg());
+            properties = JaPropertiesBinder.bind(context.cfg());
             context.wrapAndPut(JaProperties.class, properties);
         }
 
         JaStorageProperties storageProperties = context.getBean(JaStorageProperties.class);
         if (storageProperties == null) {
-            storageProperties = JaStorageProperties.bind(context.cfg());
+            storageProperties = JaPropertiesBinder.bindStorage(context.cfg());
             context.wrapAndPut(JaStorageProperties.class, storageProperties);
         }
 
         JaContextProperties contextProperties = context.getBean(JaContextProperties.class);
         if (contextProperties == null) {
-            contextProperties = JaContextProperties.bind(context.cfg());
+            contextProperties = JaPropertiesBinder.bindContext(context.cfg());
             context.wrapAndPut(JaContextProperties.class, contextProperties);
         }
 
@@ -382,7 +384,7 @@ public final class JaAutoConfiguration {
         ContextPolicy policy = settings.contextPolicy();
         ModelRef primaryModel = ModelRouteResolver.resolvePrimary(properties.getModel());
         OkHttpTransportOptions transportOptions = properties.getHttp().toTransportOptions();
-        JaProperties.SubrunProperties subrun = properties.getSubrun();
+        JaSubrunProperties subrun = properties.getSubrun();
 
         TokenEstimator estimator = context.getBean(TokenEstimator.class);
         if (estimator == null) {

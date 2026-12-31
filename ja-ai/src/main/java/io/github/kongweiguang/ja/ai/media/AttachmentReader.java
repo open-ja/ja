@@ -5,6 +5,7 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
+import io.github.kongweiguang.ja.ai.model.MediaModality;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,12 +13,15 @@ import java.util.Base64;
 import java.util.Objects;
 
 /**
- * Bounded attachment reader that validates real bytes before base64 encoding.
+ * Bounded attachment reader that enforces size caps and delegates validation to an
+ * {@link AttachmentValidator} before base64 encoding.
  *
- * <p>The reader never trusts a declared MIME type or file extension, never reads an unbounded stream
- * into memory, and never closes the caller-owned {@link InputStream}. Every stream read is capped at
- * {@code limits.maxFileBytes() + 1} bytes so an oversized or infinite stream fails immediately with
- * {@code ATTACHMENT_TOO_LARGE}.
+ * <p>The reader never reads an unbounded stream into memory and never closes the caller-owned
+ * {@link InputStream}. Every stream read is capped at {@code limits.maxFileBytes() + 1} bytes so an
+ * oversized or infinite stream fails immediately with {@code ATTACHMENT_TOO_LARGE}. By default,
+ * validation uses {@link BasicAttachmentValidator#INSTANCE}; callers may supply custom validators
+ * through {@link #withValidator(AttachmentValidator)} or
+ * {@link #AttachmentReader(AttachmentLimits, AttachmentValidator)}.
  *
  * @author kongweiguang
  */
@@ -25,19 +29,42 @@ public final class AttachmentReader {
     private static final int READ_CHUNK_SIZE = 8_192;
 
     private final AttachmentLimits limits;
+    private final AttachmentValidator validator;
 
     /**
-     * Creates a reader enforcing the supplied attachment limits.
+     * Creates a reader enforcing the supplied attachment limits with
+     * {@link BasicAttachmentValidator#INSTANCE}.
      *
      * @param limits non-null attachment limits
      */
     public AttachmentReader(AttachmentLimits limits) {
-        this.limits = Objects.requireNonNull(limits, "limits");
+        this(limits, BasicAttachmentValidator.INSTANCE);
     }
 
-    /** Creates a reader using the framework default attachment limits. */
+    /**
+     * Creates a reader enforcing the supplied attachment limits and custom validator.
+     *
+     * @param limits non-null attachment limits
+     * @param validator non-null attachment validator
+     */
+    public AttachmentReader(AttachmentLimits limits, AttachmentValidator validator) {
+        this.limits = Objects.requireNonNull(limits, "limits");
+        this.validator = Objects.requireNonNull(validator, "validator");
+    }
+
+    /** Creates a reader using framework default limits and {@link BasicAttachmentValidator#INSTANCE}. */
     public static AttachmentReader withDefaults() {
         return new AttachmentReader(AttachmentLimits.defaults());
+    }
+
+    /**
+     * Creates a reader using framework default limits and the supplied custom validator.
+     *
+     * @param validator non-null attachment validator
+     * @return reader delegating validation to {@code validator}
+     */
+    public static AttachmentReader withValidator(AttachmentValidator validator) {
+        return new AttachmentReader(AttachmentLimits.defaults(), validator);
     }
 
     /**
@@ -49,8 +76,8 @@ public final class AttachmentReader {
      */
     public ImageContent readImage(InputStream source, String declaredMimeType) {
         Objects.requireNonNull(source, "source");
-        String mimeType = MediaFormatInspector.normalizeMimeType(declaredMimeType);
-        if (!MediaFormatInspector.isImageMimeType(mimeType)) {
+        String mimeType = BasicAttachmentValidator.normalizeMimeType(declaredMimeType);
+        if (!BasicAttachmentValidator.isImageMimeType(mimeType)) {
             throw JaException.unsupportedMedia(
                     "Attachment MIME type is not a supported image type: " + mimeType);
         }
@@ -59,7 +86,8 @@ public final class AttachmentReader {
                     "Attachment MIME type is not allowed by policy: " + mimeType);
         }
         byte[] bytes = readBounded(source);
-        MediaFormatInspector.validate(mimeType, bytes);
+        validator.validate(new AttachmentCandidate(
+                mimeType, MediaModality.IMAGE, null, bytes, limits));
         return new ImageContent(Base64.getEncoder().encodeToString(bytes), mimeType);
     }
 
@@ -74,9 +102,9 @@ public final class AttachmentReader {
     public DocumentContent readDocument(
             InputStream source, String fileName, String declaredMimeType) {
         Objects.requireNonNull(source, "source");
-        MediaFormatInspector.validateFileName(fileName);
-        String mimeType = MediaFormatInspector.normalizeMimeType(declaredMimeType);
-        if (!MediaFormatInspector.isDocumentMimeType(mimeType)) {
+        BasicAttachmentValidator.validateFileName(fileName);
+        String mimeType = BasicAttachmentValidator.normalizeMimeType(declaredMimeType);
+        if (!BasicAttachmentValidator.isDocumentMimeType(mimeType)) {
             throw JaException.unsupportedMedia(
                     "Attachment MIME type is not a supported document type: " + mimeType);
         }
@@ -85,7 +113,9 @@ public final class AttachmentReader {
                     "Attachment MIME type is not allowed by policy: " + mimeType);
         }
         byte[] bytes = readBounded(source);
-        MediaFormatInspector.validate(mimeType, bytes);
+        MediaModality modality = BasicAttachmentValidator.modalityOf(mimeType);
+        validator.validate(new AttachmentCandidate(
+                mimeType, modality, fileName, bytes, limits));
         return new DocumentContent(
                 Base64.getEncoder().encodeToString(bytes), mimeType, fileName);
     }

@@ -8,7 +8,7 @@ import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.redis.RedisExecutionAdmission;
 import io.github.kongweiguang.ja.redis.RedisLiveEventChannel;
 import io.github.kongweiguang.ja.redis.RedisOptions;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaRedisSupport;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -17,9 +17,9 @@ import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Import;
 import redis.clients.jedis.JedisPool;
 
 /**
@@ -41,7 +41,7 @@ import redis.clients.jedis.JedisPool;
     "io.github.kongweiguang.ja.redis.RedisExecutionAdmission",
     "redis.clients.jedis.JedisPool"
 })
-@EnableConfigurationProperties(JaProperties.class)
+@Import(JaPropertiesBindings.Agent.class)
 @Conditional(JaRedisAutoConfiguration.RedisEnabledCondition.class)
 public class JaRedisAutoConfiguration {
     /**

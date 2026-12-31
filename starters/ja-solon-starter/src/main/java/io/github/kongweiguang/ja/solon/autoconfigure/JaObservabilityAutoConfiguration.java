@@ -3,8 +3,9 @@ package io.github.kongweiguang.ja.solon.autoconfigure;
 
 import io.github.kongweiguang.ja.observability.JaObservability;
 import io.github.kongweiguang.ja.observability.ObservabilityMiddleware;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaObservabilitySupport;
+import io.github.kongweiguang.ja.starter.common.properties.JaObservabilityProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
@@ -31,7 +32,7 @@ public final class JaObservabilityAutoConfiguration {
      * @param properties bound Ja agent properties
      */
     public static void registerIfApplicable(AppContext context, JaProperties properties) {
-        JaProperties.ObservabilityProperties observability = properties.getObservability();
+        JaObservabilityProperties observability = properties.getObservability();
         if (!observability.isEnabled()) {
             return;
         }

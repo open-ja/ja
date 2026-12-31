@@ -9,30 +9,25 @@ import io.github.kongweiguang.ja.agent.middleware.OutputGuardrail;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
+import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
- * Bidirectional {@link InputGuardrail} and {@link OutputGuardrail} enforcing maximum character and
- * UTF-8 byte limits across all {@link TextContent} blocks in a message.
- *
- * <p>Character limits count UTF-16 code units ({@link String#length()}), and byte limits count exact
- * UTF-8 encoded length computed by stepping Unicode code points. Truncation always stops on code
- * point boundaries so neither surrogate pairs nor multi-byte CJK/emoji sequences are ever split.
- * Non-text blocks (images, documents, tool calls, thinking payloads) are preserved untouched and
- * excluded from text length accounting.
+ * Bidirectional {@link InputGuardrail} and {@link OutputGuardrail} enforcing UTF-16 character and
+ * UTF-8 byte limits across {@link TextContent} blocks on Unicode code-point boundaries.
  *
  * @author kongweiguang
  */
 public final class ContentLengthGuardrail implements InputGuardrail, OutputGuardrail {
     /** Sentinel representing no upper bound for either character or UTF-8 byte checks. */
     public static final int UNLIMITED = Integer.MAX_VALUE;
-
-    private static final String DEFAULT_SAFE_MESSAGE =
-            "Content exceeds the configured length limit.";
+    private static final String DEFAULT_SAFE_MESSAGE = "Content exceeds the configured length limit.";
 
     private final int maxChars;
     private final int maxBytes;
@@ -58,6 +53,11 @@ public final class ContentLengthGuardrail implements InputGuardrail, OutputGuard
         return new Builder();
     }
 
+    @Override
+    public String name() {
+        return "content-length";
+    }
+
     /** Returns the maximum allowed UTF-16 character count. */
     public int maxChars() {
         return maxChars;
@@ -74,183 +74,87 @@ public final class ContentLengthGuardrail implements InputGuardrail, OutputGuard
     }
 
     @Override
-    public String name() {
-        return getClass().getSimpleName();
-    }
-
-    @Override
     public ContentGuardDecision evaluate(InputGuardContext context, UserMessage input) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(input, "input");
-
-        LengthTotals totals = measure(input.content());
-        if (withinLimits(totals)) {
-            return ContentGuardDecision.allow();
-        }
-        String reason = formatReason(totals);
-        return switch (action) {
-            case REJECT -> new ContentGuardDecision.Reject(errorCode, safeMessage, reason);
-            case TRUNCATE -> new ContentGuardDecision.Transform(
-                    new UserMessage(truncateBlocks(input.content()), input.timestamp()),
-                    reason);
-            default -> throw new IllegalStateException("Unsupported action: " + action);
-        };
+        return evaluateBlocks(input.content(), blocks -> new UserMessage(blocks, input.timestamp()));
     }
 
     @Override
     public ContentGuardDecision evaluate(OutputGuardContext context, AssistantMessage output) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(output, "output");
+        return evaluateBlocks(output.content(), blocks -> new AssistantMessage(
+                blocks, output.api(), output.provider(), output.model(), output.responseId(),
+                output.usage(), output.stopReason(), output.errorMessage(),
+                output.timestamp(), output.duration()));
+    }
 
-        LengthTotals totals = measure(output.content());
-        if (withinLimits(totals)) {
+    private ContentGuardDecision evaluateBlocks(
+            List<ContentBlock> blocks, Function<List<ContentBlock>, Message> rebuild) {
+        long chars = 0L;
+        long bytes = 0L;
+        for (ContentBlock block : blocks) {
+            if (block instanceof TextContent text) {
+                chars += text.text().length();
+                bytes += text.text().getBytes(StandardCharsets.UTF_8).length;
+            }
+        }
+        if (chars <= maxChars && bytes <= maxBytes) {
             return ContentGuardDecision.allow();
         }
-        String reason = formatReason(totals);
+        String reason = "Content exceeded length limit (chars=" + chars + "/" + maxChars
+                + ", utf8Bytes=" + bytes + "/" + maxBytes + ", action=" + action + ")";
         return switch (action) {
             case REJECT -> new ContentGuardDecision.Reject(errorCode, safeMessage, reason);
-            case TRUNCATE -> new ContentGuardDecision.Transform(
-                    new AssistantMessage(
-                            truncateBlocks(output.content()),
-                            output.api(),
-                            output.provider(),
-                            output.model(),
-                            output.responseId(),
-                            output.usage(),
-                            output.stopReason(),
-                            output.errorMessage(),
-                            output.timestamp(),
-                            output.duration()),
-                    reason);
+            case TRUNCATE -> new ContentGuardDecision.Transform(rebuild.apply(truncate(blocks)), reason);
             default -> throw new IllegalStateException("Unsupported action: " + action);
         };
     }
 
-    private boolean withinLimits(LengthTotals totals) {
-        return totals.chars() <= maxChars && totals.bytes() <= maxBytes;
-    }
-
-    private String formatReason(LengthTotals totals) {
-        return "Content exceeded length limit (chars="
-                + totals.chars()
-                + "/"
-                + maxChars
-                + ", utf8Bytes="
-                + totals.bytes()
-                + "/"
-                + maxBytes
-                + ", action="
-                + action
-                + ")";
-    }
-
-    private static LengthTotals measure(List<ContentBlock> blocks) {
-        long chars = 0L;
-        long bytes = 0L;
+    private List<ContentBlock> truncate(List<ContentBlock> blocks) {
+        List<ContentBlock> out = new ArrayList<>(blocks.size());
+        int remChars = maxChars;
+        int remBytes = maxBytes;
         for (ContentBlock block : blocks) {
-            if (block instanceof TextContent textContent) {
-                String text = textContent.text();
-                chars += text.length();
-                bytes += utf8ByteLength(text);
-            }
-        }
-        return new LengthTotals(chars, bytes);
-    }
-
-    private List<ContentBlock> truncateBlocks(List<ContentBlock> blocks) {
-        List<ContentBlock> result = new ArrayList<>(blocks.size());
-        int remainingChars = maxChars;
-        int remainingBytes = maxBytes;
-
-        for (ContentBlock block : blocks) {
-            if (!(block instanceof TextContent textContent)) {
-                result.add(block);
+            if (!(block instanceof TextContent text) || text.text().isEmpty()) {
+                out.add(block);
                 continue;
             }
-            String text = textContent.text();
-            if (text.isEmpty()) {
-                result.add(block);
+            if (remChars <= 0 || remBytes <= 0) {
                 continue;
             }
-            if (remainingChars <= 0 || remainingBytes <= 0) {
-                continue;
+            String s = text.text();
+            int idx = 0;
+            int used = 0;
+            while (idx < s.length()) {
+                int cp = s.codePointAt(idx);
+                int cc = Character.charCount(cp);
+                int bc = cp <= 0x7F ? 1 : (cp <= 0x7FF ? 2 : (cp <= 0xFFFF ? 3 : 4));
+                if (idx + cc > remChars || used + bc > remBytes) {
+                    break;
+                }
+                idx += cc;
+                used += bc;
             }
-            int endIndex = findTruncationIndex(text, remainingChars, remainingBytes);
-            if (endIndex <= 0) {
-                remainingChars = 0;
-                remainingBytes = 0;
-                continue;
-            }
-            int consumedBytes = utf8ByteLength(text, endIndex);
-            remainingChars -= endIndex;
-            remainingBytes -= consumedBytes;
-            if (endIndex == text.length()) {
-                result.add(block);
+            if (idx == s.length()) {
+                out.add(block);
+                remChars -= idx;
+                remBytes -= used;
             } else {
-                result.add(new TextContent(text.substring(0, endIndex), textContent.textSignature()));
-                remainingChars = 0;
-                remainingBytes = 0;
+                if (idx > 0) {
+                    out.add(new TextContent(s.substring(0, idx), text.textSignature()));
+                }
+                remChars = 0;
+                remBytes = 0;
             }
         }
-        return result;
-    }
-
-    /** Returns the largest UTF-16 index on a code-point boundary fitting both budgets. */
-    private static int findTruncationIndex(String text, int maxCharBudget, int maxByteBudget) {
-        int index = 0;
-        int usedBytes = 0;
-        while (index < text.length()) {
-            int codePoint = text.codePointAt(index);
-            int charCount = Character.charCount(codePoint);
-            int byteCount = utf8CodePointBytes(codePoint);
-            if (index + charCount > maxCharBudget || usedBytes + byteCount > maxByteBudget) {
-                break;
-            }
-            index += charCount;
-            usedBytes += byteCount;
-        }
-        return index;
-    }
-
-    private static int utf8ByteLength(String text) {
-        return utf8ByteLength(text, text.length());
-    }
-
-    private static int utf8ByteLength(String text, int endExclusive) {
-        int bytes = 0;
-        int index = 0;
-        while (index < endExclusive) {
-            int codePoint = text.codePointAt(index);
-            bytes += utf8CodePointBytes(codePoint);
-            index += Character.charCount(codePoint);
-        }
-        return bytes;
-    }
-
-    /**
-     * Computes exact UTF-8 byte cost per Unicode code point (matching {@code StandardCharsets.UTF_8},
-     * including 3-byte replacement encoding for isolated surrogates).
-     */
-    private static int utf8CodePointBytes(int codePoint) {
-        if (codePoint <= 0x7F) {
-            return 1;
-        }
-        if (codePoint <= 0x7FF) {
-            return 2;
-        }
-        if (codePoint <= 0xFFFF) {
-            return 3;
-        }
-        return 4;
+        return out;
     }
 
     /** Action taken when message text exceeds configured character or UTF-8 byte limits. */
     public enum Action {
-        REJECT,
-        TRUNCATE
-    }
-
-    private record LengthTotals(long chars, long bytes) {
+        REJECT, TRUNCATE
     }
 
     /** Builder for {@link ContentLengthGuardrail}. */
@@ -296,8 +200,7 @@ public final class ContentLengthGuardrail implements InputGuardrail, OutputGuard
 
         /** Overrides the user-safe rejection message emitted in {@link Action#REJECT} mode. */
         public Builder safeMessage(String safeMessage) {
-            Objects.requireNonNull(safeMessage, "safeMessage");
-            if (safeMessage.isBlank()) {
+            if (Objects.requireNonNull(safeMessage, "safeMessage").isBlank()) {
                 throw new IllegalArgumentException("safeMessage cannot be blank");
             }
             this.safeMessage = safeMessage;

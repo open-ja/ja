@@ -65,7 +65,7 @@ import io.github.kongweiguang.ja.ai.spi.SseEventListener;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.provider.MockModelProvider;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.solon.web.AgentSseBridge;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -138,7 +138,7 @@ class JaAutoConfigurationTest {
             assertThat(properties.toRuntimeSettings().ttftTimeout()).isNull();
             assertThat(runtime.maxCachedSessions()).isEqualTo(AgentRuntime.DEFAULT_MAX_CACHED_SESSIONS);
             assertThat(runtime.contextBudget().contextWindowTokens()).isEqualTo(128_000);
-            assertThat(runtime.contextBudget().outputReserveTokens()).isEqualTo(4_096);
+            assertThat(runtime.contextBudget().outputReserveTokens()).isEqualTo(8_192);
             assertThat(runtime.contextBudget().autoCompactThreshold()).isEqualTo(0.80);
             assertThat(runtime.contextBudget().keepRecentTurns()).isEqualTo(4);
             assertThat(properties.getRetry().getInitialDelay().toMillis()).isEqualTo(300L);

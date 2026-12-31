@@ -3,7 +3,7 @@ package io.github.kongweiguang.ja.solon.web;
 
 import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import java.time.Duration;
 import java.util.Deque;
 import org.noear.solon.core.AppContext;

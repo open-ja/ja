@@ -5,7 +5,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.solon.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
 import java.time.Clock;

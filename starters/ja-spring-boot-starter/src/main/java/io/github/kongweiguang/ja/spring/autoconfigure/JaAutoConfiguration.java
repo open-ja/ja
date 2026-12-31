@@ -53,10 +53,10 @@ import io.github.kongweiguang.ja.ai.spi.ProviderRegistry;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
-import io.github.kongweiguang.ja.spring.properties.JaContextProperties;
-import io.github.kongweiguang.ja.spring.properties.JaGuardrailProperties;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
-import io.github.kongweiguang.ja.spring.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaContextProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaGuardrailProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaRuntimeWiringSupport;
 import java.time.Clock;
 import java.util.Collection;
@@ -69,7 +69,6 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -77,6 +76,7 @@ import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
 
@@ -92,7 +92,11 @@ import org.springframework.util.ClassUtils;
  */
 @AutoConfiguration
 @ConditionalOnClass({AgentRuntime.class, ProviderRegistry.class})
-@EnableConfigurationProperties({JaProperties.class, JaStorageProperties.class, JaContextProperties.class})
+@Import({
+    JaPropertiesBindings.Agent.class,
+    JaPropertiesBindings.Storage.class,
+    JaPropertiesBindings.Context.class
+})
 @ConditionalOnProperty(prefix = "ja.agent", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class JaAutoConfiguration {
     private static final Logger LOGGER = LoggerFactory.getLogger(JaAutoConfiguration.class);

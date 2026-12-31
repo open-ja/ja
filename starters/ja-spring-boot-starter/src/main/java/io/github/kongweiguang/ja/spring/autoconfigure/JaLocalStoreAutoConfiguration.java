@@ -4,7 +4,7 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
-import io.github.kongweiguang.ja.spring.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalStorageBundle;
@@ -16,11 +16,11 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.ConfigurationCondition;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
 
@@ -39,7 +39,7 @@ import org.springframework.util.ClassUtils;
         after = JaJdbcStoreAutoConfiguration.class,
         before = JaAutoConfiguration.class)
 @ConditionalOnClass(name = "io.github.kongweiguang.ja.store.local.LocalStorageBundle")
-@EnableConfigurationProperties(JaStorageProperties.class)
+@Import(JaPropertiesBindings.Storage.class)
 @Conditional(JaLocalStoreAutoConfiguration.LocalStoreEnabledCondition.class)
 public class JaLocalStoreAutoConfiguration {
     private static final String JDBC_STORE_CLASS =

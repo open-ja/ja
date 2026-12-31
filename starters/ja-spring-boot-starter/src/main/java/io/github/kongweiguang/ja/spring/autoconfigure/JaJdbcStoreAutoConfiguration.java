@@ -5,8 +5,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
-import io.github.kongweiguang.ja.spring.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
 import java.nio.file.Path;
@@ -20,12 +19,12 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ConfigurationCondition;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 
 /**
@@ -49,7 +48,7 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
     "io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore",
     "io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema"
 })
-@EnableConfigurationProperties({JaProperties.class, JaStorageProperties.class})
+@Import({JaPropertiesBindings.Agent.class, JaPropertiesBindings.Storage.class})
 @Conditional(JaJdbcStoreAutoConfiguration.JdbcStoreEnabledCondition.class)
 public class JaJdbcStoreAutoConfiguration {
     private static final Logger LOGGER = LoggerFactory.getLogger(JaJdbcStoreAutoConfiguration.class);

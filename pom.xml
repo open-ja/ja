@@ -176,11 +176,6 @@
             </dependency>
             <dependency>
                 <groupId>io.github.kongweiguang</groupId>
-                <artifactId>ja-skills-jdbc</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>io.github.kongweiguang</groupId>
                 <artifactId>ja-sandbox-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -468,7 +463,6 @@
         <module>sandbox/ja-sandbox-docker</module>
         <module>sandbox/ja-sandbox-k8s</module>
         <module>capabilities/ja-skills</module>
-        <module>capabilities/ja-skills-jdbc</module>
         <module>capabilities/ja-mcp</module>
         <module>capabilities/ja-observability</module>
         <module>capabilities/ja-redis</module>

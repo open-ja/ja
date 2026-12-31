@@ -23,23 +23,68 @@ import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.ai.model.PromptCachePolicy;
 import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
+import io.github.kongweiguang.ja.starter.common.properties.JaAdmissionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaApprovalProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaAttachmentProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaBlobProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaBudgetProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaContextProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaGuardrailProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaHttpProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaLoopGuardProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaModelProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaObservabilityProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaPendingQueueProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaPromptCacheProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaRedisProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaRetryProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaSseProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaSubrunProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolExecutionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolOutputProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolSearchProperties;
 import java.util.Set;
 import org.noear.solon.core.Props;
 
 /**
- * Explicit Solon {@link Props} binder populating {@link JaProperties} and its nested groups.
+ * Explicit Solon {@link Props} binder populating framework-neutral {@code ja-starter-common}
+ * property roots directly with zero Solon wrapper subclasses.
  *
- * <p>Isolated from the properties model so camelCase/kebab-case compatibility and Phase 11 groups
- * stay readable without bloating {@link JaProperties}.
+ * <p>Preserves camelCase/kebab-case compatibility across all five roots ({@code ja.agent},
+ * {@code ja.storage}, {@code ja.agent.context}, {@code ja.agent.protocol}, and
+ * {@code ja.agent.tool-search}).
  *
  * @author kongweiguang
  */
-final class JaPropertiesBinder {
+public final class JaPropertiesBinder {
     private JaPropertiesBinder() {
     }
 
-    /** Binds keys relative to an already-scoped {@code ja.agent} {@link Props} slice. */
-    static JaProperties bindPrefix(Props jaProps) {
+    /**
+     * Binds {@code ja.agent.*} keys from the root Solon {@link Props} container.
+     *
+     * @param rootProps root application properties; may be {@code null} for defaults
+     * @return bound properties instance
+     */
+    public static JaProperties bind(Props rootProps) {
+        if (rootProps == null) {
+            return new JaProperties();
+        }
+        return bindPrefix(rootProps.getProp("ja.agent"));
+    }
+
+    /**
+     * Binds keys relative to an already-scoped {@code ja.agent} {@link Props} slice.
+     *
+     * @param jaProps scoped properties slice; may be {@code null} for defaults
+     * @return bound properties instance
+     */
+    public static JaProperties bindPrefix(Props jaProps) {
         JaProperties properties = new JaProperties();
         if (jaProps == null || jaProps.isEmpty()) {
             return properties;
@@ -95,8 +140,132 @@ final class JaPropertiesBinder {
         return properties;
     }
 
+    /**
+     * Binds {@code ja.storage.*} keys from the root Solon {@link Props} container.
+     *
+     * @param rootProps root application properties; may be {@code null} for defaults
+     * @return bound storage properties instance
+     */
+    public static JaStorageProperties bindStorage(Props rootProps) {
+        JaStorageProperties properties = new JaStorageProperties();
+        if (rootProps == null) {
+            return properties;
+        }
+        Props storageProps = rootProps.getProp("ja.storage");
+        if (storageProps == null || storageProps.isEmpty()) {
+            return properties;
+        }
+        properties.setMode(readEnum(
+                storageProps, JaStorageProperties.Mode.class, properties.getMode(), "mode"));
+        Props localProps = storageProps.getProp("local");
+        if (localProps != null && !localProps.isEmpty()) {
+            properties.getLocal().setDir(readString(
+                    localProps, properties.getLocal().getDir(), "dir"));
+            properties.getLocal().setDurabilityMode(readString(
+                    localProps,
+                    properties.getLocal().getDurabilityMode(),
+                    "durabilityMode",
+                    "durability-mode"));
+        }
+        Props jdbcProps = storageProps.getProp("jdbc");
+        if (jdbcProps != null && !jdbcProps.isEmpty()) {
+            properties.getJdbc().setAutoInstallSchema(readBoolean(
+                    jdbcProps,
+                    properties.getJdbc().isAutoInstallSchema(),
+                    "autoInstallSchema",
+                    "auto-install-schema"));
+        }
+        return properties;
+    }
+
+    /**
+     * Binds {@code ja.agent.context.*} keys from the root Solon {@link Props} container.
+     *
+     * @param rootProps root application properties; may be {@code null} for defaults
+     * @return bound context properties instance
+     */
+    public static JaContextProperties bindContext(Props rootProps) {
+        JaContextProperties properties = new JaContextProperties();
+        if (rootProps == null) {
+            return properties;
+        }
+        Props props = rootProps.getProp("ja.agent.context");
+        if (props == null || props.isEmpty()) {
+            return properties;
+        }
+        properties.setContributorTimeout(readDuration(
+                props,
+                properties.getContributorTimeout(),
+                "contributorTimeout",
+                "contributor-timeout"));
+        return properties;
+    }
+
+    /**
+     * Binds {@code ja.agent.protocol.*} keys from the root Solon {@link Props} container.
+     *
+     * @param rootProps root application properties; may be {@code null} for defaults
+     * @return bound protocol properties instance
+     */
+    public static JaProtocolProperties bindProtocol(Props rootProps) {
+        JaProtocolProperties properties = new JaProtocolProperties();
+        if (rootProps == null) {
+            return properties;
+        }
+        Props props = rootProps.getProp("ja.agent.protocol");
+        if (props == null || props.isEmpty()) {
+            return properties;
+        }
+        properties.setEnabled(readBoolean(props, properties.isEnabled(), "enabled"));
+        properties.setIncludeReasoning(readBoolean(
+                props, properties.isIncludeReasoning(), "includeReasoning", "include-reasoning"));
+        properties.setIncludeUsage(readBoolean(
+                props, properties.isIncludeUsage(), "includeUsage", "include-usage"));
+        properties.setEmitToolResultsAsText(readBoolean(
+                props,
+                properties.isEmitToolResultsAsText(),
+                "emitToolResultsAsText",
+                "emit-tool-results-as-text"));
+        properties.setAllowRemoteMediaUrls(readBoolean(
+                props,
+                properties.isAllowRemoteMediaUrls(),
+                "allowRemoteMediaUrls",
+                "allow-remote-media-urls"));
+        properties.setMaxInlineBytes(readLong(
+                props, properties.getMaxInlineBytes(), "maxInlineBytes", "max-inline-bytes"));
+        return properties;
+    }
+
+    /**
+     * Binds {@code ja.agent.tool-search.*} (and camelCase {@code ja.agent.toolSearch.*}) keys
+     * from the root Solon {@link Props} container.
+     *
+     * @param rootProps root application properties; may be {@code null} for defaults
+     * @return bound tool-search properties instance
+     */
+    public static JaToolSearchProperties bindToolSearch(Props rootProps) {
+        JaToolSearchProperties properties = new JaToolSearchProperties();
+        if (rootProps == null) {
+            return properties;
+        }
+        bindToolSearchSlice(rootProps.getProp("ja.agent.tool-search"), properties);
+        bindToolSearchSlice(rootProps.getProp("ja.agent.toolSearch"), properties);
+        return properties;
+    }
+
+    /** Binds keys from an already-scoped tool-search properties slice. */
+    private static void bindToolSearchSlice(Props props, JaToolSearchProperties target) {
+        if (props == null || props.isEmpty()) {
+            return;
+        }
+        target.setEnabled(readBoolean(props, target.isEnabled(), "enabled"));
+        target.setDefaultLimit(readInt(
+                props, target.getDefaultLimit(), "defaultLimit", "default-limit"));
+        target.setMaxLimit(readInt(props, target.getMaxLimit(), "maxLimit", "max-limit"));
+    }
+
     /** Binds {@code ja.agent.model.*} settings without exposing credentials. */
-    private static void bindModel(Props props, JaProperties.ModelProperties target) {
+    private static void bindModel(Props props, JaModelProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -124,7 +293,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.compaction.*} settings. */
-    private static void bindCompaction(Props props, JaProperties.CompactionProperties target) {
+    private static void bindCompaction(Props props, JaCompactionProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -151,7 +320,7 @@ final class JaPropertiesBinder {
 
     /** Binds {@code ja.agent.compaction.pruning.*} settings. */
     private static void bindCompactionPruning(
-            Props props, JaProperties.CompactionProperties.PruningProperties target) {
+            Props props, JaCompactionProperties.PruningProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -164,11 +333,11 @@ final class JaPropertiesBinder {
 
     /** Binds {@code ja.agent.compaction.summary.*} settings. */
     private static void bindCompactionSummary(
-            Props props, JaProperties.CompactionProperties.SummaryProperties target) {
+            Props props, JaCompactionProperties.SummaryProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
-        target.setMode(readEnum(props, JaProperties.CompactionProperties.SummaryMode.class,
+        target.setMode(readEnum(props, JaCompactionProperties.SummaryMode.class,
                 target.getMode(), "mode"));
         target.setMaxTokens(readInt(props, target.getMaxTokens(),
                 "maxTokens", "max-tokens"));
@@ -192,7 +361,7 @@ final class JaPropertiesBinder {
 
     /** Binds {@code ja.agent.compaction.overflow-recovery.*} settings. */
     private static void bindCompactionOverflowRecovery(
-            Props props, JaProperties.CompactionProperties.OverflowRecoveryProperties target) {
+            Props props, JaCompactionProperties.OverflowRecoveryProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -202,7 +371,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.budget.*} settings. */
-    private static void bindBudget(Props props, JaProperties.BudgetProperties target) {
+    private static void bindBudget(Props props, JaBudgetProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -228,8 +397,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.tool-execution.*} settings. */
-    private static void bindToolExecution(
-            Props props, JaProperties.ToolExecutionProperties target) {
+    private static void bindToolExecution(Props props, JaToolExecutionProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -242,7 +410,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.loop-guard.*} settings. */
-    private static void bindLoopGuard(Props props, JaProperties.LoopGuardProperties target) {
+    private static void bindLoopGuard(Props props, JaLoopGuardProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -260,8 +428,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.prompt-cache.*} settings. */
-    private static void bindPromptCache(
-            Props props, JaProperties.PromptCacheProperties target) {
+    private static void bindPromptCache(Props props, JaPromptCacheProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -277,7 +444,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.admission.*} settings. */
-    private static void bindAdmission(Props props, JaProperties.AdmissionProperties target) {
+    private static void bindAdmission(Props props, JaAdmissionProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -294,8 +461,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.pending-queue.*} settings. */
-    private static void bindPendingQueue(
-            Props props, JaProperties.PendingQueueProperties target) {
+    private static void bindPendingQueue(Props props, JaPendingQueueProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -304,7 +470,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.http.*} settings. */
-    private static void bindHttp(Props props, JaProperties.HttpProperties target) {
+    private static void bindHttp(Props props, JaHttpProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -327,7 +493,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.sse.*} settings. */
-    private static void bindSse(Props props, JaProperties.SseProperties target) {
+    private static void bindSse(Props props, JaSseProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -341,7 +507,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.retry.*} settings. */
-    private static void bindRetry(Props props, JaProperties.RetryProperties target) {
+    private static void bindRetry(Props props, JaRetryProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -354,8 +520,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.observability.*} settings. */
-    private static void bindObservability(
-            Props props, JaProperties.ObservabilityProperties target) {
+    private static void bindObservability(Props props, JaObservabilityProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -381,7 +546,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.approval.*} settings. */
-    private static void bindApproval(Props props, JaProperties.ApprovalProperties target) {
+    private static void bindApproval(Props props, JaApprovalProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -395,7 +560,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.subrun.*} settings. */
-    private static void bindSubrun(Props props, JaProperties.SubrunProperties target) {
+    private static void bindSubrun(Props props, JaSubrunProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -413,7 +578,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.attachments.*} settings. */
-    private static void bindAttachments(Props props, JaProperties.AttachmentProperties target) {
+    private static void bindAttachments(Props props, JaAttachmentProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }
@@ -483,8 +648,7 @@ final class JaPropertiesBinder {
     }
 
     /** Binds {@code ja.agent.blob.s3.*} settings without logging or exposing credentials. */
-    private static void bindBlobS3(
-            Props props, JaS3BlobProperties target) {
+    private static void bindBlobS3(Props props, JaS3BlobProperties target) {
         if (props == null || props.isEmpty()) {
             return;
         }

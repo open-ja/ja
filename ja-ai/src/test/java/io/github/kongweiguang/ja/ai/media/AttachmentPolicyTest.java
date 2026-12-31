@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -234,11 +235,95 @@ class AttachmentPolicyTest {
                                 .validate(mismatched)),
                 JaErrorCode.INVALID_ATTACHMENT);
 
-        ImageContent wrongMagic = new ImageContent(base64(minimalPdf()), "image/png");
+        ImageContent arbitraryImage = new ImageContent(base64(minimalPdf()), "image/png");
         AttachmentPolicy defaults = AttachmentPolicy.withDefaults();
+        defaults.validate(arbitraryImage);
+    }
+
+    /** Verifies BasicAttachmentValidator enforces strict UTF-8 decoding for text documents. */
+    @Test
+    void rejectsInvalidUtf8InTextDocuments() {
+        AttachmentPolicy defaults = AttachmentPolicy.withDefaults();
+        byte[] malformedUtf8 = new byte[] {(byte) 0xC3, 0x28, 0x41};
+        byte[] invalidStart = new byte[] {(byte) 0xFF, (byte) 0xFE, 0x41, 0x42};
+
+        for (String mimeType : List.of("text/plain", "text/markdown", "text/csv", "application/json")) {
+            DocumentContent doc1 = document(malformedUtf8, mimeType, "bad.txt");
+            assertErrorCode(
+                    assertThrows(JaException.class, () -> defaults.validate(doc1)),
+                    JaErrorCode.INVALID_ATTACHMENT);
+            DocumentContent doc2 = document(invalidStart, mimeType, "bad2.txt");
+            assertErrorCode(
+                    assertThrows(JaException.class, () -> defaults.validate(doc2)),
+                    JaErrorCode.INVALID_ATTACHMENT);
+        }
+
+        DocumentContent validUtf8 = document(
+                "Hello 世界\n".getBytes(StandardCharsets.UTF_8), "text/plain", "ok.txt");
+        defaults.validate(validUtf8);
+    }
+
+    /** Verifies multi-turn caching still enforces tighter per-file limits on later policies. */
+    @Test
+    void preservesMultiTurnCachingAndStillEnforcesSmallerLimits() {
+        byte[] pngBytes = png(2, 2);
+        ImageContent image = image(pngBytes, "image/png");
+        List<Message> history = List.of(new UserMessage(List.of(TextContent.of("look"), image)));
+        AttachmentPolicy defaults = AttachmentPolicy.withDefaults();
+
+        for (int turn = 0; turn < 5; turn++) {
+            AttachmentUsage usage = defaults.validate(
+                    history, ModelCapabilities.anthropicOfficialDefaults());
+            assertEquals(1, usage.count());
+            assertEquals(pngBytes.length, usage.decodedBytes());
+        }
+
+        AttachmentPolicy tighter = new AttachmentPolicy(
+                limits(pngBytes.length - 1, pngBytes.length - 1, 8, 16, "image/png"));
         assertErrorCode(
-                assertThrows(JaException.class, () -> defaults.validate(wrongMagic)),
-                JaErrorCode.INVALID_ATTACHMENT);
+                assertThrows(JaException.class, () -> tighter.validate(image)),
+                JaErrorCode.ATTACHMENT_TOO_LARGE);
+    }
+
+    /** Verifies caller-supplied validators plug into AttachmentPolicy and bypass the default cache. */
+    @Test
+    void supportsCustomAttachmentValidatorAndBypassesDefaultCache() {
+        byte[] allowedBytes = "safe payload".getBytes(StandardCharsets.UTF_8);
+        byte[] blockedBytes = "EICAR-TEST".getBytes(StandardCharsets.UTF_8);
+        DocumentContent allowed = document(allowedBytes, "text/plain", "safe.txt");
+        DocumentContent blocked = document(blockedBytes, "text/plain", "virus.txt");
+
+        AttachmentPolicy.withDefaults().validate(blocked);
+
+        AtomicInteger calls = new AtomicInteger();
+        AttachmentPolicy scanningPolicy = AttachmentPolicy.withValidator(candidate -> {
+            calls.incrementAndGet();
+            BasicAttachmentValidator.INSTANCE.validate(candidate);
+            byte[] copy = candidate.decodedBytes();
+            if (new String(copy, StandardCharsets.UTF_8).contains("EICAR")) {
+                throw JaException.invalidAttachment("blocked by custom scanner");
+            }
+            copy[0] ^= 0x7F;
+        });
+
+        scanningPolicy.validate(allowed);
+        scanningPolicy.validate(allowed);
+        assertEquals(2, calls.get());
+
+        JaException error = assertThrows(
+                JaException.class,
+                () -> scanningPolicy.validate(blocked));
+        assertErrorCode(error, JaErrorCode.INVALID_ATTACHMENT);
+        assertEquals(3, calls.get());
+        assertFalse(error.getMessage().contains(blocked.base64Data()));
+
+        List<Message> messages = List.of(new UserMessage(List.of(allowed)));
+        var validated = scanningPolicy.validateAndDecode(
+                messages, ModelCapabilities.anthropicOfficialDefaults());
+        assertEquals(4, calls.get());
+        assertEquals(
+                "safe payload",
+                new String(validated.get(allowed).decodedBytes(), StandardCharsets.UTF_8));
     }
 
     /** Asserts the exact error category and external code. */

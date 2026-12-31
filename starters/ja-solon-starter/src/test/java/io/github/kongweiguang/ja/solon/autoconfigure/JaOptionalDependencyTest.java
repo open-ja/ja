@@ -9,7 +9,7 @@ import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.AppContext;

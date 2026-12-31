@@ -33,7 +33,8 @@ import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.DefaultEventStream;
 import io.github.kongweiguang.ja.ai.stream.EventStream;
 import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -66,7 +67,7 @@ class JaCompactionPropertiesTest {
         contextRunner.run(context -> {
             assertThat(context).hasNotFailed();
             JaProperties properties = context.getBean(JaProperties.class);
-            JaProperties.CompactionProperties compaction = properties.getCompaction();
+            JaCompactionProperties compaction = properties.getCompaction();
             assertThat(compaction.isEnabled()).isTrue();
             assertThat(compaction.getContextWindowTokens()).isEqualTo(128_000);
             assertThat(compaction.getOutputReserveTokens()).isEqualTo(8_192);
@@ -76,7 +77,7 @@ class JaCompactionPropertiesTest {
             assertThat(compaction.getTargetUtilization()).isEqualTo(0.55);
             assertThat(compaction.getSafetyMarginTokens()).isEqualTo(2_048);
             assertThat(compaction.getSummary().getMode())
-                    .isEqualTo(JaProperties.CompactionProperties.SummaryMode.DETERMINISTIC);
+                    .isEqualTo(JaCompactionProperties.SummaryMode.DETERMINISTIC);
 
             AgentRuntime runtime = context.getBean(AgentRuntime.class);
             ContextPolicy policy = runtime.contextPolicy();

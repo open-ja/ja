@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.ai.media;
 
-import static io.github.kongweiguang.ja.ai.media.MediaTestFixtures.base64;
 import static io.github.kongweiguang.ja.ai.media.MediaTestFixtures.document;
 import static io.github.kongweiguang.ja.ai.media.MediaTestFixtures.image;
 import static io.github.kongweiguang.ja.ai.media.MediaTestFixtures.minimalPdf;
@@ -63,22 +62,36 @@ class AttachmentPolicyValidateAndDecodeTest {
         assertFalse(validated.containsKey(equalButDistinct));
     }
 
-    /** Verifies malformed media fails during the same pass instead of returning partial results. */
+    /** Verifies invalid base64 and invalid UTF-8 fail before returning partial results. */
     @Test
     void rejectsInvalidAttachmentsBeforeReturning() {
-        ImageContent invalid =
-                new ImageContent(base64(new byte[] {1, 2, 3, 4}), "image/png");
-        List<Message> messages = List.of(new UserMessage(List.of(invalid)));
+        ImageContent invalidBase64 =
+                new ImageContent("not-base64!!!", "image/png");
+        List<Message> badBase64Messages = List.of(new UserMessage(List.of(invalidBase64)));
 
-        JaException error =
+        JaException base64Error =
                 assertThrows(
                         JaException.class,
                         () -> AttachmentPolicy.withDefaults()
                                 .validateAndDecode(
-                                        messages,
+                                        badBase64Messages,
                                         ModelCapabilities.anthropicOfficialDefaults()));
-        assertEquals(JaErrorCode.INVALID_ATTACHMENT, error.errorCode());
-        assertEquals("A0701", error.code());
+        assertEquals(JaErrorCode.INVALID_ATTACHMENT, base64Error.errorCode());
+        assertEquals("A0701", base64Error.code());
+
+        DocumentContent invalidUtf8 =
+                document(new byte[] {(byte) 0xC3, 0x28}, "text/plain", "notes.txt");
+        List<Message> badUtf8Messages = List.of(new UserMessage(List.of(invalidUtf8)));
+
+        JaException utf8Error =
+                assertThrows(
+                        JaException.class,
+                        () -> AttachmentPolicy.withDefaults()
+                                .validateAndDecode(
+                                        badUtf8Messages,
+                                        ModelCapabilities.anthropicOfficialDefaults()));
+        assertEquals(JaErrorCode.INVALID_ATTACHMENT, utf8Error.errorCode());
+        assertEquals("A0701", utf8Error.code());
     }
 
     /** Asserts one result carries the same content, exact bytes, digest, and defensive copies. */

@@ -2,14 +2,12 @@
 package io.github.kongweiguang.ja.spring.autoconfigure;
 
 import io.github.kongweiguang.ja.observability.otel.OtelExecutionTraceBridge;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 
@@ -28,7 +26,6 @@ import org.springframework.context.annotation.Conditional;
     "io.opentelemetry.api.GlobalOpenTelemetry",
     "io.github.kongweiguang.ja.observability.otel.OtelExecutionTraceBridge"
 })
-@EnableConfigurationProperties(JaProperties.class)
 @Conditional(JaTracingAutoConfiguration.TracingEnabledCondition.class)
 public class JaTracingAutoConfiguration {
     /**

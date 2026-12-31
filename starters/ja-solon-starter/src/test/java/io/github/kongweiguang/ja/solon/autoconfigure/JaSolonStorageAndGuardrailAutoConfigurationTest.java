@@ -25,9 +25,10 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
-import io.github.kongweiguang.ja.solon.properties.JaS3BlobProperties;
-import io.github.kongweiguang.ja.solon.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalFileToolOutputStore;
@@ -411,7 +412,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         props.setProperty("ja.agent.blob.s3.request-timeout", "12s");
         props.setProperty("ja.agent.blob.s3.max-object-bytes", "1048576");
 
-        JaProperties bound = JaProperties.bind(props);
+        JaProperties bound = JaPropertiesBinder.bind(props);
         JaS3BlobProperties s3 = bound.getBlob().getS3();
         assertThat(s3.isEnabled()).isTrue();
         assertThat(s3.getBucket()).isEqualTo("my-attachments");

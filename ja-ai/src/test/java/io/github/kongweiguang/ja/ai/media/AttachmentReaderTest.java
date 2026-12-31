@@ -227,26 +227,42 @@ class AttachmentReaderTest {
         assertEquals(JaErrorCode.INVALID_ATTACHMENT, blankMime.errorCode());
     }
 
-    /** Verifies declared MIME mismatches against real bytes fail with A0701 without leaking bytes. */
+    /** Verifies invalid UTF-8 fails with A0701 without leaking bytes. */
     @Test
-    void rejectsDeclaredMimeMismatchWithoutLeakingPayload() {
+    void rejectsInvalidUtf8TextWithoutLeakingPayload() {
         AttachmentReader reader = AttachmentReader.withDefaults();
-        byte[] pdfBytes = minimalPdf();
-        String pdfBase64 = base64(pdfBytes);
-        JaException imageError = assertThrows(
-                JaException.class,
-                () -> reader.readImage(new ByteArrayInputStream(pdfBytes), "image/png"));
-        assertEquals(JaErrorCode.INVALID_ATTACHMENT, imageError.errorCode());
-        assertFalse(imageError.getMessage().contains(pdfBase64));
-
-        byte[] pngBytes = png(1, 1);
-        String pngBase64 = base64(pngBytes);
+        byte[] invalidUtf8 = new byte[] {(byte) 0xC3, 0x28, 0x41};
+        String encoded = base64(invalidUtf8);
         JaException documentError = assertThrows(
                 JaException.class,
                 () -> reader.readDocument(
-                        new ByteArrayInputStream(pngBytes), "notes.txt", "text/plain"));
+                        new ByteArrayInputStream(invalidUtf8), "notes.txt", "text/plain"));
         assertEquals(JaErrorCode.INVALID_ATTACHMENT, documentError.errorCode());
-        assertFalse(documentError.getMessage().contains(pngBase64));
+        assertFalse(documentError.getMessage().contains(encoded));
+    }
+
+    /** Verifies AttachmentReader delegates validation to a caller-supplied validator. */
+    @Test
+    void supportsCustomAttachmentValidatorOnReader() {
+        byte[] blocked = new byte[] {1, 2, 3, 4};
+        byte[] allowed = png(1, 1);
+        AttachmentReader reader = AttachmentReader.withValidator(candidate -> {
+            BasicAttachmentValidator.INSTANCE.validate(candidate);
+            byte[] copy = candidate.decodedBytes();
+            if (copy[0] == 1) {
+                throw JaException.invalidAttachment("rejected by custom validator");
+            }
+            copy[0] ^= 0x7F;
+        });
+
+        ImageContent read = reader.readImage(new ByteArrayInputStream(allowed), "image/png");
+        assertArrayEquals(allowed, Base64.getDecoder().decode(read.base64Data()));
+
+        JaException error = assertThrows(
+                JaException.class,
+                () -> reader.readImage(new ByteArrayInputStream(blocked), "image/png"));
+        assertEquals(JaErrorCode.INVALID_ATTACHMENT, error.errorCode());
+        assertFalse(error.getMessage().contains(base64(blocked)));
     }
 
     /** Asserts the supplied action fails with UNSUPPORTED_MEDIA / A0415. */

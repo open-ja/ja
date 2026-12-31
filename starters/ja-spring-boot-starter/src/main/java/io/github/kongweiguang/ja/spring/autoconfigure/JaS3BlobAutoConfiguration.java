@@ -4,7 +4,7 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 import io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore;
 import io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaS3BlobSupport;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -12,9 +12,9 @@ import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Import;
 import software.amazon.awssdk.services.s3.S3Client;
 
 /**
@@ -37,7 +37,7 @@ import software.amazon.awssdk.services.s3.S3Client;
     "io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions",
     "software.amazon.awssdk.services.s3.S3Client"
 })
-@EnableConfigurationProperties(JaProperties.class)
+@Import(JaPropertiesBindings.Agent.class)
 @Conditional(JaS3BlobAutoConfiguration.S3BlobStoreEnabledCondition.class)
 public class JaS3BlobAutoConfiguration {
     /**

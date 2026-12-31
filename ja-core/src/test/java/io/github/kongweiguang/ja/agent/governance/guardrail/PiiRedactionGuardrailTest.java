@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.middleware.ContentGuardDecision;
@@ -27,7 +28,8 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link PiiRedactionGuardrail} covering credentials, PII rules, attachments, and idempotency.
+ * Unit tests for {@link PiiRedactionGuardrail} covering default rules, custom rules, attachments,
+ * and idempotency.
  *
  * @author kongweiguang
  */
@@ -43,25 +45,22 @@ class PiiRedactionGuardrailTest {
         PiiRedactionGuardrail guardrail = PiiRedactionGuardrail.defaults();
         assertSame(
                 ContentGuardDecision.ALLOW,
-                guardrail.evaluate(IN_CTX, UserMessage.text("Release scheduled for 2026-12-29, order 1234567890123456.")));
+                guardrail.evaluate(IN_CTX, UserMessage.text("Release 2026-12-29, expr +12 - 34, order 1234567890123456.")));
         assertSame(
                 ContentGuardDecision.ALLOW,
                 guardrail.evaluate(OUT_CTX, assistant("All checks passed cleanly.", null)));
     }
 
     @Test
-    void redactsCredentialsJwtApiKeysAndPrivateKeysIdempotently() {
-        String pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----";
-        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9.signaturePart12345";
+    void redactsCredentialsApiKeysEmailsAndPhonesIdempotently() {
         String githubToken = "ghp_1234567890abcdef1234567890abcdef";
         String raw = "Authorization: Bearer my-bearer-secret\n"
                 + "key=sk-proj1234567890abcdef\n"
-                + "{\"password\":\"s3cr3t\"}\n"
-                + "db=https://admin:hunter2@db.internal/prod\n"
                 + "gh=" + githubToken + "\n"
                 + "aws=AKIAIOSFODNN7EXAMPLE\n"
-                + "jwt=" + jwt + "\n"
-                + pem;
+                + "email=alice.smith@example.com\n"
+                + "cn=13800138000\n"
+                + "intl=+1 (415) 555-2671";
 
         PiiRedactionGuardrail guardrail = PiiRedactionGuardrail.defaults();
         ContentGuardDecision.Transform transform = assertInstanceOf(
@@ -72,57 +71,15 @@ class PiiRedactionGuardrailTest {
         String text = ((TextContent) redacted.content().get(0)).text();
         assertFalse(text.contains("my-bearer-secret"));
         assertFalse(text.contains("sk-proj1234567890abcdef"));
-        assertFalse(text.contains("s3cr3t"));
-        assertFalse(text.contains("hunter2"));
         assertFalse(text.contains(githubToken));
         assertFalse(text.contains("AKIAIOSFODNN7EXAMPLE"));
-        assertFalse(text.contains(jwt));
-        assertFalse(text.contains("MIIEowIBAAKCAQEAtest"));
-        assertTrue(text.contains("[redacted-private-key]"));
-        assertTrue(text.contains("[redacted-jwt]"));
-        assertTrue(text.contains("[redacted-api-key]"));
-        assertTrue(text.contains("[redacted]"));
-
-        assertSame(ContentGuardDecision.ALLOW, guardrail.evaluate(IN_CTX, redacted));
-    }
-
-    @Test
-    void doesNotDestroyBarePemHeaderMention() {
-        PiiRedactionGuardrail guardrail = PiiRedactionGuardrail.defaults();
-        UserMessage msg = UserMessage.text("What does -----BEGIN RSA PRIVATE KEY----- mean in OpenSSL?");
-        assertSame(ContentGuardDecision.ALLOW, guardrail.evaluate(IN_CTX, msg));
-    }
-
-    @Test
-    void redactsPiiWhileSkippingInvalidNumbersAndDates() {
-        String raw = "email=alice.smith@example.com, "
-                + "cn=13800138000, "
-                + "cn86=+86 13912345678, "
-                + "intl=+1 (415) 555-2671, "
-                + "id=11010119900101123X, "
-                + "card=4111-1111-1111-1111, "
-                + "invalidCard=4111-1111-1111-1112, "
-                + "zeros=0000000000000000, "
-                + "date=2026-12-29, "
-                + "expr=+12 - 34";
-
-        PiiRedactionGuardrail guardrail = PiiRedactionGuardrail.defaults();
-        ContentGuardDecision.Transform transform = assertInstanceOf(
-                ContentGuardDecision.Transform.class,
-                guardrail.evaluate(IN_CTX, UserMessage.text(raw)));
-
-        UserMessage redacted = (UserMessage) transform.transformed();
-        String text = ((TextContent) redacted.content().get(0)).text();
         assertFalse(text.contains("alice.smith@example.com"));
         assertFalse(text.contains("13800138000"));
-        assertFalse(text.contains("13912345678"));
         assertFalse(text.contains("555-2671"));
-        assertFalse(text.contains("11010119900101123X"));
-        assertFalse(text.contains("4111-1111-1111-1111"));
-        assertTrue(text.contains("4111-1111-1111-1112"));
-        assertTrue(text.contains("0000000000000000"));
-        assertTrue(text.contains("2026-12-29"));
-        assertTrue(text.contains("+12 - 34"));
+        assertTrue(text.contains("[redacted]"));
+        assertTrue(text.contains("[redacted-api-key]"));
+        assertTrue(text.contains("[redacted-email]"));
+        assertTrue(text.contains("[redacted-phone]"));
 
         assertSame(ContentGuardDecision.ALLOW, guardrail.evaluate(IN_CTX, redacted));
     }
@@ -135,11 +92,8 @@ class PiiRedactionGuardrailTest {
         UserMessage userMsg = new UserMessage(
                 List.of(image, new TextContent("Contact bob@corp.io", "sig-u1")), ts);
 
-        ContentGuardDecision.Transform userTransform = assertInstanceOf(
-                ContentGuardDecision.Transform.class, guardrail.evaluate(IN_CTX, userMsg));
-        UserMessage updatedUser = (UserMessage) userTransform.transformed();
-        assertEquals(ts, updatedUser.timestamp());
-        assertEquals(2, updatedUser.content().size());
+        UserMessage updatedUser = (UserMessage) assertInstanceOf(
+                ContentGuardDecision.Transform.class, guardrail.evaluate(IN_CTX, userMsg)).transformed();
         assertSame(image, updatedUser.content().get(0));
         assertEquals("sig-u1", ((TextContent) updatedUser.content().get(1)).textSignature());
         assertEquals("Contact [redacted-email]", ((TextContent) updatedUser.content().get(1)).text());
@@ -147,30 +101,15 @@ class PiiRedactionGuardrailTest {
         ThinkingContent thinking = new ThinkingContent("internal note", "think-sig", false);
         ToolCall toolCall = ToolCall.of("call-1", "lookup", JsonObject.empty());
         AssistantMessage assistantMsg = new AssistantMessage(
-                List.of(
-                        thinking,
-                        new TextContent("Reach me at alice@corp.io", "sig-a1"),
-                        toolCall),
-                "openai-chat",
-                "openai",
-                "gpt-4o",
-                "resp-99",
-                new Usage(10, 5, 0, 0, 0, 15),
-                StopReason.TOOL_USE,
-                null,
-                ts,
-                Duration.ofMillis(420));
+                List.of(thinking, new TextContent("Reach alice@corp.io", "sig-a1"), toolCall),
+                "openai-chat", "openai", "gpt-4o", "resp-99",
+                new Usage(10, 5, 0, 0, 0, 15), StopReason.TOOL_USE, null, ts, Duration.ofMillis(420));
 
-        ContentGuardDecision.Transform assistantTransform = assertInstanceOf(
-                ContentGuardDecision.Transform.class, guardrail.evaluate(OUT_CTX, assistantMsg));
-        AssistantMessage updatedAssistant = (AssistantMessage) assistantTransform.transformed();
+        AssistantMessage updatedAssistant = (AssistantMessage) assertInstanceOf(
+                ContentGuardDecision.Transform.class, guardrail.evaluate(OUT_CTX, assistantMsg)).transformed();
         assertSame(thinking, updatedAssistant.content().get(0));
         assertSame(toolCall, updatedAssistant.content().get(2));
-        assertEquals("sig-a1", ((TextContent) updatedAssistant.content().get(1)).textSignature());
-        assertEquals("Reach me at [redacted-email]", ((TextContent) updatedAssistant.content().get(1)).text());
-        assertEquals("resp-99", updatedAssistant.responseId());
-        assertEquals(StopReason.TOOL_USE, updatedAssistant.stopReason());
-        assertEquals(Duration.ofMillis(420), updatedAssistant.duration());
+        assertEquals("Reach [redacted-email]", ((TextContent) updatedAssistant.content().get(1)).text());
         assertSame(ContentGuardDecision.ALLOW, guardrail.evaluate(OUT_CTX, updatedAssistant));
     }
 
@@ -179,63 +118,40 @@ class PiiRedactionGuardrailTest {
         PiiRedactionGuardrail guardrail = PiiRedactionGuardrail.defaults();
         AssistantMessage msg = assistant("Request failed", "Upstream rejected token=sk-secret999");
 
-        ContentGuardDecision.Transform transform = assertInstanceOf(
-                ContentGuardDecision.Transform.class, guardrail.evaluate(OUT_CTX, msg));
-        AssistantMessage updated = (AssistantMessage) transform.transformed();
+        AssistantMessage updated = (AssistantMessage) assertInstanceOf(
+                ContentGuardDecision.Transform.class, guardrail.evaluate(OUT_CTX, msg)).transformed();
         assertEquals("Request failed", updated.text());
         assertFalse(updated.errorMessage().contains("sk-secret999"));
         assertSame(ContentGuardDecision.ALLOW, guardrail.evaluate(OUT_CTX, updated));
     }
 
     @Test
-    void supportsCustomRulesReplacementAndRuleToggles() {
-        PiiRedactionGuardrail guardrail = new PiiRedactionGuardrail(
-                PiiRedactionGuardrail.Config.builder()
-                        .sanitizeCredentials(false)
-                        .redactEmails(false)
-                        .redactChinaPhones(true)
-                        .replacement("***")
-                        .addCustomRule(new PiiRedactionGuardrail.CustomRule(
-                                "emp_id", Pattern.compile("\\bEMP-[0-9]{5}\\b"), "[emp]"))
-                        .build());
+    void supportsCustomRulesAndRuleValidation() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PiiRedactionGuardrail.Rule(" ", Pattern.compile("x"), "[x]"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PiiRedactionGuardrail.Rule("x", Pattern.compile("x"), " "));
 
-        UserMessage input = UserMessage.text("mail=a@b.com phone=13800138000 id=EMP-12345");
-        ContentGuardDecision.Transform transform = assertInstanceOf(
-                ContentGuardDecision.Transform.class, guardrail.evaluate(IN_CTX, input));
-        String result = ((TextContent) ((UserMessage) transform.transformed()).content().get(0)).text();
-        assertEquals("mail=a@b.com phone=*** id=[emp]", result);
-        assertSame(
-                ContentGuardDecision.ALLOW,
-                guardrail.evaluate(IN_CTX, (UserMessage) transform.transformed()));
-    }
+        PiiRedactionGuardrail.Rule empRule = new PiiRedactionGuardrail.Rule(
+                "emp_id", Pattern.compile("\\bEMP-[0-9]{5}\\b"), "[emp]");
+        PiiRedactionGuardrail customOnly = new PiiRedactionGuardrail(false, List.of(empRule));
+        UserMessage input = UserMessage.text("mail=a@b.com id=EMP-12345");
+        UserMessage out = (UserMessage) assertInstanceOf(
+                ContentGuardDecision.Transform.class, customOnly.evaluate(IN_CTX, input)).transformed();
+        assertEquals("mail=a@b.com id=[emp]", ((TextContent) out.content().get(0)).text());
 
-    @Test
-    void handlesLargeMalformedInputsQuickly() {
-        PiiRedactionGuardrail guardrail = PiiRedactionGuardrail.defaults();
-        String large = "-----BEGIN RSA PRIVATE KEY-----\n"
-                + "A".repeat(20_000)
-                + " a@" + "b.".repeat(500)
-                + " 1".repeat(2000);
-
-        long startNanos = System.nanoTime();
-        ContentGuardDecision decision = guardrail.evaluate(IN_CTX, UserMessage.text(large));
-        Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
-
-        assertSame(ContentGuardDecision.ALLOW, decision);
-        assertTrue(elapsed.toMillis() < 2000L, "Expected linear scan, took " + elapsed);
+        PiiRedactionGuardrail extended = PiiRedactionGuardrail.withAdditionalRules(List.of(empRule));
+        UserMessage outExt = (UserMessage) assertInstanceOf(
+                ContentGuardDecision.Transform.class, extended.evaluate(IN_CTX, input)).transformed();
+        assertEquals("mail=[redacted-email] id=[emp]", ((TextContent) outExt.content().get(0)).text());
     }
 
     private static AssistantMessage assistant(String text, String errorMessage) {
         return new AssistantMessage(
                 List.of(TextContent.of(text)),
-                "mock",
-                "mock",
-                "mock-1",
-                null,
-                Usage.ZERO,
-                StopReason.STOP,
-                errorMessage,
-                Instant.EPOCH,
-                Duration.ZERO);
+                "mock", "mock", "mock-1", null,
+                Usage.ZERO, StopReason.STOP, errorMessage, Instant.EPOCH, Duration.ZERO);
     }
 }

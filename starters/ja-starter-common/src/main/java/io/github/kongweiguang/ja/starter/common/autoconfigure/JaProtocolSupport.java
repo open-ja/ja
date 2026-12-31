@@ -8,7 +8,7 @@ import io.github.kongweiguang.ja.protocol.ProtocolAdapters;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
-import io.github.kongweiguang.ja.starter.common.properties.JaProtocolPropertiesBase;
+import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
 import java.util.List;
 
 /**
@@ -23,14 +23,14 @@ public final class JaProtocolSupport {
     }
 
     /** Builds the fail-closed media URL and inline base64 policy from bound properties. */
-    public static ProtocolMediaPolicy buildMediaPolicy(JaProtocolPropertiesBase properties) {
+    public static ProtocolMediaPolicy buildMediaPolicy(JaProtocolProperties properties) {
         return new ProtocolMediaPolicy(
                 properties.isAllowRemoteMediaUrls(),
                 properties.getMaxInlineBytes());
     }
 
     /** Builds default per-stream protocol rendering options from bound properties. */
-    public static ProtocolStreamOptions buildStreamOptions(JaProtocolPropertiesBase properties) {
+    public static ProtocolStreamOptions buildStreamOptions(JaProtocolProperties properties) {
         return ProtocolStreamOptions.builder()
                 .includeReasoning(properties.isIncludeReasoning())
                 .includeUsage(properties.isIncludeUsage())
@@ -39,7 +39,7 @@ public final class JaProtocolSupport {
     }
 
     /** Builds default non-streaming protocol response options from bound properties. */
-    public static ProtocolResponseOptions buildResponseOptions(JaProtocolPropertiesBase properties) {
+    public static ProtocolResponseOptions buildResponseOptions(JaProtocolProperties properties) {
         return ProtocolResponseOptions.builder()
                 .includeReasoning(properties.isIncludeReasoning())
                 .includeUsage(properties.isIncludeUsage())

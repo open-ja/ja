@@ -34,7 +34,6 @@ import io.github.kongweiguang.ja.ai.media.MediaTestFixtures;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.support.ProviderTestSupport.Collector;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
@@ -260,18 +259,15 @@ class ProviderMultimodalTest {
         assertEquals(ModelCapabilities.textOnly(), mockProvider.capabilities(null));
     }
 
-    /** Verifies direct provider calls reject forged media before any HTTP request is attempted. */
+    /** Verifies direct provider calls reject invalid media before any HTTP request is attempted. */
     @Test
     void rejectsForgedAttachmentContentBeforeAnyHttpRequest() throws Exception {
         OpenAiCompletionsProvider provider =
                 new OpenAiCompletionsProvider(transport, CODEC, CREDENTIALS, RetryPolicy.none());
-        byte[] headerOnlyPng = Arrays.copyOf(MediaTestFixtures.png(2, 2), 29);
         CompletionRequest request = CompletionRequest.builder()
                 .model(completions(server).withCapabilities(fullCapabilities()))
                 .addMessage(new UserMessage(List.of(
-                        new ImageContent(
-                                Base64.getEncoder().encodeToString(headerOnlyPng),
-                                "image/png"))))
+                        new ImageContent("not-base64!!!", "image/png"))))
                 .build();
         EventStream<AssistantMessageEvent, AssistantMessage> stream =
                 provider.stream(request, CancellationToken.none());

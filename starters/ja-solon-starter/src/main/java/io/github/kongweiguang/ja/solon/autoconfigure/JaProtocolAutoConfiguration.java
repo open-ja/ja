@@ -6,10 +6,11 @@ import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
-import io.github.kongweiguang.ja.solon.properties.JaProtocolProperties;
+import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
 import io.github.kongweiguang.ja.solon.web.AgentSseBridge;
 import io.github.kongweiguang.ja.solon.web.ProtocolSseBridge;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaProtocolSupport;
+import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
 import org.noear.solon.core.AppContext;
 import org.noear.solon.core.util.ClassUtil;
 
@@ -40,7 +41,7 @@ public final class JaProtocolAutoConfiguration {
     public static void registerIfApplicable(AppContext context) {
         JaProtocolProperties properties = context.getBean(JaProtocolProperties.class);
         if (properties == null) {
-            properties = JaProtocolProperties.bind(context.cfg());
+            properties = JaPropertiesBinder.bindProtocol(context.cfg());
             if (!properties.isEnabled()) {
                 return;
             }

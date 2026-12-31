@@ -136,8 +136,8 @@ public final class ProviderRequestSupport {
             }
         }
         // Direct provider calls bypass higher-level session validation, so every request must
-        // enforce complete encoded-length, count, cumulative-byte, magic-number, dimension, and
-        // container checks before credentials or any HTTP attempt are touched.
+        // enforce encoded-length, count, cumulative-byte, and AttachmentValidator checks before
+        // credentials or any HTTP attempt are touched.
         new AttachmentPolicy(capabilities.attachmentLimits())
                 .validate(request.messages(), capabilities);
     }

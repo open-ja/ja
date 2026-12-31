@@ -16,7 +16,7 @@ import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
 import io.github.kongweiguang.ja.protocol.openai.OpenAiChatProtocolAdapter;
-import io.github.kongweiguang.ja.spring.properties.JaProtocolProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
 import io.github.kongweiguang.ja.spring.web.AgentSseBridge;
 import io.github.kongweiguang.ja.spring.web.JaWebAutoConfiguration;
 import io.github.kongweiguang.ja.spring.web.ProtocolSseBridge;

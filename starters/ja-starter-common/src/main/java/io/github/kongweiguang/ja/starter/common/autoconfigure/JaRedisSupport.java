@@ -2,11 +2,11 @@
 package io.github.kongweiguang.ja.starter.common.autoconfigure;
 
 import io.github.kongweiguang.ja.redis.RedisOptions;
-import io.github.kongweiguang.ja.starter.common.properties.JaRedisPropertiesBase;
+import io.github.kongweiguang.ja.starter.common.properties.JaRedisProperties;
 import java.net.URI;
 
 /**
- * Shared builder translating {@link JaRedisPropertiesBase} into immutable {@link RedisOptions}.
+ * Shared builder translating {@link JaRedisProperties} into immutable {@link RedisOptions}.
  *
  * <p>Isolated so starters omitting optional {@code ja-redis} never link against Redis or Jedis.
  *
@@ -22,7 +22,7 @@ public final class JaRedisSupport {
      * <p>When {@code uri} is non-blank, host/port/database/ssl fields are left untouched so URI
      * components are never silently overwritten by property defaults.
      */
-    public static RedisOptions buildOptions(JaRedisPropertiesBase redis) {
+    public static RedisOptions buildOptions(JaRedisProperties redis) {
         RedisOptions.Builder builder = RedisOptions.builder();
         String uri = redis.getUri();
         if (uri != null && !uri.isBlank()) {

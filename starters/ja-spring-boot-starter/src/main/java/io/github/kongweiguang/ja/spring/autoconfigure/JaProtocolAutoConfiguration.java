@@ -6,7 +6,7 @@ import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
-import io.github.kongweiguang.ja.spring.properties.JaProtocolProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
 import io.github.kongweiguang.ja.spring.web.AgentSseBridge;
 import io.github.kongweiguang.ja.spring.web.JaWebAutoConfiguration;
 import io.github.kongweiguang.ja.spring.web.ProtocolSseBridge;
@@ -18,6 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
@@ -37,9 +38,16 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  */
 @AutoConfiguration(after = {JaAutoConfiguration.class, JaWebAutoConfiguration.class})
 @ConditionalOnClass(ProtocolAdapter.class)
-@EnableConfigurationProperties(JaProtocolProperties.class)
+@EnableConfigurationProperties
 @Conditional(JaProtocolAutoConfiguration.ProtocolEnabledCondition.class)
 public class JaProtocolAutoConfiguration {
+    /** Registers and binds {@code ja.agent.protocol.*} directly onto the shared properties type. */
+    @Bean
+    @ConditionalOnMissingBean(JaProtocolProperties.class)
+    @ConfigurationProperties(prefix = "ja.agent.protocol")
+    public JaProtocolProperties jaProtocolProperties() {
+        return new JaProtocolProperties();
+    }
     /**
      * Registers the fail-closed media URL and inline base64 size policy from
      * {@code ja.agent.protocol.*}.

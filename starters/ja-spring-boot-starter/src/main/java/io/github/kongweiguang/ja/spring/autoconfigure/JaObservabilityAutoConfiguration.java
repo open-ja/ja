@@ -3,7 +3,8 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 
 import io.github.kongweiguang.ja.observability.JaObservability;
 import io.github.kongweiguang.ja.observability.ObservabilityMiddleware;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaObservabilityProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.starter.common.autoconfigure.JaObservabilitySupport;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -15,9 +16,9 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Import;
 
 /**
  * Optional Spring Boot auto-configuration for Ja Agent observability middleware.
@@ -38,7 +39,7 @@ import org.springframework.context.annotation.Conditional;
         })
 @ConditionalOnClass({JaObservability.class, MeterRegistry.class})
 @ConditionalOnBean(MeterRegistry.class)
-@EnableConfigurationProperties(JaProperties.class)
+@Import(JaPropertiesBindings.Agent.class)
 @Conditional(JaObservabilityAutoConfiguration.EnabledCondition.class)
 public class JaObservabilityAutoConfiguration {
     /**
@@ -52,7 +53,7 @@ public class JaObservabilityAutoConfiguration {
             MeterRegistry meterRegistry,
             ObjectProvider<ObservationRegistry> observationRegistry,
             JaProperties properties) {
-        JaProperties.ObservabilityProperties observability = properties.getObservability();
+        JaObservabilityProperties observability = properties.getObservability();
         ObservationRegistry registry =
                 observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
         return JaObservability.create(

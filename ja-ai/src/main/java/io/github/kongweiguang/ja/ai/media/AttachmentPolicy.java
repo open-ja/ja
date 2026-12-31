@@ -24,12 +24,16 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Attachment policy enforcing strict base64 decoding, structural validation, capability negotiation,
- * and cumulative byte and count budgets before any model request is built.
+ * Attachment policy enforcing strict base64 decoding, pluggable {@link AttachmentValidator}
+ * checks, capability negotiation, and cumulative byte and count budgets before any model request is
+ * built.
  *
  * <p>All validation happens on decoded bytes with pre-decode base64 length checks so malformed or
  * oversized payloads cannot allocate unbounded memory. Attachment bodies are never included in
- * exception messages.
+ * exception messages. By default, validation uses {@link BasicAttachmentValidator#INSTANCE};
+ * callers may supply custom validators (such as antivirus or deep media scanners) through
+ * {@link #withValidator(AttachmentValidator)} or
+ * {@link #AttachmentPolicy(AttachmentLimits, AttachmentValidator)}.
  *
  * @author kongweiguang
  */
@@ -39,23 +43,45 @@ public final class AttachmentPolicy {
             new ConcurrentHashMap<>();
 
     private final AttachmentLimits limits;
+    private final AttachmentValidator validator;
 
     /**
-     * Creates a policy enforcing the supplied limits.
+     * Creates a policy enforcing the supplied limits with {@link BasicAttachmentValidator#INSTANCE}.
      *
      * @param limits non-null attachment limits
      */
     public AttachmentPolicy(AttachmentLimits limits) {
-        this.limits = Objects.requireNonNull(limits, "limits");
+        this(limits, BasicAttachmentValidator.INSTANCE);
     }
 
-    /** Creates a policy using the framework default attachment limits. */
+    /**
+     * Creates a policy enforcing the supplied limits and custom attachment validator.
+     *
+     * @param limits non-null attachment limits
+     * @param validator non-null attachment validator
+     */
+    public AttachmentPolicy(AttachmentLimits limits, AttachmentValidator validator) {
+        this.limits = Objects.requireNonNull(limits, "limits");
+        this.validator = Objects.requireNonNull(validator, "validator");
+    }
+
+    /** Creates a policy using framework default limits and {@link BasicAttachmentValidator#INSTANCE}. */
     public static AttachmentPolicy withDefaults() {
         return new AttachmentPolicy(AttachmentLimits.defaults());
     }
 
     /**
-     * Validates one already-constructed attachment against this policy's limits.
+     * Creates a policy using framework default limits and the supplied custom validator.
+     *
+     * @param validator non-null attachment validator
+     * @return policy delegating validation to {@code validator}
+     */
+    public static AttachmentPolicy withValidator(AttachmentValidator validator) {
+        return new AttachmentPolicy(AttachmentLimits.defaults(), validator);
+    }
+
+    /**
+     * Validates one already-constructed attachment against this policy's limits and validator.
      *
      * @param attachment attachment to validate
      */
@@ -63,7 +89,7 @@ public final class AttachmentPolicy {
         if (attachment == null) {
             throw JaException.invalidAttachment("attachment must not be null");
         }
-        String mimeType = MediaFormatInspector.normalizeMimeType(attachment.mimeType());
+        String mimeType = BasicAttachmentValidator.normalizeMimeType(attachment.mimeType());
         validateAttachment(attachment, limits, mimeType, false);
     }
 
@@ -130,7 +156,7 @@ public final class AttachmentPolicy {
                 if (!(block instanceof AttachmentContent attachment)) {
                     continue;
                 }
-                String mimeType = MediaFormatInspector.normalizeMimeType(attachment.mimeType());
+                String mimeType = BasicAttachmentValidator.normalizeMimeType(attachment.mimeType());
                 if (!capabilities.supportsModality(attachment.modality())) {
                     throw JaException.unsupportedMedia(
                             "Model capabilities do not support attachment modality "
@@ -188,12 +214,12 @@ public final class AttachmentPolicy {
     }
 
     /** Validates one attachment against the supplied effective limits and returns decoded data. */
-    private static DecodedAttachment validateAttachment(
+    private DecodedAttachment validateAttachment(
             AttachmentContent attachment,
             AttachmentLimits effectiveLimits,
             String mimeType,
             boolean computeDigest) {
-        MediaModality expectedModality = MediaFormatInspector.modalityOf(mimeType);
+        MediaModality expectedModality = BasicAttachmentValidator.modalityOf(mimeType);
         if (expectedModality == null) {
             throw JaException.unsupportedMedia(
                     "Unsupported attachment MIME type "
@@ -216,12 +242,15 @@ public final class AttachmentPolicy {
         String fileName = null;
         if (attachment instanceof DocumentContent document) {
             fileName = document.fileName();
-            MediaFormatInspector.validateFileName(fileName);
+            BasicAttachmentValidator.validateFileName(fileName);
         }
         String base64Data = attachment.base64Data();
-        ValidatedCacheKey cacheKey = base64Data == null
-                ? null
-                : new ValidatedCacheKey(mimeType, fileName, base64Data);
+        // Share the bounded metadata cache only for the stateless default validator so custom
+        // validators are always invoked and never retained inside a static map.
+        boolean useCache = validator == BasicAttachmentValidator.INSTANCE;
+        ValidatedCacheKey cacheKey = useCache && base64Data != null
+                ? new ValidatedCacheKey(mimeType, fileName, base64Data)
+                : null;
         if (!computeDigest && cacheKey != null) {
             Integer cachedLength = VALIDATED_CACHE.get(cacheKey);
             if (cachedLength != null) {
@@ -241,7 +270,8 @@ public final class AttachmentPolicy {
                             + effectiveLimits.maxFileBytes()
                             + " bytes");
         }
-        MediaFormatInspector.validate(mimeType, decodedBytes);
+        validator.validate(new AttachmentCandidate(
+                mimeType, attachment.modality(), fileName, decodedBytes, effectiveLimits));
         if (cacheKey != null) {
             cacheValidatedLength(cacheKey, decodedBytes.length);
         }

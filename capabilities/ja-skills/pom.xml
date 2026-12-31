@@ -12,7 +12,7 @@
 
     <artifactId>ja-skills</artifactId>
     <name>Ja Skills</name>
-    <description>Lazy SKILL.md discovery, catalogs, and read_skill extension support for Ja.</description>
+    <description>Lazy SKILL.md discovery, catalogs, read_skill extension, and optional JDBC persistence support for Ja.</description>
 
     <dependencies>
         <dependency>
@@ -30,6 +30,23 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>42.7.5</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <version>9.2.0</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

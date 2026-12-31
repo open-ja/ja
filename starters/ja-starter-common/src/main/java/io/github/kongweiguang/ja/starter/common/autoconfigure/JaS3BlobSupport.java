@@ -2,11 +2,11 @@
 package io.github.kongweiguang.ja.starter.common.autoconfigure;
 
 import io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions;
-import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobPropertiesBase;
+import io.github.kongweiguang.ja.starter.common.properties.JaS3BlobProperties;
 import java.net.URI;
 
 /**
- * Shared builder translating {@link JaS3BlobPropertiesBase} into immutable {@link S3BlobStoreOptions}.
+ * Shared builder translating {@link JaS3BlobProperties} into immutable {@link S3BlobStoreOptions}.
  *
  * <p>Isolated so starters omitting optional {@code ja-blob-s3} never link against AWS SDK types.
  *
@@ -21,7 +21,7 @@ public final class JaS3BlobSupport {
      * failing fast with a configuration message when {@code bucket} is blank.
      */
     public static S3BlobStoreOptions buildOptions(
-            JaS3BlobPropertiesBase s3, boolean requireNonBlankBucket) {
+            JaS3BlobProperties s3, boolean requireNonBlankBucket) {
         String bucket = s3.getBucket();
         if (requireNonBlankBucket && (bucket == null || bucket.isBlank())) {
             throw new IllegalStateException(

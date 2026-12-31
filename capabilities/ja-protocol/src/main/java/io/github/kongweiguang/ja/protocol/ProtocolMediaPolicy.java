@@ -10,10 +10,10 @@ import io.github.kongweiguang.ja.ai.error.JaException;
  * server-side deployments against SSRF via untrusted client image or document URLs while capping
  * decoded inline base64 payloads at 20 MiB.
  *
- * <p><strong>Security note:</strong> {@link ProtocolMediaGuard} performs zero-DNS syntactic and
- * literal IP/CIDR validation on inbound URLs. When {@code allowRemoteMediaUrls = true}, any
- * downstream HTTP fetcher that dereferences accepted URLs must also enforce DNS-resolved IP
- * pinning and per-hop redirect validation to prevent DNS rebinding and redirect-to-internal SSRF.
+ * <p><strong>Security note:</strong> {@link ProtocolMediaGuard} applies minimal baseline checks
+ * (HTTP(S) scheme, no userinfo/zone IDs/empty labels, and rejecting obvious local/private addresses
+ * via JDK {@code InetAddress}). When {@code allowRemoteMediaUrls = true}, supply a custom
+ * {@link MediaUrlPolicy} for enterprise SSRF firewalling, DNS pinning, and redirect validation.
  *
  * @author kongweiguang
  * @param allowRemoteMediaUrls whether {@code http://} and {@code https://} media URLs are permitted

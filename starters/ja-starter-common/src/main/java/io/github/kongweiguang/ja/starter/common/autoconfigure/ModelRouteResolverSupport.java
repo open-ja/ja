@@ -5,8 +5,8 @@ import io.github.kongweiguang.ja.agent.delivery.ModelRouteResolver;
 import io.github.kongweiguang.ja.agent.delivery.ModelRouteResolver.PrimaryRouteSpec;
 import io.github.kongweiguang.ja.agent.delivery.ModelRouteResolver.SummaryRouteSpec;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
-import io.github.kongweiguang.ja.starter.common.properties.JaCompactionPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaModelPropertiesBase;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaModelProperties;
 import java.util.Objects;
 
 /**
@@ -24,24 +24,24 @@ public final class ModelRouteResolverSupport {
     }
 
     /** Resolves the primary model reference from bound starter model properties. */
-    public static ModelRef resolvePrimary(JaModelPropertiesBase model) {
+    public static ModelRef resolvePrimary(JaModelProperties model) {
         return ModelRouteResolver.resolvePrimary(primarySpec(model));
     }
 
     /** Resolves the optional dedicated summary route against the resolved primary model. */
     public static ModelRef resolveSummary(
-            JaCompactionPropertiesBase.SummaryProperties summary,
+            JaCompactionProperties.SummaryProperties summary,
             ModelRef primaryModel) {
         return ModelRouteResolver.resolveSummary(summarySpec(summary), primaryModel);
     }
 
     /** Resolves the credential id for an explicit inline API key with core parity. */
-    public static String explicitCredentialId(JaModelPropertiesBase model) {
+    public static String explicitCredentialId(JaModelProperties model) {
         return ModelRouteResolver.explicitCredentialId(primarySpec(model));
     }
 
     /** Projects bound model properties into the shared primary route specification. */
-    private static PrimaryRouteSpec primarySpec(JaModelPropertiesBase model) {
+    private static PrimaryRouteSpec primarySpec(JaModelProperties model) {
         Objects.requireNonNull(model, "model");
         String apiKey = model.getApiKey();
         boolean hasInlineApiKey = apiKey != null && !apiKey.isBlank();
@@ -56,7 +56,7 @@ public final class ModelRouteResolverSupport {
     }
 
     /** Projects bound summary properties into the shared summary route specification. */
-    private static SummaryRouteSpec summarySpec(JaCompactionPropertiesBase.SummaryProperties summary) {
+    private static SummaryRouteSpec summarySpec(JaCompactionProperties.SummaryProperties summary) {
         Objects.requireNonNull(summary, "summary");
         return new SummaryRouteSpec(
                 summary.getModelApi(),

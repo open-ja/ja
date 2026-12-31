@@ -186,9 +186,9 @@ class OpenAiChatProtocolAdapterTest {
                         .errorCode());
     }
 
-    /** Verifies ProtocolMediaGuard Base64 OOM pre-check and zero-DNS CIDR SSRF protections. */
+    /** Verifies ProtocolMediaGuard Base64 OOM pre-check and baseline JDK InetAddress URL checks. */
     @Test
-    void mediaGuardBlocksBase64OomAndSsrfCidrRanges() {
+    void mediaGuardBlocksBase64OomAndLocalPrivateAddresses() {
         // Oversized base64 string rejected prior to decoding even with invalid chars beyond limit.
         String hugeInvalid = "!".repeat(64);
         JaException preCheck = assertThrows(
@@ -224,8 +224,6 @@ class OpenAiChatProtocolAdapterTest {
                 "https://user:pass@example.com/a.png",
                 "http://localhost/a.png",
                 "http://localhost./a.png",
-                "http://api.local/a.png",
-                "http://metadata.google.internal/a.png",
                 "http://127.0.0.1/a.png",
                 "http://169.254.169.254/latest/meta-data",
                 "http://10.0.0.1/a.png",
@@ -235,21 +233,12 @@ class OpenAiChatProtocolAdapterTest {
                 "http://224.0.0.1/a.png",
                 "http://[::1]/a.png",
                 "http://[fe80::1]/a.png",
-                "http://[fc00::1]/a.png",
-                "http://[fd12:3456::1]/a.png",
                 "http://[::ffff:127.0.0.1]/a.png",
-                "http://[::ffff:169.254.169.254]/a.png",
-                "http://[::ffff:0:127.0.0.1]/a.png",
-                "http://[64:ff9b:1::127.0.0.1]/a.png",
-                "http://2130706433/a.png",
-                "http://0177.0.0.1/a.png",
-                "http://169.254.169.254.nip.io/a.png",
-                "http://localtest.me/a.png",
-                "http://sub.lvh.me/a.png");
+                "http://[::ffff:169.254.169.254]/a.png");
         for (String blocked : blockedUrls) {
             assertThrows(JaException.class,
                     () -> ProtocolMediaGuard.validateRemoteMediaUrl(blocked, remoteAllowed),
-                    "Expected SSRF block for: " + blocked);
+                    "Expected baseline media guard block for: " + blocked);
         }
 
         // Public hosts and public IPs succeed when remote media URLs are opted in.

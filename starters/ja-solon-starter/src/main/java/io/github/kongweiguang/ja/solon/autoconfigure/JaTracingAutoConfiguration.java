@@ -2,7 +2,8 @@
 package io.github.kongweiguang.ja.solon.autoconfigure;
 
 import io.github.kongweiguang.ja.observability.otel.OtelExecutionTraceBridge;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaObservabilityProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import org.noear.solon.core.AppContext;
 
@@ -27,7 +28,7 @@ public final class JaTracingAutoConfiguration {
      * @param properties bound Ja agent properties
      */
     public static void registerIfApplicable(AppContext context, JaProperties properties) {
-        JaProperties.ObservabilityProperties observability = properties.getObservability();
+        JaObservabilityProperties observability = properties.getObservability();
         if (!observability.isEnabled()
                 || !observability.isTracingEnabled()
                 || context.hasWrap(ExecutionTraceBridge.class)) {

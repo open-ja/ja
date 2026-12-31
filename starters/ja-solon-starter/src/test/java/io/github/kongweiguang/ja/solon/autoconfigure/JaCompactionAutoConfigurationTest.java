@@ -26,7 +26,8 @@ import io.github.kongweiguang.ja.ai.stream.EventStream;
 import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import io.github.kongweiguang.ja.ai.provider.MockModelProvider;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,7 +73,7 @@ class JaCompactionAutoConfigurationTest {
         props.setProperty("ja.agent.model.max-tokens", "1024");
 
         withStartedContext(props, ctx -> {
-            JaProperties.CompactionProperties compaction =
+            JaCompactionProperties compaction =
                     ctx.getBean(JaProperties.class).getCompaction();
             assertThat(compaction.isEnabled()).isFalse();
             assertThat(compaction.getContextWindowTokens()).isEqualTo(64_000);
@@ -86,7 +87,7 @@ class JaCompactionAutoConfigurationTest {
             assertThat(compaction.getPruning().getProtectRecentTokens()).isEqualTo(6_000);
             assertThat(compaction.getPruning().getMaxPreviewChars()).isEqualTo(900);
             assertThat(compaction.getSummary().getMode())
-                    .isEqualTo(JaProperties.CompactionProperties.SummaryMode.MODEL);
+                    .isEqualTo(JaCompactionProperties.SummaryMode.MODEL);
             assertThat(compaction.getSummary().getMaxTokens()).isEqualTo(2_048);
             assertThat(compaction.getSummary().getMaxCalls()).isEqualTo(6);
             assertThat(compaction.getSummary().getModelProvider()).isEqualTo("deepseek");

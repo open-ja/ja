@@ -6,7 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.kongweiguang.ja.agent.delivery.ModelRouteResolver.PrimaryRouteSpec;
 import io.github.kongweiguang.ja.agent.delivery.RuntimeSettings;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaModelProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -29,7 +32,7 @@ class ModelRouteResolverTest {
     /** Delegates primary, summary, and explicit-key credential resolution to core parity. */
     @Test
     void delegatesRoutingToCoreResolver() {
-        JaProperties.ModelProperties model = new JaProperties.ModelProperties();
+        JaModelProperties model = new JaModelProperties();
         model.setProvider("custom");
         model.setApi(ModelApi.OPENAI_COMPLETIONS);
         model.setName("gpt-4.1");
@@ -50,15 +53,15 @@ class ModelRouteResolverTest {
                 .isEqualTo(URI.create("https://proxy.internal/v1/chat/completions"));
         assertThat(resolved.capabilities()).isEqualTo(ModelCapabilities.conservative());
 
-        JaProperties.CompactionProperties.SummaryProperties summary =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties summary =
+                new JaCompactionProperties.SummaryProperties();
         summary.setModelName("gpt-4.1-mini");
         ModelRef resolvedSummary = ModelRouteResolver.resolveSummary(summary, resolved);
         assertThat(resolvedSummary.model()).isEqualTo("gpt-4.1-mini");
         assertThat(resolvedSummary.endpoint()).isEqualTo(resolved.endpoint());
         assertThat(resolvedSummary.credentialId()).isEqualTo(resolved.credentialId());
 
-        JaProperties.ModelProperties inlineKey = new JaProperties.ModelProperties();
+        JaModelProperties inlineKey = new JaModelProperties();
         inlineKey.setName("gpt-4.1");
         inlineKey.setApiKey("sk-official-secret");
         String explicitId = ModelRouteResolver.explicitCredentialId(inlineKey);
@@ -76,7 +79,7 @@ class ModelRouteResolverTest {
                 ModelApi.ANTHROPIC_MESSAGES,
                 ModelApi.GOOGLE_GEMINI);
         for (String api : apis) {
-            JaProperties.ModelProperties model = new JaProperties.ModelProperties();
+            JaModelProperties model = new JaModelProperties();
             model.setApi(api);
             model.setName(ModelApi.GOOGLE_GEMINI.equals(api) ? "gemini-2.5-flash" : "local-model");
             model.setBaseUrl("http://localhost:8080/v1");
@@ -92,7 +95,7 @@ class ModelRouteResolverTest {
     /** Rejects contradictory anonymous plus inline key or explicit credential id combinations. */
     @Test
     void rejectsContradictoryAnonymousCredentialCombinations() {
-        JaProperties.ModelProperties withApiKey = new JaProperties.ModelProperties();
+        JaModelProperties withApiKey = new JaModelProperties();
         withApiKey.setName("local-model");
         withApiKey.setAnonymous(true);
         withApiKey.setApiKey("sk-should-fail");
@@ -101,15 +104,15 @@ class ModelRouteResolverTest {
         assertThatThrownBy(() -> ModelRouteResolver.explicitCredentialId(withApiKey))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        JaProperties.ModelProperties withCredId = new JaProperties.ModelProperties();
+        JaModelProperties withCredId = new JaModelProperties();
         withCredId.setName("local-model");
         withCredId.setAnonymous(true);
         withCredId.setCredentialId("OPENAI_API_KEY");
         assertThatThrownBy(() -> ModelRouteResolver.resolvePrimary(withCredId))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        JaProperties.CompactionProperties.SummaryProperties summaryConflict =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties summaryConflict =
+                new JaCompactionProperties.SummaryProperties();
         summaryConflict.setModelAnonymous(true);
         summaryConflict.setModelCredentialId("OTHER_KEY");
         ModelRef primary = ModelRef.mock("primary");
@@ -127,7 +130,7 @@ class ModelRouteResolverTest {
         props.setProperty("ja.agent.model.anonymous", "true");
         props.setProperty("ja.agent.compaction.summary.model-anonymous", "true");
 
-        JaProperties bound = JaProperties.bind(props);
+        JaProperties bound = JaPropertiesBinder.bind(props);
         assertThat(bound.getModel().isAnonymous()).isTrue();
         assertThat(bound.getCompaction().getSummary().isModelAnonymous()).isTrue();
         RuntimeSettings settings = bound.toRuntimeSettings();
@@ -154,7 +157,7 @@ class ModelRouteResolverTest {
     /** Verifies explicit credential id wins over inline API key and official origin defaults. */
     @Test
     void inlineKeyPrecedenceMatchesCore() {
-        JaProperties.ModelProperties explicit = new JaProperties.ModelProperties();
+        JaModelProperties explicit = new JaModelProperties();
         explicit.setName("gpt-4.1");
         explicit.setApiKey("sk-inline");
         explicit.setCredentialId("CUSTOM_CRED_ID");
@@ -162,7 +165,7 @@ class ModelRouteResolverTest {
         assertThat(ModelRouteResolver.resolvePrimary(explicit).credentialId())
                 .isEqualTo("CUSTOM_CRED_ID");
 
-        JaProperties.ModelProperties inlineOnly = new JaProperties.ModelProperties();
+        JaModelProperties inlineOnly = new JaModelProperties();
         inlineOnly.setName("gpt-4.1");
         inlineOnly.setApiKey("sk-inline");
         assertThat(ModelRouteResolver.explicitCredentialId(inlineOnly))
@@ -174,50 +177,50 @@ class ModelRouteResolverTest {
     /** Verifies same-origin, cross-origin, cross-protocol, anonymous, and opaque Gemini summary routes. */
     @Test
     void resolvesSummaryRoutesAcrossOriginProtocolAnonymousAndOpaqueGemini() {
-        JaProperties.ModelProperties primaryProps = new JaProperties.ModelProperties();
+        JaModelProperties primaryProps = new JaModelProperties();
         primaryProps.setApi(ModelApi.OPENAI_COMPLETIONS);
         primaryProps.setName("gpt-4.1");
         primaryProps.setBaseUrl("https://proxy.internal/v1");
         primaryProps.setAnonymous(true);
         ModelRef primaryAnon = ModelRouteResolver.resolvePrimary(primaryProps);
 
-        JaProperties.CompactionProperties.SummaryProperties sameOrigin =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties sameOrigin =
+                new JaCompactionProperties.SummaryProperties();
         sameOrigin.setModelName("gpt-4.1-mini");
         assertThat(ModelRouteResolver.resolveSummary(sameOrigin, primaryAnon).credentialId())
                 .isEqualTo(ModelRef.ANONYMOUS_CREDENTIAL_ID);
 
-        JaProperties.CompactionProperties.SummaryProperties crossOrigin =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties crossOrigin =
+                new JaCompactionProperties.SummaryProperties();
         crossOrigin.setModelName("gpt-4.1-mini");
         crossOrigin.setModelBaseUrl("https://other.internal/v1");
         assertThat(ModelRouteResolver.resolveSummary(crossOrigin, primaryAnon).credentialId())
                 .isNull();
 
-        JaProperties.CompactionProperties.SummaryProperties crossProtocol =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties crossProtocol =
+                new JaCompactionProperties.SummaryProperties();
         crossProtocol.setModelApi(ModelApi.ANTHROPIC_MESSAGES);
         crossProtocol.setModelName("claude-3-5-haiku");
         assertThat(ModelRouteResolver.resolveSummary(crossProtocol, primaryAnon).credentialId())
                 .isEqualTo("ANTHROPIC_API_KEY");
 
         ModelRef geminiOpaque = ModelRouteResolver.resolvePrimary(geminiOpaqueProps());
-        JaProperties.CompactionProperties.SummaryProperties unchangedGemini =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties unchangedGemini =
+                new JaCompactionProperties.SummaryProperties();
         unchangedGemini.setModelName("gemini-2.5-flash");
         assertThat(ModelRouteResolver.resolveSummary(unchangedGemini, geminiOpaque).endpoint())
                 .isEqualTo(geminiOpaque.endpoint());
 
-        JaProperties.CompactionProperties.SummaryProperties changedGemini =
-                new JaProperties.CompactionProperties.SummaryProperties();
+        JaCompactionProperties.SummaryProperties changedGemini =
+                new JaCompactionProperties.SummaryProperties();
         changedGemini.setModelName("gemini-2.5-pro");
         assertThatThrownBy(() -> ModelRouteResolver.resolveSummary(changedGemini, geminiOpaque))
                 .isInstanceOf(io.github.kongweiguang.ja.ai.error.JaException.class)
                 .hasMessageContaining("opaque Gemini endpoint");
     }
 
-    private static JaProperties.ModelProperties geminiOpaqueProps() {
-        JaProperties.ModelProperties props = new JaProperties.ModelProperties();
+    private static JaModelProperties geminiOpaqueProps() {
+        JaModelProperties props = new JaModelProperties();
         props.setApi(ModelApi.GOOGLE_GEMINI);
         props.setName("gemini-2.5-flash");
         props.setBaseUrl("https://proxy.internal/gemini/opaque-action:streamGenerateContent");

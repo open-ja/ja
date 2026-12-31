@@ -32,15 +32,15 @@ import io.github.kongweiguang.ja.ai.spi.HttpTransport;
 import io.github.kongweiguang.ja.ai.spi.ModelProvider;
 import io.github.kongweiguang.ja.ai.spi.ProviderRegistry;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
-import io.github.kongweiguang.ja.starter.common.properties.JaApprovalPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaAttachmentPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaCompactionPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaContextPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaModelPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaRedisPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaRetryPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaSubrunPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaToolOutputPropertiesBase;
+import io.github.kongweiguang.ja.starter.common.properties.JaApprovalProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaAttachmentProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaContextProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaModelProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaRedisProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaRetryProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaSubrunProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolOutputProperties;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -99,7 +99,7 @@ public final class JaRuntimeWiringSupport {
      * Creates a first-present-wins resolver binding any explicit {@code model.apiKey} strictly to
      * its resolved credential id so it never wildcard-matches unrelated providers.
      */
-    public static CredentialResolver createCredentialResolver(JaModelPropertiesBase model) {
+    public static CredentialResolver createCredentialResolver(JaModelProperties model) {
         String apiKey = model.getApiKey();
         CredentialResolver environment = Credentials.fromEnvironment();
         if (model.isAnonymous()) {
@@ -117,7 +117,7 @@ public final class JaRuntimeWiringSupport {
     }
 
     /** Creates the configured bounded exponential backoff policy. */
-    public static RetryPolicy createRetryPolicy(JaRetryPropertiesBase retry) {
+    public static RetryPolicy createRetryPolicy(JaRetryProperties retry) {
         return RetryPolicy.exponential(
                 retry.getMaxAttempts(), retry.getInitialDelay(), retry.getMaxDelay());
     }
@@ -137,7 +137,7 @@ public final class JaRuntimeWiringSupport {
 
     /** Applies the optional per-contributor context timeout override onto {@code settings}. */
     public static RuntimeSettings applyContextTimeout(
-            RuntimeSettings settings, JaContextPropertiesBase contextProperties) {
+            RuntimeSettings settings, JaContextProperties contextProperties) {
         if (contextProperties == null || contextProperties.getContributorTimeout() == null) {
             return settings;
         }
@@ -154,7 +154,7 @@ public final class JaRuntimeWiringSupport {
     }
 
     /** Builds core {@link AttachmentLimits} from bound starter attachment properties. */
-    public static AttachmentLimits attachmentLimits(JaAttachmentPropertiesBase attachments) {
+    public static AttachmentLimits attachmentLimits(JaAttachmentProperties attachments) {
         return new AttachmentLimits(
                 attachments.getMaxFileBytes(),
                 attachments.getMaxRequestBytes(),
@@ -164,7 +164,7 @@ public final class JaRuntimeWiringSupport {
     }
 
     /** Builds the default approval policy from bound properties using strict metadata projection. */
-    public static ApprovalPolicy defaultApprovalPolicy(JaApprovalPropertiesBase approval) {
+    public static ApprovalPolicy defaultApprovalPolicy(JaApprovalProperties approval) {
         return new ApprovalPolicy(
                 approval.getTimeout(),
                 DefaultApprovalArgumentProjector.strictDefault(),
@@ -174,7 +174,7 @@ public final class JaRuntimeWiringSupport {
     }
 
     /** Builds the default sub-run policy from bound properties. */
-    public static SubRunPolicy defaultSubRunPolicy(JaSubrunPropertiesBase subrun) {
+    public static SubRunPolicy defaultSubRunPolicy(JaSubrunProperties subrun) {
         return new SubRunPolicy(
                 subrun.getMaxDepth(),
                 subrun.getMaxConcurrentChildren(),
@@ -185,20 +185,20 @@ public final class JaRuntimeWiringSupport {
 
     /**
      * Builds the default summary generator from {@code summary.mode}, keeping mock routes offline
-     * when {@link JaCompactionPropertiesBase.SummaryMode#AUTO} is selected.
+     * when {@link JaCompactionProperties.SummaryMode#AUTO} is selected.
      */
     public static SummaryGenerator defaultSummaryGenerator(
-            JaCompactionPropertiesBase compaction,
+            JaCompactionProperties compaction,
             ProviderRegistry providerRegistry,
             ModelRef primaryModel,
             ContextPolicy policy) {
-        JaCompactionPropertiesBase.SummaryProperties summary = compaction.getSummary();
-        JaCompactionPropertiesBase.SummaryMode mode = summary.getMode();
-        if (mode == null || mode == JaCompactionPropertiesBase.SummaryMode.DETERMINISTIC) {
+        JaCompactionProperties.SummaryProperties summary = compaction.getSummary();
+        JaCompactionProperties.SummaryMode mode = summary.getMode();
+        if (mode == null || mode == JaCompactionProperties.SummaryMode.DETERMINISTIC) {
             return SummaryGenerator.deterministic();
         }
         ModelRef summaryModel = ModelRouteResolverSupport.resolveSummary(summary, primaryModel);
-        if (mode == JaCompactionPropertiesBase.SummaryMode.AUTO
+        if (mode == JaCompactionProperties.SummaryMode.AUTO
                 && ModelApi.MOCK.equals(summaryModel.api())) {
             return SummaryGenerator.deterministic();
         }
@@ -213,7 +213,7 @@ public final class JaRuntimeWiringSupport {
 
     /** Creates a blob-backed or bounded in-memory {@link ToolOutputStore} for offloading. */
     public static ToolOutputStore createDefaultToolOutputStore(
-            JaToolOutputPropertiesBase.OffloadProperties offload,
+            JaToolOutputProperties.OffloadProperties offload,
             AttachmentBlobStore blobStore,
             Clock clock) {
         if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {
@@ -226,7 +226,7 @@ public final class JaRuntimeWiringSupport {
 
     /** Configures tool-output store and projector wiring on {@code builder}. */
     public static void configureToolOutputOffload(
-            JaToolOutputPropertiesBase.OffloadProperties offload,
+            JaToolOutputProperties.OffloadProperties offload,
             ToolOutputStore resolvedStore,
             ToolOutputProjector customProjector,
             AgentRuntime.Builder builder) {
@@ -259,7 +259,7 @@ public final class JaRuntimeWiringSupport {
      * either live events or distributed admission that are not overridden by custom beans.
      */
     public static void validateRedisAvailability(
-            JaRedisPropertiesBase redis,
+            JaRedisProperties redis,
             LiveEventChannel liveEventChannel,
             ExecutionAdmission executionAdmission,
             ClassLoader loader) {

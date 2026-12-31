@@ -25,17 +25,9 @@ import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
-import io.github.kongweiguang.ja.starter.common.properties.JaAdmissionPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaBudgetPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaCommonProperties;
-import io.github.kongweiguang.ja.starter.common.properties.JaCompactionPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaHttpPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaLoopGuardPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaModelPropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaPromptCachePropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaSsePropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaStoragePropertiesBase;
-import io.github.kongweiguang.ja.starter.common.properties.JaToolExecutionPropertiesBase;
+import io.github.kongweiguang.ja.starter.common.properties.JaCompactionProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.starter.common.web.AgentSseBridgeSupport;
 import io.github.kongweiguang.ja.starter.common.web.ProtocolSseBridgeSupport;
 import java.time.Duration;
@@ -190,7 +182,7 @@ class StarterCommonHardeningTest {
 
     @Test
     void localStoragePropertiesDefaultsAndNormalizesDurabilityMode() {
-        JaStoragePropertiesBase.Local local = new JaStoragePropertiesBase.Local();
+        JaStorageProperties.Local local = new JaStorageProperties.Local();
         assertEquals("STRICT_FSYNC", local.getDurabilityMode());
 
         local.setDurabilityMode("BUFFERED_FLUSH");
@@ -208,10 +200,13 @@ class StarterCommonHardeningTest {
 
     @Test
     void commonPropertiesToRuntimeSettingsAppliesDefaultsAndRedactsSecrets() {
-        MinimalCommonProperties properties = new MinimalCommonProperties();
+        JaProperties properties = new JaProperties();
         RuntimeSettings defaults = properties.toRuntimeSettings();
 
-        assertEquals(JaCommonProperties.DEFAULT_MAX_TOKENS, defaults.maxTokens());
+        assertEquals(JaProperties.DEFAULT_MAX_TOKENS, defaults.maxTokens());
+        assertEquals(JaCompactionProperties.DEFAULT_OUTPUT_RESERVE_TOKENS,
+                properties.getCompaction().getOutputReserveTokens());
+        assertEquals(8_192, properties.getCompaction().getOutputReserveTokens());
         assertEquals(16, defaults.maxTurns());
         assertEquals("openai-completions", defaults.apiProtocol());
         assertEquals(ThinkingLevel.OFF, defaults.thinkingLevel());
@@ -334,90 +329,6 @@ class StarterCommonHardeningTest {
         public void fail(Object emitter, Throwable error) {
             failCount.incrementAndGet();
             failedLatch.countDown();
-        }
-    }
-
-    private static final class MinimalCommonProperties extends JaCommonProperties {
-        private final JaModelPropertiesBase model = new JaModelPropertiesBase();
-        private final JaCompactionPropertiesBase compaction = new MinimalCompactionProperties();
-        private final JaBudgetPropertiesBase budget = new JaBudgetPropertiesBase();
-        private final JaToolExecutionPropertiesBase toolExecution =
-                new JaToolExecutionPropertiesBase();
-        private final JaLoopGuardPropertiesBase loopGuard = new JaLoopGuardPropertiesBase();
-        private final JaPromptCachePropertiesBase promptCache = new JaPromptCachePropertiesBase();
-        private final JaAdmissionPropertiesBase admission = new JaAdmissionPropertiesBase();
-        private final JaHttpPropertiesBase http = new JaHttpPropertiesBase();
-        private final JaSsePropertiesBase sse = new JaSsePropertiesBase();
-
-        @Override
-        public JaModelPropertiesBase getModel() {
-            return model;
-        }
-
-        @Override
-        public JaCompactionPropertiesBase getCompaction() {
-            return compaction;
-        }
-
-        @Override
-        public JaBudgetPropertiesBase getBudget() {
-            return budget;
-        }
-
-        @Override
-        public JaToolExecutionPropertiesBase getToolExecution() {
-            return toolExecution;
-        }
-
-        @Override
-        public JaLoopGuardPropertiesBase getLoopGuard() {
-            return loopGuard;
-        }
-
-        @Override
-        public JaPromptCachePropertiesBase getPromptCache() {
-            return promptCache;
-        }
-
-        @Override
-        public JaAdmissionPropertiesBase getAdmission() {
-            return admission;
-        }
-
-        @Override
-        public JaHttpPropertiesBase getHttp() {
-            return http;
-        }
-
-        @Override
-        public JaSsePropertiesBase getSse() {
-            return sse;
-        }
-    }
-
-    private static final class MinimalCompactionProperties extends JaCompactionPropertiesBase {
-        private final PruningProperties pruning = new PruningProperties();
-        private final SummaryProperties summary = new SummaryProperties();
-        private final OverflowRecoveryProperties overflowRecovery =
-                new OverflowRecoveryProperties();
-
-        private MinimalCompactionProperties() {
-            super(8_192);
-        }
-
-        @Override
-        public PruningProperties getPruning() {
-            return pruning;
-        }
-
-        @Override
-        public SummaryProperties getSummary() {
-            return summary;
-        }
-
-        @Override
-        public OverflowRecoveryProperties getOverflowRecovery() {
-            return overflowRecovery;
         }
     }
 }

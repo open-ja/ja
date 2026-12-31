@@ -25,7 +25,7 @@ import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
 import io.github.kongweiguang.ja.protocol.openai.OpenAiChatProtocolAdapter;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaProtocolProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProtocolProperties;
 import io.github.kongweiguang.ja.solon.web.AgentSseBridge;
 import io.github.kongweiguang.ja.solon.web.ProtocolSseBridge;
 import java.util.Base64;

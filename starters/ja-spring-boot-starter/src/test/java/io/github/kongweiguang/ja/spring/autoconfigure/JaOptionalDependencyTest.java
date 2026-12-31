@@ -11,7 +11,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.spring.actuator.JaActuatorAutoConfiguration;
 import io.github.kongweiguang.ja.spring.actuator.JaHealthIndicator;
-import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
 import io.github.kongweiguang.ja.spring.web.AgentSseBridge;
 import io.github.kongweiguang.ja.spring.web.JaWebAutoConfiguration;
 import io.micrometer.core.instrument.MeterRegistry;

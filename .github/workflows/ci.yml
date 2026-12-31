@@ -63,7 +63,7 @@ jobs:
       - name: Run PostgreSQL integration tests
         run: >-
           ./mvnw --batch-mode --no-transfer-progress
-          -pl storage/ja-store-jdbc,capabilities/ja-skills-jdbc -am verify
+          -pl storage/ja-store-jdbc,capabilities/ja-skills -am verify
           -DskipUTs=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true
           -DfailIfNoTests=false -Dfailsafe.failIfNoSpecifiedTests=false
           '-Dit.test=ExternalJdbcDatabaseIT,ExternalJdbcSkillIT'
@@ -89,13 +89,13 @@ jobs:
                   10,
               ),
               (
-                  Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
+                  Path("capabilities/ja-skills/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
                   "io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT",
                   3,
               ),
           ]
           mysql_only = (
-              Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
+              Path("capabilities/ja-skills/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
               "io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT",
               1,
           )
@@ -207,7 +207,7 @@ jobs:
       - name: Run MySQL integration tests
         run: >-
           ./mvnw --batch-mode --no-transfer-progress
-          -pl storage/ja-store-jdbc,capabilities/ja-skills-jdbc -am verify
+          -pl storage/ja-store-jdbc,capabilities/ja-skills -am verify
           -DskipUTs=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true
           -DfailIfNoTests=false -Dfailsafe.failIfNoSpecifiedTests=false
           '-Dit.test=ExternalJdbcDatabaseIT,ExternalJdbcSkillIT,ExternalMysqlSkillCollationIT'
@@ -233,13 +233,13 @@ jobs:
                   10,
               ),
               (
-                  Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
+                  Path("capabilities/ja-skills/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT.xml"),
                   "io.github.kongweiguang.ja.skills.jdbc.ExternalJdbcSkillIT",
                   3,
               ),
           ]
           mysql_only = (
-              Path("capabilities/ja-skills-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
+              Path("capabilities/ja-skills/target/failsafe-reports/TEST-io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT.xml"),
               "io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT",
               1,
           )

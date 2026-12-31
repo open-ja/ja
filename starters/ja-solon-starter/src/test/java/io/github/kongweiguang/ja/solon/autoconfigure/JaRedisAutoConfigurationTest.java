@@ -15,8 +15,9 @@ import io.github.kongweiguang.ja.redis.RedisExecutionAdmission;
 import io.github.kongweiguang.ja.redis.RedisLiveEventChannel;
 import io.github.kongweiguang.ja.redis.RedisOptions;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
-import io.github.kongweiguang.ja.solon.properties.JaProperties;
-import io.github.kongweiguang.ja.solon.properties.JaRedisProperties;
+import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
+import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.properties.JaRedisProperties;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
@@ -236,7 +237,7 @@ class JaRedisAutoConfigurationTest {
         props.setProperty("ja.agent.redis.live-events-enabled", "false");
         props.setProperty("ja.agent.redis.admissionEnabled", "true");
 
-        JaRedisProperties redis = JaProperties.bind(props).getRedis();
+        JaRedisProperties redis = JaPropertiesBinder.bind(props).getRedis();
         assertThat(redis.isEnabled()).isTrue();
         assertThat(redis.getKeyPrefix()).isEqualTo("solon-cluster");
         assertThat(redis.getConnectTimeout()).isEqualTo(Duration.ofSeconds(5L));

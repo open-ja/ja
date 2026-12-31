@@ -4,7 +4,8 @@ package io.github.kongweiguang.ja.solon.autoconfigure;
 import io.github.kongweiguang.ja.agent.tool.search.Bm25ToolSearchStrategy;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchStrategy;
-import io.github.kongweiguang.ja.solon.properties.JaToolSearchProperties;
+import io.github.kongweiguang.ja.solon.properties.JaPropertiesBinder;
+import io.github.kongweiguang.ja.starter.common.properties.JaToolSearchProperties;
 import org.noear.solon.core.AppContext;
 
 /**
@@ -30,7 +31,7 @@ public final class JaToolSearchAutoConfiguration {
     public static void registerIfApplicable(AppContext context) {
         JaToolSearchProperties properties = context.getBean(JaToolSearchProperties.class);
         if (properties == null) {
-            properties = JaToolSearchProperties.bind(context.cfg());
+            properties = JaPropertiesBinder.bindToolSearch(context.cfg());
             context.wrapAndPut(JaToolSearchProperties.class, properties);
         }
 

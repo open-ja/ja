@@ -28,8 +28,6 @@ import io.github.kongweiguang.ja.protocol.agui.AgUiProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.aisdk.AiSdkProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.anthropic.AnthropicMessagesProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.openai.OpenAiChatProtocolAdapter;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,7 +36,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression tests for Wave 1A {@code ja-protocol} fixes: interleaved parallel tool calls in
- * Anthropic SSE, blank-ID tool call start deferral, and DNS-resolved SSRF blocking.
+ * Anthropic SSE, blank-ID tool call start deferral, and pluggable {@link MediaUrlPolicy} checks.
  *
  * @author kongweiguang
  */
@@ -115,53 +113,44 @@ class Wave1AProtocolRegressionTest {
         }
     }
 
-    /** Verifies ProtocolMediaGuard rejects hostnames whose DNS resolution points to private/loopback IPs. */
+    /** Verifies ProtocolMediaGuard enforces default checks and delegates custom rules to MediaUrlPolicy. */
     @Test
-    void mediaGuardBlocksDnsResolvedPrivateAndLoopbackAddresses() {
+    void mediaGuardDelegatesCustomRulesToMediaUrlPolicy() {
         ProtocolMediaPolicy policy = new ProtocolMediaPolicy(true, 1024 * 1024);
+        List<String> seen = new ArrayList<>();
+        MediaUrlPolicy allowlist = url -> {
+            seen.add(url.getHost());
+            if (!"public.cdn.test".equals(url.getHost())) {
+                throw JaException.invalidArgument("Disallowed host: " + url.getHost());
+            }
+        };
+        // Built-in local/private checks reject before invoking custom MediaUrlPolicy.
         assertThrows(JaException.class, () -> ProtocolMediaGuard.validateRemoteMediaUrl(
-                "https://rebind.evil.test/a.png",
-                policy,
-                host -> new InetAddress[] {InetAddress.getByAddress(new byte[] {127, 0, 0, 1})}));
+                "http://127.0.0.1/a.png", policy, allowlist));
         assertThrows(JaException.class, () -> ProtocolMediaGuard.validateRemoteMediaUrl(
-                "https://meta.evil.test/a.png",
-                policy,
-                host -> new InetAddress[] {
-                    InetAddress.getByAddress(new byte[] {(byte) 169, (byte) 254, (byte) 169, (byte) 254})
-                }));
-        assertTrue(ProtocolMediaGuard.isBlockedHost(
-                "unresolvable.test",
-                host -> {
-                    throw new UnknownHostException(host);
-                },
-                true));
+                "http://169.254.169.254/latest/meta-data", policy, allowlist));
+        assertTrue(seen.isEmpty());
+
+        assertThrows(JaException.class, () -> ProtocolMediaGuard.validateRemoteMediaUrl(
+                "https://other.example.test/a.png", policy, allowlist));
         assertEquals("https://public.cdn.test/a.png", ProtocolMediaGuard.validateRemoteMediaUrl(
-                "https://public.cdn.test/a.png",
-                policy,
-                host -> new InetAddress[] {InetAddress.getByAddress(new byte[] {93, (byte) 184, (byte) 216, 34})})
-                .toString());
+                "https://public.cdn.test/a.png", policy, allowlist).toString());
+        assertEquals(List.of("other.example.test", "public.cdn.test"), seen);
     }
 
-    /** Verifies empty DNS labels, IPv6 zone IDs, and 6to4/Teredo tunneling prefixes are blocked. */
+    /** Verifies empty DNS labels and IPv6 zone IDs are blocked by default. */
     @Test
-    void mediaGuardBlocksEmptyLabelsZoneIdsAndTunnelPrefixes() {
+    void mediaGuardBlocksEmptyLabelsAndZoneIds() {
         ProtocolMediaPolicy policy = new ProtocolMediaPolicy(true, 1024 * 1024);
         List<String> blockedUrls = List.of(
                 "http://foo..bar/a.png",
                 "http://.example.com/a.png",
-                "http://[2606:2800:220:1::1%25lo]/a.png",
-                "http://[2002:7f00:0001::1]/a.png",
-                "http://[2001:0000::1]/a.png");
+                "http://[2606:2800:220:1::1%25lo]/a.png");
         for (String url : blockedUrls) {
             assertThrows(
                     JaException.class,
-                    () -> ProtocolMediaGuard.validateRemoteMediaUrl(
-                            url,
-                            policy,
-                            host -> {
-                                throw new UnknownHostException(host);
-                            }),
-                    "Expected SSRF guard to block " + url);
+                    () -> ProtocolMediaGuard.validateRemoteMediaUrl(url, policy),
+                    "Expected default media guard to block " + url);
         }
     }
 
