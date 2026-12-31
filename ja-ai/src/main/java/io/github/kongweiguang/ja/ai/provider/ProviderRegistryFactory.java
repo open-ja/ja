@@ -41,7 +41,7 @@ public final class ProviderRegistryFactory {
         try {
             return createDefault(
                     transport,
-                    new JacksonJsonCodec(),
+                    JacksonJsonCodec.shared(),
                     credentials,
                     RetryPolicy.exponential(3, Duration.ofMillis(200), Duration.ofSeconds(5)))
                     .ownResource(transport);
@@ -55,7 +55,7 @@ public final class ProviderRegistryFactory {
     public static ProviderRegistry createDefault(
             OkHttpClient client, CredentialResolver credentials, RetryPolicy retryPolicy) {
         return createDefault(
-                new OkHttpTransport(client), new JacksonJsonCodec(), credentials, retryPolicy);
+                new OkHttpTransport(client), JacksonJsonCodec.shared(), credentials, retryPolicy);
     }
 
     /** Creates all built-in providers with fully explicit infrastructure ports. */

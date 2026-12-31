@@ -4,7 +4,7 @@ package io.github.kongweiguang.ja.solon.autoconfigure;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.agent.tool.Tools;
-import java.lang.reflect.Method;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaToolScannerSupport;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -175,12 +175,7 @@ public final class JaToolBeanScanner {
 
     /** Checks the same public-method boundary used by the core reflective registrar. */
     private static boolean hasJaToolMethods(Class<?> type) {
-        for (Method method : type.getMethods()) {
-            if (method.getAnnotation(JaTool.class) != null) {
-                return true;
-            }
-        }
-        return false;
+        return JaToolScannerSupport.hasJaToolMethods(type);
     }
 
     /** Skips Solon, Apache, and starter infrastructure classes while discovering application tools. */

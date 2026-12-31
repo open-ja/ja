@@ -327,7 +327,7 @@ public final class RequestPlanner {
         long responseSchemaTokens = resolveResponseSchemaTokens(input);
         // Prompt sections are already rendered into stableSystemPrompt; pass List.of() here so
         // token accounting and request fingerprinting never double-count section text.
-        ContextUsage usage = effectiveContextManager.measure(
+        ContextManager.ContextMeasurement measurement = effectiveContextManager.measureWithFingerprint(
                 input.readView(),
                 contextPolicy,
                 effectiveModel,
@@ -338,15 +338,9 @@ public final class RequestPlanner {
                 input.responseFormat(),
                 responseSchemaTokens,
                 projected);
+        ContextUsage usage = measurement.usage();
         effectiveContextManager.assertFixedOverheadWithinBudget(usage, contextPolicy);
-
-        String fingerprint = ContextManager.requestFingerprint(
-                stableSystemPrompt,
-                dynamicContextPrompt,
-                List.of(),
-                visibleTools,
-                input.responseFormat(),
-                responseSchemaTokens);
+        String fingerprint = measurement.requestFingerprint();
 
         BudgetReservation reservation = reserveBudget(input, effectiveModel, usage, contextPolicy);
         PromptCachePolicy effectiveCachePolicy = scopeCachePolicy(turnPlan.cachePolicy(), profile);

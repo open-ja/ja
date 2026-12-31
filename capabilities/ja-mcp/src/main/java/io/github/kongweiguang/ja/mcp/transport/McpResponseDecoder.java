@@ -37,7 +37,7 @@ import java.util.Optional;
  */
 final class McpResponseDecoder {
     static final String TOOLS_LIST_CHANGED_METHOD = "notifications/tools/list_changed";
-    private static final int MAX_ERROR_DIAGNOSTIC_CHARS = 256;
+    private static final int MAX_ERROR_DIAGNOSTIC_CHARS = McpTransportSupport.MAX_ERROR_CHARS;
 
     private final JsonCodec codec;
 
@@ -270,18 +270,11 @@ final class McpResponseDecoder {
                 && !(contentType == null && looksLikeSse(body))) {
             return 0;
         }
-        McpSseParser parser = new McpSseParser();
         int count = 0;
-        String[] lines = body.split("\\r\\n|\\r|\\n", -1);
-        for (String line : lines) {
-            McpSseParser.Event event = parser.accept(line);
-            if (event != null && isToolsListChangedEvent(event.data(), event.eventType())) {
+        for (McpSseParser.Event event : McpSseParser.parseAll(body)) {
+            if (isToolsListChangedEvent(event.data(), event.eventType())) {
                 count++;
             }
-        }
-        McpSseParser.Event tail = parser.finish();
-        if (tail != null && isToolsListChangedEvent(tail.data(), tail.eventType())) {
-            count++;
         }
         return count;
     }
@@ -352,20 +345,9 @@ final class McpResponseDecoder {
 
     /** Parses SSE data lines according to the event-stream line and multiline-data rules. */
     private JsonObject decodeSse(String body, long requestId) {
-        McpSseParser parser = new McpSseParser();
-        List<McpSseParser.Event> events = new ArrayList<>();
-        String[] lines = (body == null ? "" : body).split("\\r\\n|\\r|\\n", -1);
+        final List<McpSseParser.Event> events;
         try {
-            for (String line : lines) {
-                McpSseParser.Event event = parser.accept(line);
-                if (event != null) {
-                    events.add(event);
-                }
-            }
-            McpSseParser.Event tail = parser.finish();
-            if (tail != null) {
-                events.add(tail);
-            }
+            events = McpSseParser.parseAll(body);
         } catch (JaException error) {
             throw McpTransportException.maybeSent(error);
         }

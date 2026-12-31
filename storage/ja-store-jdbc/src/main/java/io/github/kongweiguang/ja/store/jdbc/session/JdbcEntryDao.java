@@ -7,32 +7,24 @@ import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
-import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
-import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
-import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
+import io.github.kongweiguang.ja.agent.store.codec.SeededSessionSupport;
 import io.github.kongweiguang.ja.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.model.DocumentContent;
-import io.github.kongweiguang.ja.ai.model.Message;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * JDBC DAO for append-only {@code ja_entry} tree nodes and compaction-bounded active-path reads.
@@ -343,94 +335,9 @@ public final class JdbcEntryDao {
             SessionKey childKey,
             InitialContextSeed seed,
             List<StoredAttachment> attachments) {
-        List<StoredAttachment> explicit = List.copyOf(attachments);
-        boolean[] usedExplicit = new boolean[explicit.size()];
-        List<StoredAttachment> derived = new ArrayList<>();
-        AttachmentWriter writer = attachment -> {
-            byte[] bytes;
-            try {
-                bytes = Base64.getDecoder().decode(
-                        Objects.requireNonNull(attachment.base64Data(), "base64Data"));
-            } catch (IllegalArgumentException error) {
-                throw JaException.invalidAttachment("Invalid base64 attachment payload", error);
-            }
-            String sha256 = JdbcValues.sha256Hex(bytes);
-            String fileName = attachment instanceof DocumentContent document
-                    ? document.fileName()
-                    : null;
-            for (int index = 0; index < explicit.size(); index++) {
-                if (usedExplicit[index]) {
-                    continue;
-                }
-                StoredAttachment candidate = explicit.get(index);
-                AttachmentRef ref = candidate.reference();
-                if (ref.modality() == attachment.modality()
-                        && ref.mimeType().equalsIgnoreCase(attachment.mimeType())
-                        && Objects.equals(ref.fileName(), fileName)
-                        && ref.sizeBytes() == bytes.length
-                        && ref.sha256().equalsIgnoreCase(sha256)
-                        && Arrays.equals(candidate.content(), bytes)) {
-                    usedExplicit[index] = true;
-                    return ref;
-                }
-            }
-            AttachmentRef created = new AttachmentRef(
-                    "att-" + UUID.randomUUID(),
-                    attachment.modality(),
-                    attachment.mimeType(),
-                    fileName,
-                    bytes.length,
-                    sha256);
-            derived.add(new StoredAttachment(created, bytes));
-            return created;
-        };
-        List<SessionEntry> entries = new ArrayList<>();
-        String parentId = null;
-        long revision = 0L;
-        for (Message message : seed.messages()) {
-            revision++;
-            String entryId = "seed-" + UUID.randomUUID();
-            entries.add(new SessionEntry(
-                    entryId,
-                    childKey.sessionId(),
-                    parentId,
-                    revision,
-                    EntryType.MESSAGE,
-                    MessageCodec.toJson(message, writer),
-                    seed.capturedAt()));
-            parentId = entryId;
-        }
-        for (int index = 0; index < explicit.size(); index++) {
-            if (!usedExplicit[index]) {
-                throw JaException.invalidAttachment(
-                        "Passed attachment is not referenced by seeded entries: "
-                                + explicit.get(index).reference().attachmentId());
-            }
-        }
-        revision++;
-        JsonObject.Builder source = JsonObject.builder()
-                .put("kind", "initial_context_seed")
-                .put("parentSessionId", seed.sourceSessionKey().sessionId())
-                .put("parentRunId", seed.parentRunId())
-                .put("sourceSessionVersion", seed.sourceSessionVersion())
-                .put("depth", (long) seed.depth())
-                .put("capturedAt", seed.capturedAt().toString());
-        if (seed.sourceTipEntryId() == null) {
-            source.putNull("sourceTipEntryId");
-        } else {
-            source.put("sourceTipEntryId", seed.sourceTipEntryId());
-        }
-        entries.add(new SessionEntry(
-                "seed-" + UUID.randomUUID(),
-                childKey.sessionId(),
-                parentId,
-                revision,
-                EntryType.CUSTOM,
-                source.build(),
-                seed.capturedAt()));
-        List<StoredAttachment> allAttachments = new ArrayList<>(explicit);
-        allAttachments.addAll(derived);
-        return new SeededData(List.copyOf(entries), List.copyOf(allAttachments));
+        SeededSessionSupport.SeededBundle bundle =
+                SeededSessionSupport.buildSeeded(childKey, seed, attachments);
+        return new SeededData(bundle.entries(), bundle.attachments());
     }
 
     /** Prepared entries and resolved attachments for a seeded child session. */

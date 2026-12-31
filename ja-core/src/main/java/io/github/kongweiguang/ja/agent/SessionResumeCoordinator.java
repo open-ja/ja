@@ -36,12 +36,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Coordinates resuming suspended/ready/claimed runs, fenced segment dispatch, transient initialization failure retries, and pre-admission cancellation cleanup.
+ * Coordinates resuming suspended/ready/claimed runs, fenced segment dispatch, transient
+ * initialization failure retries, and pre-admission cancellation cleanup.
  *
  * @author kongweiguang
  */
 final class SessionResumeCoordinator {
     private static final Logger LOGGER = LoggerFactory.getLogger(SessionResumeCoordinator.class);
+    private static final int MAX_PENDING_RESUMES_PER_CLAIM = 16;
+
     private final AgentSession session;
     private final SessionObserverRegistry state;
 
@@ -51,77 +54,12 @@ final class SessionResumeCoordinator {
         this.state = state;
     }
 
-    /** Resumes a recoverable or {@code READY}-suspended run after pre-claim validation via
+    /**
+     * Resumes a recoverable or {@code READY}-suspended run after pre-claim validation via
      * {@link RecoveryValidator}, dispatching onto the shared executor under a fresh permit.
      */
     void resumeRun(RunKey runKey) {
-        Objects.requireNonNull(runKey, "runKey");
-        if (!session.key.equals(runKey.sessionKey())) {
-            throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
-        }
-        session.deps.beginAdmission().run();
-        try {
-            StoredRun stored = session.deps.runStore().findRun(runKey)
-                    .orElseThrow(() -> JaException.invalidArgument("Unknown run: " + runKey.runId()));
-            RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
-            SessionSnapshot header = session.profileSupport.snapshot();
-            SuspensionBatch openSuspension = session.deps.suspensionStore().findOpen(runKey).orElse(null);
-            RecoveryValidationResult validation = session.profileSupport.validateRecovery(stored, checkpoint, header, openSuspension, runKey);
-            if (validation instanceof RecoveryValidationResult.Rejected rejected) {
-                session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, "explicit resume");
-                throw SessionProfileSupport.recoveryRejectionException(runKey, rejected);
-            }
-
-            if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting run resumes (draining or closing)");
-            }
-            Optional<ExecutionAdmission.AdmissionPermit> permitOpt =
-                    session.deps.runDispatcher().tryAcquireNonBlockingRunPermit(session.key.tenantId());
-            if (permitOpt.isEmpty()) {
-                throw JaException.executionRejected(
-                        "No run admission permit available to resume run '" + runKey.runId() + "'");
-            }
-            ExecutionAdmission.AdmissionPermit runPermit = permitOpt.get();
-            SessionLifecycle.SessionPermit permit = null;
-            boolean transferred = false;
-            try {
-                permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
-                if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                    throw JaException.executionRejected(
-                            "Agent runtime is not accepting run resumes (draining or closing)");
-                }
-                Instant now = session.deps.clock().instant();
-                Optional<ExecutionFence> claimed = session.deps.runStore().claim(
-                        runKey, session.deps.instanceId(), now, now.plus(session.deps.leaseDuration()));
-                if (claimed.isEmpty()) {
-                    return;
-                }
-                ExecutionFence fence = claimed.get();
-                TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
-                DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
-                run.fence(fence);
-                run.registerObservers();
-                ExecutionSegment segment = new ExecutionSegment(
-                        run, fence, permit, runPermit, traceContext);
-                boolean published;
-                synchronized (state.stateLock) {
-                    published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
-                }
-                if (!published) {
-                    SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
-                    return;
-                }
-                transferred = true;
-                dispatchSegment(run, segment);
-            } finally {
-                if (!transferred) {
-                    session.lifecycleCoordinator.closePermitsSafely(permit, runPermit);
-                }
-            }
-        } finally {
-            session.deps.endAdmission().run();
-        }
+        executeResume(ResumeMode.EXPLICIT, runKey, null, null);
     }
 
     /**
@@ -130,85 +68,7 @@ final class SessionResumeCoordinator {
      * relaxing {@code RecoveryValidator}'s auto-recovery block on paused runs.
      */
     void resumePausedRun(RunKey runKey) {
-        Objects.requireNonNull(runKey, "runKey");
-        if (!session.key.equals(runKey.sessionKey())) {
-            throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
-        }
-        session.deps.beginAdmission().run();
-        try {
-            if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                return;
-            }
-            StoredRun stored = session.deps.runStore().findRun(runKey)
-                    .orElseThrow(() -> JaException.invalidArgument("Unknown run: " + runKey.runId()));
-            if (stored.state() != RunState.PAUSED) {
-                return;
-            }
-            RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
-            RecoveryValidationResult validation = session.deps.recoveryValidator()
-                    .validateActiveAuthorization(stored, stored.profile(), checkpoint);
-            if (validation instanceof RecoveryValidationResult.Rejected rejected) {
-                session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, "paused resume");
-                throw SessionProfileSupport.recoveryRejectionException(runKey, rejected);
-            }
-            Optional<ExecutionAdmission.AdmissionPermit> permitOpt =
-                    session.deps.runDispatcher().tryAcquireNonBlockingRunPermit(session.key.tenantId());
-            if (permitOpt.isEmpty()) {
-                session.deps.pendingResumeScheduler().enqueue(runKey);
-                return;
-            }
-            ExecutionAdmission.AdmissionPermit runPermit = permitOpt.get();
-            SessionLifecycle.SessionPermit permit = null;
-            boolean transferred = false;
-            try {
-                synchronized (state.stateLock) {
-                    try {
-                        permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
-                    } catch (SessionBusyException busy) {
-                        state.markPendingSignalLocked(
-                                runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
-                        return;
-                    }
-                }
-                Instant now = session.deps.clock().instant();
-                Optional<ExecutionFence> claimed = session.deps.runStore().claim(
-                        runKey, session.deps.instanceId(), now, now.plus(session.deps.leaseDuration()));
-                if (claimed.isEmpty()) {
-                    return;
-                }
-                ExecutionFence fence = claimed.get();
-                List<RunCommand> pendingResumes = session.deps.runStore()
-                        .pollPendingCommands(runKey, RunCommandKind.RESUME, 16);
-                if (!pendingResumes.isEmpty()) {
-                    List<String> resumeIds = pendingResumes.stream()
-                            .map(RunCommand::commandId)
-                            .toList();
-                    session.deps.runStore().markCommandsConsumed(runKey, fence, resumeIds, now);
-                }
-                TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
-                DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
-                run.fence(fence);
-                run.registerObservers();
-                ExecutionSegment segment = new ExecutionSegment(
-                        run, fence, permit, runPermit, traceContext);
-                boolean published;
-                synchronized (state.stateLock) {
-                    published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
-                }
-                if (!published) {
-                    SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
-                    return;
-                }
-                transferred = true;
-                dispatchSegment(run, segment);
-            } finally {
-                if (!transferred) {
-                    session.lifecycleCoordinator.closePermitsSafely(permit, runPermit);
-                }
-            }
-        } finally {
-            session.deps.endAdmission().run();
-        }
+        executeResume(ResumeMode.PAUSED, runKey, null, null);
     }
 
     /**
@@ -217,122 +77,7 @@ final class SessionResumeCoordinator {
      * slot defers cleanly and saturated nodes never waste leases.
      */
     void resumeReadyRun(RunKey runKey) {
-        Objects.requireNonNull(runKey, "runKey");
-        if (!session.key.equals(runKey.sessionKey())) {
-            throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
-        }
-        session.deps.beginAdmission().run();
-        try {
-            if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                return;
-            }
-            SessionLifecycle.SessionPermit permit;
-            boolean redispatchAfterEviction = false;
-            synchronized (state.stateLock) {
-                try {
-                    permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
-                } catch (SessionBusyException busy) {
-                    state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
-                    return;
-                } catch (JaException closed) {
-                    if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                        redispatchAfterEviction = true;
-                        permit = null;
-                    } else {
-                        throw closed;
-                    }
-                }
-            }
-            if (redispatchAfterEviction) {
-                if (session.deps.acceptsNewWork().getAsBoolean()) {
-                    session.deps.pendingResumeScheduler().enqueue(runKey);
-                }
-                return;
-            }
-            ExecutionAdmission.AdmissionPermit runPermit = null;
-            boolean transferred = false;
-            boolean deferForPermit = false;
-            try {
-                Optional<StoredRun> storedOpt = session.deps.runStore().findRun(runKey);
-                if (storedOpt.isEmpty() || storedOpt.get().state().isTerminal()) {
-                    return;
-                }
-                Optional<SessionSnapshot> headerOpt = session.deps.sessionStore().find(session.key);
-                if (headerOpt.isEmpty()) {
-                    return;
-                }
-                StoredRun stored = storedOpt.get();
-                RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
-                SuspensionBatch openSuspension = session.deps.suspensionStore().findOpen(runKey).orElse(null);
-                RecoveryValidationResult validation =
-                        session.profileSupport.validateRecovery(stored, checkpoint, headerOpt.get(), openSuspension, runKey);
-                if (validation instanceof RecoveryValidationResult.Rejected rejected) {
-                    session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, "READY resume");
-                    return;
-                }
-                if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                    return;
-                }
-                Optional<ExecutionAdmission.AdmissionPermit> acquired =
-                        session.deps.runDispatcher().tryAcquireNonBlockingRunPermit(session.key.tenantId());
-                if (acquired.isEmpty()) {
-                    LOGGER.debug(
-                            "Deferring READY resume for {} because no run permit is available",
-                            runKey);
-                    deferForPermit = true;
-                    return;
-                }
-                runPermit = acquired.get();
-                Instant now = session.deps.clock().instant();
-                ExecutionFence fence;
-                if (isLocallyReusableFence(stored, now)) {
-                    fence = stored.fence();
-                } else {
-                    if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                        return;
-                    }
-                    Optional<ExecutionFence> claimed = session.deps.runStore().claim(
-                            runKey, session.deps.instanceId(), now, now.plus(session.deps.leaseDuration()));
-                    if (claimed.isEmpty()) {
-                        Optional<StoredRun> locallyOwned = reconcileOwnedFenceAfterEmptyClaim(runKey, now);
-                        if (locallyOwned.isEmpty()) {
-                            return;
-                        }
-                        stored = locallyOwned.get();
-                        fence = stored.fence();
-                    } else {
-                        fence = claimed.get();
-                    }
-                }
-                TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
-                DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
-                run.fence(fence);
-                run.registerObservers();
-                ExecutionSegment segment = new ExecutionSegment(
-                        run, fence, permit, runPermit, traceContext);
-                boolean published;
-                synchronized (state.stateLock) {
-                    published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
-                }
-                if (!published) {
-                    SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
-                    return;
-                }
-                transferred = true;
-                dispatchSegment(run, segment);
-            } finally {
-                if (!transferred) {
-                    session.lifecycleCoordinator.closePermitsSafely(permit, runPermit);
-                    if (deferForPermit) {
-                        // Enqueue AFTER releasing the session permit so the lost-wakeup probe in
-                        // AgentRuntime.enqueuePendingResume can acquire it without hitting SessionBusy.
-                        session.deps.pendingResumeScheduler().enqueue(runKey);
-                    }
-                }
-            }
-        } finally {
-            session.deps.endAdmission().run();
-        }
+        executeResume(ResumeMode.READY, runKey, null, null);
     }
 
     /**
@@ -347,108 +92,7 @@ final class SessionResumeCoordinator {
             runPermit.close();
             return;
         }
-        SessionLifecycle.SessionPermit permit = null;
-        boolean transferred = false;
-        boolean redispatchAfterEviction = false;
-        try {
-            synchronized (state.stateLock) {
-                if (state.activeRun != null && state.activeRun.runId().equals(runKey.runId())) {
-                    state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
-                    return;
-                }
-                try {
-                    permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
-                } catch (SessionBusyException busy) {
-                    state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
-                    return;
-                } catch (JaException closed) {
-                    if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                        redispatchAfterEviction = true;
-                        return;
-                    }
-                    throw closed;
-                }
-            }
-            Optional<StoredRun> storedOpt = session.deps.runStore().findRun(runKey);
-            if (storedOpt.isEmpty() || storedOpt.get().state().isTerminal()) {
-                return;
-            }
-            StoredRun stored = storedOpt.get();
-            if (stored.state() == RunState.OUTCOME_UNKNOWN) {
-                return;
-            }
-            Optional<SessionSnapshot> headerOpt = session.deps.sessionStore().find(session.key);
-            if (headerOpt.isEmpty()) {
-                return;
-            }
-            RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
-            SuspensionBatch openSuspension = session.deps.suspensionStore().findOpen(runKey).orElse(null);
-            if (stored.state() == RunState.SUSPENDED
-                    && (openSuspension == null || openSuspension.state() != SuspensionState.READY)) {
-                return;
-            }
-            List<RunCommand> pendingResumes = stored.state() == RunState.PAUSED
-                    ? session.deps.runStore().pollPendingCommands(runKey, RunCommandKind.RESUME, 16)
-                    : List.of();
-            RecoveryValidationResult validation = session.profileSupport.validateRecovery(
-                    stored,
-                    checkpoint,
-                    headerOpt.get(),
-                    openSuspension,
-                    runKey,
-                    !pendingResumes.isEmpty());
-            if (validation instanceof RecoveryValidationResult.Rejected rejected) {
-                session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, "deferred resume");
-                return;
-            }
-            Instant now = session.deps.clock().instant();
-            ExecutionFence effectiveFence;
-            if (isLocallyReusableFence(stored, now)) {
-                effectiveFence = stored.fence();
-            } else {
-                Optional<ExecutionFence> claimed = session.deps.runStore().claim(
-                        runKey, session.deps.instanceId(), now, now.plus(session.deps.leaseDuration()));
-                if (claimed.isEmpty()) {
-                    Optional<StoredRun> locallyOwned = reconcileOwnedFenceAfterEmptyClaim(runKey, now);
-                    if (locallyOwned.isEmpty()) {
-                        return;
-                    }
-                    stored = locallyOwned.get();
-                    effectiveFence = stored.fence();
-                } else {
-                    effectiveFence = claimed.get();
-                }
-            }
-            if (!pendingResumes.isEmpty()) {
-                List<String> resumeIds = pendingResumes.stream()
-                        .map(RunCommand::commandId)
-                        .toList();
-                session.deps.runStore().markCommandsConsumed(runKey, effectiveFence, resumeIds, now);
-            }
-            TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
-            DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
-            run.fence(effectiveFence);
-            run.registerObservers();
-            ExecutionSegment segment = new ExecutionSegment(
-                    run, effectiveFence, permit, runPermit, traceContext);
-            boolean published;
-            synchronized (state.stateLock) {
-                published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
-            }
-            if (!published) {
-                SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
-                return;
-            }
-            transferred = true;
-            dispatchSegment(run, segment);
-        } finally {
-            if (!transferred) {
-                session.lifecycleCoordinator.closePermitsSafely(permit, runPermit);
-                if (redispatchAfterEviction && session.deps.acceptsNewWork().getAsBoolean()) {
-                    session.deps.pendingResumeScheduler().enqueue(runKey);
-                }
-            }
-        }
+        executeResume(ResumeMode.PRE_ACQUIRED, runKey, null, runPermit);
     }
 
     /**
@@ -475,85 +119,336 @@ final class SessionResumeCoordinator {
             }
             throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
         }
-        ExecutionAdmission.AdmissionPermit effectiveRunPermit = runPermit;
-        SessionLifecycle.SessionPermit permit = null;
+        executeResume(ResumeMode.CLAIMED, runKey, fence, runPermit);
+    }
+
+    /**
+     * Unified resume choreography preserving each mode's exact admission, permit-acquisition order,
+     * fence-claim, command-consumption, and lost-wakeup deferral semantics.
+     */
+    private void executeResume(
+            ResumeMode mode,
+            RunKey runKey,
+            ExecutionFence suppliedFence,
+            ExecutionAdmission.AdmissionPermit preAcquiredRunPermit) {
+        if (mode.usesAdmissionGate) {
+            validateRunKey(runKey);
+            session.deps.beginAdmission().run();
+            try {
+                runResumePipeline(mode, runKey, suppliedFence, preAcquiredRunPermit);
+            } finally {
+                session.deps.endAdmission().run();
+            }
+            return;
+        }
+        runResumePipeline(mode, runKey, suppliedFence, preAcquiredRunPermit);
+    }
+
+    private void runResumePipeline(
+            ResumeMode mode,
+            RunKey runKey,
+            ExecutionFence suppliedFence,
+            ExecutionAdmission.AdmissionPermit preAcquiredRunPermit) {
+        ExecutionAdmission.AdmissionPermit runPermit = preAcquiredRunPermit;
+        SessionLifecycle.SessionPermit sessionPermit = null;
         boolean transferred = false;
         boolean deferForPermit = false;
         boolean redispatchAfterEviction = false;
         try {
-            Optional<StoredRun> storedOpt = session.deps.runStore().findRun(runKey);
-            if (storedOpt.isEmpty() || storedOpt.get().state().isTerminal()) {
+            if (mode == ResumeMode.PAUSED || mode == ResumeMode.READY) {
+                if (!session.deps.acceptsNewWork().getAsBoolean()) {
+                    return;
+                }
+            }
+
+            if (mode == ResumeMode.READY) {
+                PermitOutcome outcome = tryAcquireSessionPermit(runKey, false, true, true);
+                if (outcome instanceof PermitOutcome.Evicted) {
+                    redispatchAfterEviction = true;
+                    return;
+                }
+                if (outcome instanceof PermitOutcome.Busy) {
+                    return;
+                }
+                sessionPermit = ((PermitOutcome.Acquired) outcome).permit();
+            }
+
+            if (mode == ResumeMode.PRE_ACQUIRED) {
+                PermitOutcome outcome = tryAcquireSessionPermit(runKey, true, true, true);
+                if (outcome instanceof PermitOutcome.Evicted) {
+                    redispatchAfterEviction = true;
+                    return;
+                }
+                if (outcome instanceof PermitOutcome.Busy) {
+                    return;
+                }
+                sessionPermit = ((PermitOutcome.Acquired) outcome).permit();
+            }
+
+            ResolvedTarget target = resolveAndValidateTarget(mode, runKey, suppliedFence);
+            if (target == null) {
                 return;
             }
-            StoredRun stored = storedOpt.get();
-            Instant now = session.deps.clock().instant();
-            if (fence.isExpiredAt(now)
-                    || !session.deps.instanceId().equals(fence.ownerId())
-                    || stored.fence() == null
-                    || !session.deps.instanceId().equals(stored.fence().ownerId())
-                    || stored.fence().generation() != fence.generation()
-                    || stored.fence().isExpiredAt(now)) {
-                LOGGER.debug(
-                        "Skipping stale advanceClaimedRun for {} (suppliedFence={}, durableFence={})",
-                        runKey,
-                        fence,
-                        stored.fence());
+
+            if (mode == ResumeMode.EXPLICIT && !session.deps.acceptsNewWork().getAsBoolean()) {
+                throw JaException.executionRejected(
+                        "Agent runtime is not accepting run resumes (draining or closing)");
+            }
+            if (mode == ResumeMode.READY && !session.deps.acceptsNewWork().getAsBoolean()) {
                 return;
             }
-            if (effectiveRunPermit == null) {
+
+            if (runPermit == null) {
                 Optional<ExecutionAdmission.AdmissionPermit> acquired =
                         session.deps.runDispatcher().tryAcquireNonBlockingRunPermit(session.key.tenantId());
                 if (acquired.isEmpty()) {
+                    if (mode == ResumeMode.EXPLICIT) {
+                        throw JaException.executionRejected(
+                                "No run admission permit available to resume run '" + runKey.runId() + "'");
+                    }
+                    if (mode == ResumeMode.PAUSED) {
+                        session.deps.pendingResumeScheduler().enqueue(runKey);
+                        return;
+                    }
                     LOGGER.debug(
-                            "Deferring advanceClaimedRun for {} because no run permit is available",
+                            "Deferring {} for {} because no run permit is available",
+                            mode.logLabel,
                             runKey);
                     deferForPermit = true;
                     return;
                 }
-                effectiveRunPermit = acquired.get();
+                runPermit = acquired.get();
             }
-            synchronized (state.stateLock) {
-                if (state.activeRun != null && state.activeRun.runId().equals(runKey.runId())) {
-                    state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
+
+            if (sessionPermit == null) {
+                PermitOutcome outcome = tryAcquireSessionPermit(
+                        runKey,
+                        mode == ResumeMode.CLAIMED,
+                        mode != ResumeMode.EXPLICIT,
+                        mode == ResumeMode.CLAIMED);
+                if (outcome instanceof PermitOutcome.Evicted) {
+                    redispatchAfterEviction = true;
                     return;
                 }
-                try {
-                    permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
-                } catch (SessionBusyException busy) {
-                    state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
+                if (outcome instanceof PermitOutcome.Busy) {
                     return;
-                } catch (JaException closed) {
-                    if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                        redispatchAfterEviction = true;
-                        return;
-                    }
-                    throw closed;
+                }
+                sessionPermit = ((PermitOutcome.Acquired) outcome).permit();
+                if (mode == ResumeMode.EXPLICIT && !session.deps.acceptsNewWork().getAsBoolean()) {
+                    throw JaException.executionRejected(
+                            "Agent runtime is not accepting run resumes (draining or closing)");
                 }
             }
-            TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
-            DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
-            run.fence(fence);
-            run.registerObservers();
-            ExecutionSegment segment = new ExecutionSegment(
-                    run, fence, permit, effectiveRunPermit, traceContext);
-            boolean published;
-            synchronized (state.stateLock) {
-                published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
-            }
-            if (!published) {
-                SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
+
+            Instant now = session.deps.clock().instant();
+            ClaimedRun claimed = resolveFence(mode, runKey, target.stored(), suppliedFence, now);
+            if (claimed == null) {
                 return;
             }
-            transferred = true;
-            dispatchSegment(run, segment);
+
+            List<RunCommand> pendingResumes = mode == ResumeMode.PAUSED
+                    ? pollPendingResumes(runKey)
+                    : target.pendingResumes();
+            consumePendingResumes(runKey, claimed.fence(), pendingResumes, now);
+
+            transferred = publishAndDispatchSegment(
+                    claimed.stored(), claimed.fence(), sessionPermit, runPermit);
         } finally {
             if (!transferred) {
-                session.lifecycleCoordinator.closePermitsSafely(permit, effectiveRunPermit);
-                if ((deferForPermit || redispatchAfterEviction) && session.deps.acceptsNewWork().getAsBoolean()) {
+                session.lifecycleCoordinator.closePermitsSafely(sessionPermit, runPermit);
+                // Enqueue strictly AFTER releasing sessionPermit so the lost-wakeup probe in
+                // AgentRuntime.enqueuePendingResume can acquire it without hitting SessionBusy.
+                boolean shouldEnqueueDefer = mode == ResumeMode.READY && deferForPermit;
+                boolean shouldEnqueueRetry = (deferForPermit || redispatchAfterEviction)
+                        && session.deps.acceptsNewWork().getAsBoolean();
+                if (shouldEnqueueDefer || shouldEnqueueRetry) {
                     session.deps.pendingResumeScheduler().enqueue(runKey);
                 }
             }
         }
+    }
+
+    private void validateRunKey(RunKey runKey) {
+        Objects.requireNonNull(runKey, "runKey");
+        if (!session.key.equals(runKey.sessionKey())) {
+            throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
+        }
+    }
+
+    private PermitOutcome tryAcquireSessionPermit(
+            RunKey runKey,
+            boolean checkActiveRun,
+            boolean markBusyOnContention,
+            boolean redispatchOnEviction) {
+        synchronized (state.stateLock) {
+            if (checkActiveRun && state.activeRun != null && state.activeRun.runId().equals(runKey.runId())) {
+                state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
+                return PermitOutcome.BUSY;
+            }
+            try {
+                return new PermitOutcome.Acquired(session.lifecycle.acquire(SessionLifecycle.Operation.RUN));
+            } catch (SessionBusyException busy) {
+                if (!markBusyOnContention) {
+                    throw busy;
+                }
+                state.markPendingSignalLocked(runKey.runId(), SessionObserverRegistry.PendingSignal.RESUME_READY);
+                return PermitOutcome.BUSY;
+            } catch (JaException closed) {
+                if (redispatchOnEviction
+                        && (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed())) {
+                    return PermitOutcome.EVICTED;
+                }
+                throw closed;
+            }
+        }
+    }
+
+    private ResolvedTarget resolveAndValidateTarget(
+            ResumeMode mode, RunKey runKey, ExecutionFence suppliedFence) {
+        if (mode == ResumeMode.EXPLICIT || mode == ResumeMode.PAUSED) {
+            StoredRun stored = session.deps.runStore().findRun(runKey)
+                    .orElseThrow(() -> JaException.invalidArgument("Unknown run: " + runKey.runId()));
+            if (mode == ResumeMode.PAUSED && stored.state() != RunState.PAUSED) {
+                return null;
+            }
+            RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
+            RecoveryValidationResult validation;
+            if (mode == ResumeMode.EXPLICIT) {
+                SessionSnapshot header = session.profileSupport.snapshot();
+                SuspensionBatch openSuspension = session.deps.suspensionStore().findOpen(runKey).orElse(null);
+                validation = session.profileSupport.validateRecovery(
+                        stored, checkpoint, header, openSuspension, runKey);
+            } else {
+                validation = session.deps.recoveryValidator()
+                        .validateActiveAuthorization(stored, stored.profile(), checkpoint);
+            }
+            if (validation instanceof RecoveryValidationResult.Rejected rejected) {
+                session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, mode.rejectionLabel);
+                throw SessionProfileSupport.recoveryRejectionException(runKey, rejected);
+            }
+            return new ResolvedTarget(stored, List.of());
+        }
+
+        Optional<StoredRun> storedOpt = session.deps.runStore().findRun(runKey);
+        if (storedOpt.isEmpty() || storedOpt.get().state().isTerminal()) {
+            return null;
+        }
+        StoredRun stored = storedOpt.get();
+        if (mode == ResumeMode.CLAIMED) {
+            Instant now = session.deps.clock().instant();
+            if (!isValidClaimedFence(stored, suppliedFence, now)) {
+                LOGGER.debug(
+                        "Skipping stale advanceClaimedRun for {} (suppliedFence={}, durableFence={})",
+                        runKey,
+                        suppliedFence,
+                        stored.fence());
+                return null;
+            }
+            return new ResolvedTarget(stored, List.of());
+        }
+
+        if (mode == ResumeMode.PRE_ACQUIRED && stored.state() == RunState.OUTCOME_UNKNOWN) {
+            return null;
+        }
+        Optional<SessionSnapshot> headerOpt = session.deps.sessionStore().find(session.key);
+        if (headerOpt.isEmpty()) {
+            return null;
+        }
+        RunCheckpoint checkpoint = session.deps.runStore().findCheckpoint(runKey).orElse(null);
+        SuspensionBatch openSuspension = session.deps.suspensionStore().findOpen(runKey).orElse(null);
+        if (mode == ResumeMode.PRE_ACQUIRED
+                && stored.state() == RunState.SUSPENDED
+                && (openSuspension == null || openSuspension.state() != SuspensionState.READY)) {
+            return null;
+        }
+        List<RunCommand> pendingResumes = mode == ResumeMode.PRE_ACQUIRED && stored.state() == RunState.PAUSED
+                ? pollPendingResumes(runKey)
+                : List.of();
+        RecoveryValidationResult validation = mode == ResumeMode.PRE_ACQUIRED
+                ? session.profileSupport.validateRecovery(
+                        stored, checkpoint, headerOpt.get(), openSuspension, runKey, !pendingResumes.isEmpty())
+                : session.profileSupport.validateRecovery(
+                        stored, checkpoint, headerOpt.get(), openSuspension, runKey);
+        if (validation instanceof RecoveryValidationResult.Rejected rejected) {
+            session.profileSupport.reportRecoveryRejection(runKey, stored, rejected, mode.rejectionLabel);
+            return null;
+        }
+        return new ResolvedTarget(stored, pendingResumes);
+    }
+
+    private boolean isValidClaimedFence(StoredRun stored, ExecutionFence fence, Instant now) {
+        return !fence.isExpiredAt(now)
+                && session.deps.instanceId().equals(fence.ownerId())
+                && stored.fence() != null
+                && session.deps.instanceId().equals(stored.fence().ownerId())
+                && stored.fence().generation() == fence.generation()
+                && !stored.fence().isExpiredAt(now);
+    }
+
+    private ClaimedRun resolveFence(
+            ResumeMode mode,
+            RunKey runKey,
+            StoredRun stored,
+            ExecutionFence suppliedFence,
+            Instant now) {
+        if (mode == ResumeMode.CLAIMED) {
+            return new ClaimedRun(stored, suppliedFence);
+        }
+        boolean allowLocalReuse = mode == ResumeMode.READY || mode == ResumeMode.PRE_ACQUIRED;
+        if (allowLocalReuse && isLocallyReusableFence(stored, now)) {
+            return new ClaimedRun(stored, stored.fence());
+        }
+        if (mode == ResumeMode.READY && !session.deps.acceptsNewWork().getAsBoolean()) {
+            return null;
+        }
+        Optional<ExecutionFence> claimed = session.deps.runStore().claim(
+                runKey, session.deps.instanceId(), now, now.plus(session.deps.leaseDuration()));
+        if (claimed.isPresent()) {
+            return new ClaimedRun(stored, claimed.get());
+        }
+        if (!allowLocalReuse) {
+            return null;
+        }
+        return reconcileOwnedFenceAfterEmptyClaim(runKey, now)
+                .map(owned -> new ClaimedRun(owned, owned.fence()))
+                .orElse(null);
+    }
+
+    private List<RunCommand> pollPendingResumes(RunKey runKey) {
+        return session.deps.runStore()
+                .pollPendingCommands(runKey, RunCommandKind.RESUME, MAX_PENDING_RESUMES_PER_CLAIM);
+    }
+
+    private void consumePendingResumes(
+            RunKey runKey, ExecutionFence fence, List<RunCommand> pendingResumes, Instant now) {
+        if (pendingResumes.isEmpty()) {
+            return;
+        }
+        List<String> resumeIds = pendingResumes.stream().map(RunCommand::commandId).toList();
+        session.deps.runStore().markCommandsConsumed(runKey, fence, resumeIds, now);
+    }
+
+    private boolean publishAndDispatchSegment(
+            StoredRun stored,
+            ExecutionFence fence,
+            SessionLifecycle.SessionPermit permit,
+            ExecutionAdmission.AdmissionPermit runPermit) {
+        TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
+        DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
+        run.fence(fence);
+        run.registerObservers();
+        ExecutionSegment segment = new ExecutionSegment(
+                run, fence, permit, runPermit, traceContext);
+        boolean published;
+        synchronized (state.stateLock) {
+            published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
+        }
+        if (!published) {
+            SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
+            return false;
+        }
+        dispatchSegment(run, segment);
+        return true;
     }
 
     /** Re-checks fresh durable ownership after an empty claim to adopt an unexpired local fence. */
@@ -672,7 +567,8 @@ final class SessionResumeCoordinator {
                     synchronized (state.stateLock) {
                         state.initFailureRetryCounts.remove(run.runId());
                     }
-                    session.abortCoordinator.completeFromStoredTerminal(run, stored, SessionLifecycleCoordinator.extractMessage(error));
+                    session.abortCoordinator.completeFromStoredTerminal(
+                            run, stored, SessionLifecycleCoordinator.extractMessage(error));
                     return;
                 }
                 if (!retainReconcilableOrFailForShutdown(run)) {
@@ -793,7 +689,8 @@ final class SessionResumeCoordinator {
         try {
             Optional<StoredRun> storedOpt = session.deps.runStore().findRun(run.runKey());
             if (storedOpt.isPresent() && storedOpt.get().state().isTerminal()) {
-                session.abortCoordinator.completeFromStoredTerminal(run, storedOpt.get(), SessionLifecycleCoordinator.extractMessage(error));
+                session.abortCoordinator.completeFromStoredTerminal(
+                        run, storedOpt.get(), SessionLifecycleCoordinator.extractMessage(error));
                 return;
             }
         } catch (RuntimeException readError) {
@@ -923,5 +820,43 @@ final class SessionResumeCoordinator {
             }
             throw error;
         }
+    }
+
+    private enum ResumeMode {
+        EXPLICIT(true, "explicit resume", "explicit resume"),
+        PAUSED(true, "paused resume", "paused resume"),
+        READY(true, "READY resume", "READY resume"),
+        PRE_ACQUIRED(false, "deferred resume", "deferred resume"),
+        CLAIMED(false, "advanceClaimedRun", "advanceClaimedRun");
+
+        private final boolean usesAdmissionGate;
+        private final String logLabel;
+        private final String rejectionLabel;
+
+        ResumeMode(boolean usesAdmissionGate, String logLabel, String rejectionLabel) {
+            this.usesAdmissionGate = usesAdmissionGate;
+            this.logLabel = logLabel;
+            this.rejectionLabel = rejectionLabel;
+        }
+    }
+
+    private sealed interface PermitOutcome {
+        PermitOutcome BUSY = new Busy();
+        PermitOutcome EVICTED = new Evicted();
+
+        record Acquired(SessionLifecycle.SessionPermit permit) implements PermitOutcome {
+        }
+
+        record Busy() implements PermitOutcome {
+        }
+
+        record Evicted() implements PermitOutcome {
+        }
+    }
+
+    private record ResolvedTarget(StoredRun stored, List<RunCommand> pendingResumes) {
+    }
+
+    private record ClaimedRun(StoredRun stored, ExecutionFence fence) {
     }
 }

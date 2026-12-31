@@ -89,6 +89,15 @@ public final class ContextManager {
             long rawEstimatedInputTokens) {
     }
 
+    /** Context usage breakdown paired with the request fingerprint computed during measurement. */
+    public record ContextMeasurement(ContextUsage usage, String requestFingerprint) {
+        /** Validates both fields so callers never receive a half-populated measurement. */
+        public ContextMeasurement {
+            Objects.requireNonNull(usage, "usage");
+            Objects.requireNonNull(requestFingerprint, "requestFingerprint");
+        }
+    }
+
     /** Outcome of a request-local Tier-1 observation pruning pass. */
     public record PruneStep(
             List<Message> messages,
@@ -200,6 +209,35 @@ public final class ContextManager {
             ResponseFormat responseFormat,
             long responseSchemaTokens,
             List<Message> transformedMessages) {
+        return measureWithFingerprint(
+                tree,
+                policy,
+                model,
+                systemPrompt,
+                dynamicContextPrompt,
+                promptSections,
+                tools,
+                responseFormat,
+                responseSchemaTokens,
+                transformedMessages)
+                .usage();
+    }
+
+    /**
+     * Measures full request context usage and returns the request fingerprint computed in the same
+     * pass so planners avoid hashing prompts, tools, and schemas twice per turn.
+     */
+    public ContextMeasurement measureWithFingerprint(
+            SessionTree tree,
+            ContextPolicy policy,
+            ModelRef model,
+            String systemPrompt,
+            String dynamicContextPrompt,
+            List<PromptSection> promptSections,
+            List<ToolDefinition> tools,
+            ResponseFormat responseFormat,
+            long responseSchemaTokens,
+            List<Message> transformedMessages) {
         Objects.requireNonNull(tree, "tree");
         ContextProjection.EffectiveHistory effective = projection.effectiveHistory(tree);
         String latestCompactionId = effective.latestCompaction() == null
@@ -266,6 +304,35 @@ public final class ContextManager {
             ResponseFormat responseFormat,
             long responseSchemaTokens,
             List<Message> transformedMessages) {
+        return measureWithFingerprint(
+                readView,
+                policy,
+                model,
+                systemPrompt,
+                dynamicContextPrompt,
+                promptSections,
+                tools,
+                responseFormat,
+                responseSchemaTokens,
+                transformedMessages)
+                .usage();
+    }
+
+    /**
+     * Measures full request context usage from a {@link SessionReadView} and returns the request
+     * fingerprint computed in the same pass so planners avoid duplicate SHA-256 hashing.
+     */
+    public ContextMeasurement measureWithFingerprint(
+            SessionReadView readView,
+            ContextPolicy policy,
+            ModelRef model,
+            String systemPrompt,
+            String dynamicContextPrompt,
+            List<PromptSection> promptSections,
+            List<ToolDefinition> tools,
+            ResponseFormat responseFormat,
+            long responseSchemaTokens,
+            List<Message> transformedMessages) {
         Objects.requireNonNull(readView, "readView");
         List<SessionEntry> entries = readView.activeEntries();
         CompactionPayload boundary = readView.boundary();
@@ -292,7 +359,7 @@ public final class ContextManager {
      * Shared measurement routine so tree-backed and active-path read-view accounting stay aligned
      * on token breakdowns, fingerprint invalidation, and provider usage-anchor calibration.
      */
-    private ContextUsage measureInternal(
+    private ContextMeasurement measureInternal(
             CompactionPayload boundary,
             Instant boundaryTimestamp,
             List<SessionEntry> effectiveEntries,
@@ -360,7 +427,7 @@ public final class ContextManager {
             }
         }
 
-        return new ContextUsage(
+        ContextUsage usage = new ContextUsage(
                 systemTokens,
                 toolSchemaTokens,
                 safeResponseSchemaTokens,
@@ -377,6 +444,7 @@ public final class ContextManager {
                 source,
                 latestCompactionId,
                 compactionCount);
+        return new ContextMeasurement(usage, fingerprint);
     }
 
     /**

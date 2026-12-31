@@ -3,16 +3,13 @@ package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
+import io.github.kongweiguang.ja.ai.json.JsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.mcp.McpRequestContext;
 import io.github.kongweiguang.ja.mcp.McpServerConfig;
 import io.github.kongweiguang.ja.mcp.McpTransport;
@@ -22,14 +19,11 @@ import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +33,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -69,7 +62,7 @@ public final class StdioMcpTransport implements McpTransport {
     private static final int DEFAULT_MAX_STDERR_LINES = 64;
     private static final int DEFAULT_MAX_STDERR_BYTES = 16 * 1024;
     private static final int MAX_DIAGNOSTIC_LINE_CHARS = 512;
-    private static final int MAX_ERROR_CHARS = 256;
+    private static final int MAX_ERROR_CHARS = McpTransportSupport.MAX_ERROR_CHARS;
     private static final long DESTROY_GRACE_MILLIS = 500L;
 
     private final String serverId;
@@ -353,49 +346,34 @@ public final class StdioMcpTransport implements McpTransport {
     public String environmentFingerprint() {
         StringBuilder canonical = new StringBuilder();
         canonical.append("transport:");
-        appendLengthPrefixed(canonical, "stdio");
+        McpTransportSupport.appendLengthPrefixed(canonical, "stdio");
         canonical.append("command-count:").append(command.size()).append('\n');
         for (String argument : command) {
-            appendLengthPrefixed(canonical, argument);
+            McpTransportSupport.appendLengthPrefixed(canonical, argument);
         }
         if (fingerprintWorkingDirectory == null) {
             canonical.append("workdir:null\n");
         } else {
             canonical.append("workdir:");
-            appendLengthPrefixed(canonical, fingerprintWorkingDirectory);
+            McpTransportSupport.appendLengthPrefixed(canonical, fingerprintWorkingDirectory);
         }
         canonical.append("environment-count:").append(environment.size()).append('\n');
         for (Map.Entry<String, String> entry : new TreeMap<>(environment).entrySet()) {
             canonical.append("env-key:");
-            appendLengthPrefixed(canonical, entry.getKey());
+            McpTransportSupport.appendLengthPrefixed(canonical, entry.getKey());
             canonical.append("env-value-sha256:")
-                    .append(sha256Hex(entry.getValue()))
+                    .append(McpTransportSupport.sha256Hex(
+                            entry.getValue(), "MCP stdio environment fingerprint"))
                     .append('\n');
         }
         if (environmentRevision == null) {
             canonical.append("revision:null\n");
         } else {
             canonical.append("revision:");
-            appendLengthPrefixed(canonical, environmentRevision);
+            McpTransportSupport.appendLengthPrefixed(canonical, environmentRevision);
         }
-        return sha256Hex(canonical.toString());
-    }
-
-    /** Appends one unambiguous UTF-8 length-prefixed fingerprint component. */
-    private static void appendLengthPrefixed(StringBuilder target, String value) {
-        int length = value.getBytes(StandardCharsets.UTF_8).length;
-        target.append(length).append(':').append(value).append('\n');
-    }
-
-    /** Hashes one fingerprint component without exposing its plaintext in the resulting identity. */
-    private static String sha256Hex(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException error) {
-            throw JaException.internalError(
-                    "SHA-256 is unavailable for MCP stdio environment fingerprint", error);
-        }
+        return McpTransportSupport.sha256Hex(
+                canonical.toString(), "MCP stdio environment fingerprint");
     }
 
     /** Advances the generated-id sequence past a caller-supplied id when doing so is safe. */
@@ -463,7 +441,7 @@ public final class StdioMcpTransport implements McpTransport {
             throw McpTransportException.notSent(error);
         }
 
-        long deadlineNanos = System.nanoTime() + timeoutNanos(timeout);
+        long deadlineNanos = System.nanoTime() + McpTransportSupport.timeoutNanos(timeout);
         AtomicReference<WriteState> writeState = new AtomicReference<>(WriteState.PENDING);
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
         if (generation.pendingRequests.putIfAbsent(requestId, future) != null) {
@@ -478,43 +456,33 @@ public final class StdioMcpTransport implements McpTransport {
         try {
             cancellation.throwIfCancelled();
             writeLineBounded(generation, codec.toJson(request), deadlineNanos, cancellation, writeState);
-            JsonObject rawResponse = future.get(remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
+            JsonObject rawResponse = future.get(
+                    McpTransportSupport.remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
             return decoder.decodeEnvelope(rawResponse, requestId);
         } catch (TimeoutException error) {
-            throw wrapByDispatch(
+            throw McpTransportSupport.wrapByDispatch(
                     JaException.networkTimeout(
                             withStderr("MCP stdio request timed out after " + timeout), error),
                     isDispatching(writeState));
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw wrapByDispatch(
+            throw McpTransportSupport.wrapByDispatch(
                     JaException.cancelled("MCP stdio request was interrupted", error),
                     isDispatching(writeState));
         } catch (CancellationException error) {
-            String reason = cancellation.reason();
-            throw wrapByDispatch(
-                    JaException.cancelled(
-                            reason == null ? "MCP stdio request was cancelled" : reason, error),
-                    isDispatching(writeState));
+            throw McpTransportSupport.cancelledByDispatch(
+                    cancellation, "MCP stdio request was cancelled", error, isDispatching(writeState));
         } catch (ExecutionException error) {
-            Throwable cause = error.getCause();
-            if (cause instanceof McpTransportException transportError) {
-                throw transportError;
-            }
-            if (cause instanceof JaException jaException) {
-                throw wrapByDispatch(jaException, isDispatching(writeState));
-            }
-            throw wrapByDispatch(
-                    JaException.providerError(
-                            withStderr("MCP stdio transport failed: " + safeMessage(cause)),
-                            true,
-                            null,
-                            cause),
-                    isDispatching(writeState));
+            throw McpTransportSupport.classifyFailure(
+                    error.getCause(),
+                    null,
+                    isDispatching(writeState),
+                    "MCP stdio transport failed: ",
+                    this::withStderr);
         } catch (McpTransportException error) {
             throw error;
         } catch (JaException error) {
-            throw wrapByDispatch(error, isDispatching(writeState));
+            throw McpTransportSupport.wrapByDispatch(error, isDispatching(writeState));
         } finally {
             generation.pendingRequests.remove(requestId, future);
             closeQuietly(registration);
@@ -548,7 +516,7 @@ public final class StdioMcpTransport implements McpTransport {
         } catch (JaException error) {
             throw McpTransportException.notSent(error);
         }
-        long deadlineNanos = System.nanoTime() + timeoutNanos(timeout);
+        long deadlineNanos = System.nanoTime() + McpTransportSupport.timeoutNanos(timeout);
         writeLineBounded(
                 generation,
                 codec.toJson(notification),
@@ -582,9 +550,7 @@ public final class StdioMcpTransport implements McpTransport {
     /** Registers a listener invoked when stdout emits {@code notifications/tools/list_changed}. */
     @Override
     public AutoCloseable onToolsListChanged(Runnable listener) {
-        Objects.requireNonNull(listener, "listener");
-        listChangedListeners.add(listener);
-        return () -> listChangedListeners.remove(listener);
+        return McpTransportSupport.registerListener(listChangedListeners, listener);
     }
 
     /**
@@ -643,7 +609,7 @@ public final class StdioMcpTransport implements McpTransport {
             } catch (IOException error) {
                 throw JaException.providerError(
                         "Failed to start MCP stdio server '" + serverId + "': "
-                                + safeMessage(error),
+                                + McpTransportSupport.safeMessage(error),
                         false,
                         null,
                         error);
@@ -693,70 +659,57 @@ public final class StdioMcpTransport implements McpTransport {
         try {
             cancellation.throwIfCancelled();
             writerThread.start();
-            writeFuture.get(remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
+            writeFuture.get(McpTransportSupport.remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
         } catch (TimeoutException error) {
             boolean maybeSent = abortOrCheckDispatch(writeState);
             writeFuture.cancel(true);
             writerThread.interrupt();
-            JaException timeoutError = JaException.networkTimeout(
-                    withStderr("MCP stdio write timed out after " + timeout), error);
+            McpTransportException timeoutError = McpTransportSupport.wrapByDispatch(
+                    JaException.networkTimeout(
+                            withStderr("MCP stdio write timed out after " + timeout), error),
+                    maybeSent);
             if (maybeSent) {
                 invalidateGeneration(generation, timeoutError);
             }
-            throw wrapByDispatch(timeoutError, maybeSent);
+            throw timeoutError;
         } catch (InterruptedException error) {
             boolean maybeSent = abortOrCheckDispatch(writeState);
             writeFuture.cancel(true);
             writerThread.interrupt();
             Thread.currentThread().interrupt();
-            JaException interruptedError =
-                    JaException.cancelled("MCP stdio write was interrupted", error);
+            McpTransportException interruptedError = McpTransportSupport.wrapByDispatch(
+                    JaException.cancelled("MCP stdio write was interrupted", error), maybeSent);
             if (maybeSent) {
                 invalidateGeneration(generation, interruptedError);
             }
-            throw wrapByDispatch(interruptedError, maybeSent);
+            throw interruptedError;
         } catch (CancellationException error) {
             boolean maybeSent = abortOrCheckDispatch(writeState);
             writerThread.interrupt();
-            String reason = cancellation.reason();
-            JaException cancelledError = JaException.cancelled(
-                    reason == null ? "MCP stdio write was cancelled" : reason, error);
+            McpTransportException cancelledError = McpTransportSupport.cancelledByDispatch(
+                    cancellation, "MCP stdio write was cancelled", error, maybeSent);
             if (maybeSent) {
                 invalidateGeneration(generation, cancelledError);
             }
-            throw wrapByDispatch(cancelledError, maybeSent);
+            throw cancelledError;
         } catch (ExecutionException error) {
-            Throwable cause = error.getCause();
-            if (cause instanceof McpTransportException transportError) {
-                if (isDispatching(writeState)) {
-                    invalidateGeneration(generation, transportError);
-                }
-                throw transportError;
-            }
-            if (cause instanceof JaException jaException) {
-                boolean maybeSent = isDispatching(writeState);
-                if (maybeSent) {
-                    invalidateGeneration(generation, jaException);
-                }
-                throw wrapByDispatch(jaException, maybeSent);
-            }
-            JaException providerError = JaException.providerError(
-                    withStderr("Failed writing to MCP stdio server '" + serverId + "': "
-                            + safeMessage(cause)),
-                    true,
-                    null,
-                    cause);
             boolean maybeSent = isDispatching(writeState);
+            McpTransportException classified = McpTransportSupport.classifyFailure(
+                    error.getCause(),
+                    null,
+                    maybeSent,
+                    "Failed writing to MCP stdio server '" + serverId + "': ",
+                    this::withStderr);
             if (maybeSent) {
-                invalidateGeneration(generation, providerError);
+                invalidateGeneration(generation, classified);
             }
-            throw wrapByDispatch(providerError, maybeSent);
+            throw classified;
         } catch (JaException error) {
             boolean maybeSent = abortOrCheckDispatch(writeState);
             if (maybeSent) {
                 invalidateGeneration(generation, error);
             }
-            throw wrapByDispatch(error, maybeSent);
+            throw McpTransportSupport.wrapByDispatch(error, maybeSent);
         } finally {
             closeQuietly(registration);
         }
@@ -775,8 +728,8 @@ public final class StdioMcpTransport implements McpTransport {
             AtomicReference<WriteState> writeState) {
         long remaining = deadlineNanos - System.nanoTime();
         if (remaining <= 0L) {
-            writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
-            throw McpTransportException.notSent(
+            throw abortBeforeDispatch(
+                    writeState,
                     JaException.networkTimeout(withStderr("MCP stdio write timed out after " + timeout), null));
         }
         boolean acquired;
@@ -784,26 +737,25 @@ public final class StdioMcpTransport implements McpTransport {
             acquired = writeLock.tryLock(remaining, TimeUnit.NANOSECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
-            throw McpTransportException.notSent(
+            throw abortBeforeDispatch(
+                    writeState,
                     JaException.cancelled("MCP stdio write was interrupted while waiting for lock", error));
         }
         if (!acquired) {
-            writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
-            throw McpTransportException.notSent(
+            throw abortBeforeDispatch(
+                    writeState,
                     JaException.networkTimeout(withStderr("MCP stdio write timed out after " + timeout), null));
         }
         try {
             if (closed.get()) {
-                writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
-                throw McpTransportException.notSent(
-                        JaException.invalidArgument("MCP stdio transport is closed"));
+                throw abortBeforeDispatch(
+                        writeState, JaException.invalidArgument("MCP stdio transport is closed"));
             }
             if (activeGeneration != generation
                     || generation.invalidated.get()
                     || !generation.process.isAlive()) {
-                writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
-                throw McpTransportException.notSent(
+                throw abortBeforeDispatch(
+                        writeState,
                         JaException.providerError(
                                 withStderr("MCP stdio subprocess generation was invalidated"),
                                 true,
@@ -812,8 +764,8 @@ public final class StdioMcpTransport implements McpTransport {
             }
             cancellation.throwIfCancelled();
             if (deadlineNanos - System.nanoTime() <= 0L) {
-                writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
-                throw McpTransportException.notSent(
+                throw abortBeforeDispatch(
+                        writeState,
                         JaException.networkTimeout(withStderr("MCP stdio write timed out after " + timeout), null));
             }
             if (!writeState.compareAndSet(WriteState.PENDING, WriteState.DISPATCHING)) {
@@ -829,7 +781,7 @@ public final class StdioMcpTransport implements McpTransport {
                 detachGeneration(generation);
                 throw McpTransportException.maybeSent(JaException.providerError(
                         withStderr("Failed writing to MCP stdio server '" + serverId + "': "
-                                + safeMessage(error)),
+                                + McpTransportSupport.safeMessage(error)),
                         true,
                         null,
                         error));
@@ -869,7 +821,8 @@ public final class StdioMcpTransport implements McpTransport {
             }
         } catch (IOException error) {
             if (!closed.get() && !target.invalidated.get()) {
-                LOGGER.warn("MCP stdio stdout failed for server {}: {}", serverId, safeMessage(error));
+                LOGGER.warn("MCP stdio stdout failed for server {}: {}",
+                        serverId, McpTransportSupport.safeMessage(error));
             }
         } finally {
             if (!closed.get()) {
@@ -891,11 +844,12 @@ public final class StdioMcpTransport implements McpTransport {
             parsed = codec.parse(line);
         } catch (RuntimeException error) {
             LOGGER.warn("Malformed MCP stdio JSON line from server {}; invalidating generation: {}",
-                    serverId, safeMessage(error));
+                    serverId, McpTransportSupport.safeMessage(error));
             invalidateGeneration(
                     target,
                     McpTransportException.maybeSent(JaException.protocolError(
-                            "MCP stdio stdout frame is corrupted JSON: " + safeMessage(error),
+                            "MCP stdio stdout frame is corrupted JSON: "
+                                    + McpTransportSupport.safeMessage(error),
                             error)));
             return;
         }
@@ -947,7 +901,7 @@ public final class StdioMcpTransport implements McpTransport {
         } catch (IOException error) {
             if (!closed.get() && !target.invalidated.get()) {
                 LOGGER.warn("MCP stdio stderr read stopped for server {}: {}",
-                        serverId, safeMessage(error));
+                        serverId, McpTransportSupport.safeMessage(error));
             }
         }
     }
@@ -974,14 +928,8 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Invokes registered {@code list_changed} callbacks without letting one error stop others. */
     private void dispatchListChanged() {
-        for (Runnable listener : listChangedListeners) {
-            try {
-                listener.run();
-            } catch (RuntimeException error) {
-                LOGGER.warn("MCP stdio list_changed listener failed for server {}: {}",
-                        serverId, safeMessage(error));
-            }
-        }
+        McpTransportSupport.dispatchListeners(
+                listChangedListeners, LOGGER, "MCP stdio list_changed", serverId);
     }
 
     /** Detaches {@code target} as the active generation without waiting on process teardown. */
@@ -1085,43 +1033,15 @@ public final class StdioMcpTransport implements McpTransport {
         return id;
     }
 
-    /**
-     * Parses only canonical integer ids, rejecting fractional, overflowing, padded, and signed strings.
-     *
-     * <p>This routing check mirrors {@link McpResponseDecoder#idMatches(JsonValue, long)}: numeric
-     * {@code 1.0} is an exact integer, while string {@code "01"}, {@code "+1"}, and {@code "-0"}
-     * are not canonical decimal representations and can never complete request {@code 1}.
-     */
     private static Long optionalId(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
-            return null;
-        }
-        try {
-            if (value instanceof JsonNumber number) {
-                return number.value().longValueExact();
-            }
-            if (value instanceof JsonString string) {
-                long parsed = Long.parseLong(string.value());
-                return string.value().equals(Long.toString(parsed)) ? parsed : null;
-            }
-        } catch (ArithmeticException | NumberFormatException error) {
-            return null;
-        }
-        return null;
+        return McpTransportSupport.optionalCanonicalId(value);
     }
 
-    /** Converts a duration to bounded positive nanoseconds. */
-    private static long timeoutNanos(Duration duration) {
-        try {
-            return Math.max(1L, duration.toNanos());
-        } catch (ArithmeticException error) {
-            return Long.MAX_VALUE;
-        }
-    }
-
-    /** Returns remaining nanoseconds before {@code deadlineNanos}, clamped to at least 1 ns. */
-    private static long remainingNanos(long deadlineNanos) {
-        return Math.max(1L, deadlineNanos - System.nanoTime());
+    /** Transitions a pending write to timed-out and wraps its failure as definitively unsent. */
+    private static McpTransportException abortBeforeDispatch(
+            AtomicReference<WriteState> writeState, JaException error) {
+        writeState.compareAndSet(WriteState.PENDING, WriteState.TIMED_OUT);
+        return McpTransportException.notSent(error);
     }
 
     /** Attempts to abort a pending write before dispatch and reports whether dispatch started. */
@@ -1133,14 +1053,6 @@ public final class StdioMcpTransport implements McpTransport {
     /** Returns {@code true} once a request's writer has atomically entered {@code DISPATCHING}. */
     private static boolean isDispatching(AtomicReference<WriteState> writeState) {
         return writeState.get() == WriteState.DISPATCHING;
-    }
-
-    /** Wraps an error according to whether writing request bytes to stdin had already started. */
-    private static McpTransportException wrapByDispatch(
-            JaException error, boolean dispatchStarted) {
-        return dispatchStarted
-                ? McpTransportException.maybeSent(error)
-                : McpTransportException.notSent(error);
     }
 
     /** A handshake action running against one pinned session and its transport-owned token. */
@@ -1189,14 +1101,8 @@ public final class StdioMcpTransport implements McpTransport {
                         JaException.invalidArgument("MCP stdio method cannot be blank"));
             }
             long requestId = nextRequestId();
-            JsonObject.Builder request = JsonObject.builder()
-                    .put("jsonrpc", "2.0")
-                    .put("id", requestId)
-                    .put("method", method);
-            if (params != null) {
-                request.put("params", params);
-            }
-            return sendRequestOnGeneration(generation, request.build(), requestId, cancellation);
+            JsonObject request = McpTransportSupport.buildRequest(requestId, method, params);
+            return sendRequestOnGeneration(generation, request, requestId, cancellation);
         }
 
         /** Sends a caller-supplied envelope without replacing its id. */
@@ -1228,13 +1134,8 @@ public final class StdioMcpTransport implements McpTransport {
                 throw McpTransportException.notSent(
                         JaException.invalidArgument("MCP stdio method cannot be blank"));
             }
-            JsonObject.Builder notification = JsonObject.builder()
-                    .put("jsonrpc", "2.0")
-                    .put("method", method);
-            if (params != null) {
-                notification.put("params", params);
-            }
-            sendNotificationOnGeneration(generation, notification.build(), cancellation);
+            sendNotificationOnGeneration(
+                    generation, McpTransportSupport.buildNotification(method, params), cancellation);
         }
 
         /** Sends a caller-supplied notification without adding or replacing any fields. */
@@ -1263,7 +1164,7 @@ public final class StdioMcpTransport implements McpTransport {
             if (generation.initialized) {
                 return;
             }
-            long deadlineNanos = System.nanoTime() + timeoutNanos(timeout);
+            long deadlineNanos = System.nanoTime() + McpTransportSupport.timeoutNanos(timeout);
             boolean initiate;
             synchronized (generation.initLock) {
                 try {
@@ -1331,12 +1232,13 @@ public final class StdioMcpTransport implements McpTransport {
                 if (failure == null) {
                     callerWait.complete(null);
                 } else {
-                    callerWait.completeExceptionally(unwrapFailure(failure));
+                    callerWait.completeExceptionally(McpTransportSupport.unwrap(failure));
                 }
             });
             try {
                 cancellation.throwIfCancelled();
-                callerWait.get(remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
+                callerWait.get(
+                        McpTransportSupport.remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
             } catch (TimeoutException error) {
                 throw McpTransportException.notSent(JaException.networkTimeout(
                         withStderr("MCP stdio initialization wait timed out after " + timeout), error));
@@ -1346,7 +1248,7 @@ public final class StdioMcpTransport implements McpTransport {
             } catch (CancellationException error) {
                 throw cancelledWait(cancellation, error);
             } catch (ExecutionException error) {
-                Throwable cause = unwrapFailure(error);
+                Throwable cause = McpTransportSupport.unwrap(error);
                 if (cancellation.isCancelled()) {
                     throw cancelledWait(cancellation, cause);
                 }
@@ -1357,7 +1259,8 @@ public final class StdioMcpTransport implements McpTransport {
                     throw jaException;
                 }
                 throw McpTransportException.maybeSent(JaException.providerError(
-                        withStderr("MCP stdio initialization failed: " + safeMessage(cause)),
+                        withStderr("MCP stdio initialization failed: "
+                                + McpTransportSupport.safeMessage(cause)),
                         true,
                         null,
                         cause));
@@ -1373,30 +1276,20 @@ public final class StdioMcpTransport implements McpTransport {
 
         /** Converts an initiator failure without clobbering an existing transport classification. */
         private McpTransportException initializationFailure(Throwable error) {
-            Throwable cause = unwrapFailure(error);
-            if (cause instanceof McpTransportException transportError) {
-                return transportError;
-            }
-            if (cause instanceof JaException jaException) {
-                return McpTransportException.maybeSent(jaException);
-            }
+            Throwable cause = McpTransportSupport.unwrap(error);
             if (cause instanceof CancellationException) {
                 return McpTransportException.maybeSent(
                         JaException.cancelled("MCP stdio initialization was cancelled", cause));
             }
-            return McpTransportException.maybeSent(JaException.providerError(
-                    withStderr("MCP stdio initialization failed: " + safeMessage(cause)),
-                    true,
-                    null,
-                    cause));
+            return McpTransportSupport.classifyFailure(
+                    cause, null, true, "MCP stdio initialization failed: ", StdioMcpTransport.this::withStderr);
         }
 
         /** Builds the required not-sent cancellation failure for one waiter only. */
         private static McpTransportException cancelledWait(
                 CancellationToken cancellation, Throwable cause) {
-            String reason = cancellation.reason();
-            return McpTransportException.notSent(JaException.cancelled(
-                    reason == null ? "MCP stdio initialization was cancelled" : reason, cause));
+            return McpTransportSupport.cancelledByDispatch(
+                    cancellation, "MCP stdio initialization was cancelled", cause, false);
         }
     }
 
@@ -1447,32 +1340,7 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Rejects operations after {@link #close()}. */
     private void ensureOpen() {
-        if (closed.get()) {
-            throw McpTransportException.notSent(
-                    JaException.invalidArgument("MCP stdio transport is closed"));
-        }
-    }
-
-    /** Unwraps asynchronous completion wrappers without hiding the original transport failure. */
-    private static Throwable unwrapFailure(Throwable error) {
-        Throwable current = error;
-        while ((current instanceof ExecutionException || current instanceof CompletionException)
-                && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
-    }
-
-    /** Produces a bounded sanitized diagnostic message from any throwable. */
-    private static String safeMessage(Throwable error) {
-        if (error == null) {
-            return "unknown error";
-        }
-        String message = error.getMessage();
-        if (message == null || message.isBlank()) {
-            return error.getClass().getSimpleName();
-        }
-        return SensitiveDataSanitizer.sanitizeDiagnostic(message, MAX_ERROR_CHARS);
+        McpTransportSupport.requireOpen(closed, "MCP stdio transport is closed");
     }
 
     /** Waits briefly for a pump thread to exit during shutdown. */

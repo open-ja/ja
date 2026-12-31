@@ -149,7 +149,7 @@ public final class ClasspathSkillSource implements SkillSource {
         } catch (IOException | RuntimeException error) {
             throw new SkillSourceException(
                     "Failed to load skill '" + validName + "' from " + resource.location()
-                            + ": " + safeMessage(error),
+                            + ": " + FileSystemSkillSource.safeMessage(error),
                     error);
         }
     }
@@ -180,12 +180,12 @@ public final class ClasspathSkillSource implements SkillSource {
                 addClasspathResource(candidate, discovery, diagnostics);
             } catch (SkillValidationException error) {
                 diagnostics.add(SkillDiagnostic.error(
-                        sourceId, "classpath:" + classpathPrefix, safeMessage(error)));
+                        sourceId, "classpath:" + classpathPrefix, FileSystemSkillSource.safeMessage(error)));
             } catch (RuntimeException error) {
                 diagnostics.add(SkillDiagnostic.warn(
                         sourceId,
                         "classpath:" + classpathPrefix,
-                        "Cannot resolve classpath skill '" + name + "': " + safeMessage(error)));
+                        "Cannot resolve classpath skill '" + name + "': " + FileSystemSkillSource.safeMessage(error)));
             }
         }
     }
@@ -213,11 +213,12 @@ public final class ClasspathSkillSource implements SkillSource {
             SkillDocument document = SHARED_PARSER.parse(sourceId, location, input);
             addDescriptor(document.descriptor(), reference, discovery, diagnostics);
         } catch (SkillValidationException error) {
-            diagnostics.add(SkillDiagnostic.error(sourceId, location, safeMessage(error)));
+            diagnostics.add(SkillDiagnostic.error(
+                    sourceId, location, FileSystemSkillSource.safeMessage(error)));
             LOGGER.warn("Skipping invalid classpath skill {}", location, error);
         } catch (IOException | RuntimeException error) {
             diagnostics.add(SkillDiagnostic.warn(
-                    sourceId, location, "Cannot read classpath skill: " + safeMessage(error)));
+                    sourceId, location, "Cannot read classpath skill: " + FileSystemSkillSource.safeMessage(error)));
             LOGGER.warn("Skipping unreadable classpath skill {}", location, error);
         }
     }
@@ -250,7 +251,7 @@ public final class ClasspathSkillSource implements SkillSource {
             diagnostics.add(SkillDiagnostic.warn(
                     sourceId,
                     "classpath:" + classpathPrefix,
-                    "Cannot enumerate classpath skills: " + safeMessage(error)));
+                    "Cannot enumerate classpath skills: " + FileSystemSkillSource.safeMessage(error)));
         }
     }
 
@@ -265,7 +266,9 @@ public final class ClasspathSkillSource implements SkillSource {
             }
         } catch (Exception error) {
             diagnostics.add(SkillDiagnostic.warn(
-                    sourceId, root.toExternalForm(), "Cannot scan classpath directory: " + safeMessage(error)));
+                    sourceId,
+                    root.toExternalForm(),
+                    "Cannot scan classpath directory: " + FileSystemSkillSource.safeMessage(error)));
         }
     }
 
@@ -289,7 +292,7 @@ public final class ClasspathSkillSource implements SkillSource {
             diagnostics.add(SkillDiagnostic.warn(
                     sourceId,
                     descriptor.location(),
-                    "Cannot register classpath file: " + safeMessage(error)));
+                    "Cannot register classpath file: " + FileSystemSkillSource.safeMessage(error)));
             LOGGER.warn("Skipping invalid exploded classpath skill {}", descriptor.location(), error);
         }
     }
@@ -346,12 +349,6 @@ public final class ClasspathSkillSource implements SkillSource {
     private static ClassLoader defaultClassLoader() {
         ClassLoader context = Thread.currentThread().getContextClassLoader();
         return context != null ? context : ClasspathSkillSource.class.getClassLoader();
-    }
-
-    /** Returns a concise non-null error detail suitable for diagnostics. */
-    private static String safeMessage(Throwable error) {
-        String message = error.getMessage();
-        return error.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);
     }
 
     /** Mutable state confined to one discovery pass. */

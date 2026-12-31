@@ -1,43 +1,23 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.spring.properties;
 
-import io.github.kongweiguang.ja.agent.AgentRuntime;
-import io.github.kongweiguang.ja.agent.context.ContextBudget;
-import io.github.kongweiguang.ja.agent.context.ContextPolicy;
-import io.github.kongweiguang.ja.agent.delivery.RuntimeSettings;
-import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
-import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
-import java.time.Duration;
+import io.github.kongweiguang.ja.starter.common.properties.JaCommonProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.NestedConfigurationProperty;
 
 /**
  * External Spring Boot configuration for the Ja 1.0 agent runtime.
  *
- * <p>All framework-neutral defaults, limits, and redaction invariants converge through
- * {@link #toRuntimeSettings()} so Spring Boot and Solon starters bind onto the exact same core
- * {@link RuntimeSettings} contract. Cohesive nested groups live in dedicated top-level classes in
- * this package while thin nested subclasses preserve full source compatibility for existing callers.
+ * <p>All framework-neutral scalar fields, defaults, and {@link #toRuntimeSettings()} live in
+ * {@link JaCommonProperties}; nested fields stay declared here to preserve Spring Boot
+ * {@code @NestedConfigurationProperty} metadata and existing nested compatibility subtypes.
  *
  * @author kongweiguang
  */
 @ConfigurationProperties(prefix = "ja.agent")
-public class JaProperties {
-    private static final int DEFAULT_MAX_TOKENS = 4_096;
-
-    private boolean enabled = true;
+public class JaProperties extends JaCommonProperties {
     @NestedConfigurationProperty
     private final ModelProperties model = new ModelProperties();
-    private String systemPrompt = "";
-    private String defaultProfile;
-    private int maxTurns = 16;
-    private Duration shutdownTimeout = Duration.ofSeconds(15L);
-    private Duration executingClaimLease = Duration.ofSeconds(60L);
-    private Boolean autoRecovery;
-    private Duration recoveryInterval = AgentRuntime.DEFAULT_RECOVERY_INTERVAL;
-    private int maxCachedSessions = AgentRuntime.DEFAULT_MAX_CACHED_SESSIONS;
-    private QueueDrainMode steeringMode = QueueDrainMode.ONE_AT_A_TIME;
-    private QueueDrainMode followUpMode = QueueDrainMode.ONE_AT_A_TIME;
     @NestedConfigurationProperty
     private final CompactionProperties compaction = new CompactionProperties();
     @NestedConfigurationProperty
@@ -75,182 +55,14 @@ public class JaProperties {
     @NestedConfigurationProperty
     private final JaRedisProperties redis = new JaRedisProperties();
 
-    /**
-     * Converts these mutable Spring-bound properties into an immutable, validated core
-     * {@link RuntimeSettings} snapshot.
-     *
-     * <p>Centralizing the conversion prevents Spring Boot and Solon starters from drifting on
-     * defaults, policy validation, or secret redaction.
-     *
-     * @return immutable framework-neutral runtime settings
-     */
-    public RuntimeSettings toRuntimeSettings() {
-        ContextBudget contextBudget = compaction.toContextBudget();
-        ContextPolicy contextPolicy = compaction.toContextPolicy(contextBudget);
-        int resolvedMaxTokens = model.getMaxTokens() == null ? DEFAULT_MAX_TOKENS : model.getMaxTokens();
-        return RuntimeSettings.builder()
-                .provider(model.getProvider())
-                .model(model.getName())
-                .baseUrl(model.getBaseUrl())
-                .credentialId(model.getCredentialId())
-                .anonymous(model.isAnonymous())
-                .apiKey(model.getApiKey())
-                .apiProtocol(model.getApi())
-                .systemPrompt(systemPrompt)
-                .thinkingLevel(model.getThinkingLevel())
-                .temperature(model.getTemperature())
-                .maxTokens(resolvedMaxTokens)
-                .ttftTimeout(model.getTtftTimeout())
-                .maxTurns(maxTurns)
-                .contextBudget(contextBudget)
-                .contextPolicy(contextPolicy)
-                .runBudget(budget.toRunBudget())
-                .toolExecutionPolicy(toolExecution.toToolExecutionPolicy())
-                .loopGuardPolicy(loopGuard.toLoopGuardPolicy())
-                .promptCachePolicy(promptCache.toPromptCachePolicy())
-                .admissionPolicy(admission.toExecutionAdmissionPolicy())
-                .httpOptions(http.toTransportOptions())
-                .shutdownTimeout(shutdownTimeout)
-                .executingClaimLease(executingClaimLease)
-                .sseBufferSize(sse.getBufferSize())
-                .sseHeartbeatInterval(sse.getHeartbeatInterval())
-                .sseMaxTimeout(sse.getMaxTimeout())
-                .build();
-    }
-
-    /** Returns whether auto-configuration is enabled. */
-    public boolean isEnabled() {
-        return enabled;
-    }
-
-    /** Sets whether auto-configuration is enabled. */
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
-    }
-
     /** Returns model route and request settings. */
+    @Override
     public ModelProperties getModel() {
         return model;
     }
 
-    /** Returns the base system prompt. */
-    public String getSystemPrompt() {
-        return systemPrompt;
-    }
-
-    /** Sets the base system prompt. */
-    public void setSystemPrompt(String systemPrompt) {
-        this.systemPrompt = systemPrompt;
-    }
-
-    /** Returns the optional default profile identifier selected when a run omits {@code profileId}. */
-    public String getDefaultProfile() {
-        return defaultProfile;
-    }
-
-    /** Sets the optional default profile identifier. */
-    public void setDefaultProfile(String defaultProfile) {
-        this.defaultProfile = defaultProfile;
-    }
-
-    /** Returns the maximum number of model turns in one run. */
-    public int getMaxTurns() {
-        return maxTurns;
-    }
-
-    /** Sets the maximum number of model turns in one run. */
-    public void setMaxTurns(int maxTurns) {
-        this.maxTurns = maxTurns;
-    }
-
-    /** Returns the finite deadline applied when closing the runtime and its sessions. */
-    public Duration getShutdownTimeout() {
-        return shutdownTimeout;
-    }
-
-    /** Sets the finite deadline applied when closing the runtime and its sessions. */
-    public void setShutdownTimeout(Duration shutdownTimeout) {
-        this.shutdownTimeout = shutdownTimeout;
-    }
-
-    /** Returns the active execution lease duration used for ownership fencing. */
-    public Duration getExecutingClaimLease() {
-        return executingClaimLease;
-    }
-
-    /** Sets the active execution lease duration used for ownership fencing. */
-    public void setExecutingClaimLease(Duration executingClaimLease) {
-        this.executingClaimLease = executingClaimLease;
-    }
-
-    /**
-     * Returns the explicit auto-recovery setting, or {@code null} when resolved automatically
-     * from the active {@code AgentStore} implementation ({@code true} for JDBC, {@code false}
-     * otherwise).
-     */
-    public Boolean getAutoRecovery() {
-        return autoRecovery;
-    }
-
-    /**
-     * Sets whether background recovery scanning starts automatically with the runtime ({@code null}
-     * defaults to {@code true} for JDBC stores and {@code false} otherwise).
-     */
-    public void setAutoRecovery(Boolean autoRecovery) {
-        this.autoRecovery = autoRecovery;
-    }
-
-    /** Returns the sweep interval used when background recovery scanning is enabled. */
-    public Duration getRecoveryInterval() {
-        return recoveryInterval;
-    }
-
-    /** Sets the sweep interval used when background recovery scanning is enabled. */
-    public void setRecoveryInterval(Duration recoveryInterval) {
-        this.recoveryInterval = recoveryInterval;
-    }
-
-    /** Returns the maximum number of idle session facades cached in memory. */
-    public int getMaxCachedSessions() {
-        return maxCachedSessions;
-    }
-
-    /** Sets the maximum number of idle session facades cached in memory. */
-    public void setMaxCachedSessions(int maxCachedSessions) {
-        this.maxCachedSessions = maxCachedSessions;
-    }
-
-    /** Returns the tool execution mode, delegating to {@link #getToolExecution()} as the single source. */
-    public ToolExecutionMode getToolExecutionMode() {
-        return toolExecution.getMode();
-    }
-
-    /** Sets the tool execution mode on {@link #getToolExecution()} so top-level and nested keys stay aligned. */
-    public void setToolExecutionMode(ToolExecutionMode toolExecutionMode) {
-        toolExecution.setMode(toolExecutionMode);
-    }
-
-    /** Returns the inner-loop steering queue policy. */
-    public QueueDrainMode getSteeringMode() {
-        return steeringMode;
-    }
-
-    /** Sets the inner-loop steering queue policy. */
-    public void setSteeringMode(QueueDrainMode steeringMode) {
-        this.steeringMode = steeringMode;
-    }
-
-    /** Returns the outer-loop follow-up queue policy. */
-    public QueueDrainMode getFollowUpMode() {
-        return followUpMode;
-    }
-
-    /** Sets the outer-loop follow-up queue policy. */
-    public void setFollowUpMode(QueueDrainMode followUpMode) {
-        this.followUpMode = followUpMode;
-    }
-
     /** Returns compaction settings. */
+    @Override
     public CompactionProperties getCompaction() {
         return compaction;
     }
@@ -261,26 +73,31 @@ public class JaProperties {
     }
 
     /** Returns default cumulative run budget settings. */
+    @Override
     public BudgetProperties getBudget() {
         return budget;
     }
 
     /** Returns tool execution timeout, concurrency, and replay settings. */
+    @Override
     public ToolExecutionProperties getToolExecution() {
         return toolExecution;
     }
 
     /** Returns loop-detection guard settings. */
+    @Override
     public LoopGuardProperties getLoopGuard() {
         return loopGuard;
     }
 
     /** Returns provider-neutral prompt-cache settings. */
+    @Override
     public PromptCacheProperties getPromptCache() {
         return promptCache;
     }
 
     /** Returns concurrency admission control settings. */
+    @Override
     public AdmissionProperties getAdmission() {
         return admission;
     }
@@ -291,11 +108,13 @@ public class JaProperties {
     }
 
     /** Returns OkHttp provider transport timeout, dispatcher, and connection-pool settings. */
+    @Override
     public HttpProperties getHttp() {
         return http;
     }
 
     /** Returns SSE delivery buffer, heartbeat, poll interval, and maximum lifetime settings. */
+    @Override
     public SseProperties getSse() {
         return sse;
     }

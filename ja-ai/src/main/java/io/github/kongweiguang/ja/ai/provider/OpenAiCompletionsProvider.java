@@ -6,37 +6,25 @@ import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonNull;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
-import io.github.kongweiguang.ja.ai.model.AttachmentContent;
-import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
-import io.github.kongweiguang.ja.ai.model.DocumentContent;
-import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
-import io.github.kongweiguang.ja.ai.model.PromptCachePolicy;
-import io.github.kongweiguang.ja.ai.model.ResponseFormat;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.SystemMessage;
-import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
-import io.github.kongweiguang.ja.ai.model.ToolChoice;
-import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
-import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.spi.CredentialResolver;
 import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpTransport;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.spi.SseEvent;
-import io.github.kongweiguang.ja.ai.http.ContextOverflowClassifier;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -99,87 +87,46 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
     @Override
     protected HttpRequestSpec buildRequest(CompletionRequest request, String credential) {
         CompatibilityProfile compatibility = request.model().compatibility();
-        PromptCachePolicy cachePolicy = ProviderRequestSupport.cachePolicy(request);
-        JsonObject.Builder body = JsonObject.builder()
-                .put("model", request.model().model())
-                .put("stream", true);
+        JsonObject.Builder body = OpenAiProviderSupport.newStreamBody(request);
 
         // Trailing system/developer placement keeps both systemPrompt and prior history byte-stable
         // across turns so prefix caches are not invalidated by volatile per-turn context.
         String systemRole = compatibility.useDeveloperRole() ? "developer" : "system";
         List<JsonValue> messages = new ArrayList<>();
         if (request.systemPrompt() != null) {
-            messages.add(systemMessage(systemRole, request.systemPrompt()));
+            messages.add(OpenAiProviderSupport.roleMessage(systemRole, request.systemPrompt()));
         }
         for (Message message : request.messages()) {
             messages.add(toMessage(message, compatibility));
         }
         String dynamicContext = request.dynamicContextPrompt();
         if (dynamicContext != null && !dynamicContext.isBlank()) {
-            messages.add(systemMessage(systemRole, dynamicContext));
+            messages.add(OpenAiProviderSupport.roleMessage(systemRole, dynamicContext));
         }
         body.put("messages", new JsonArray(messages));
 
         if (!request.tools().isEmpty()) {
-            List<JsonValue> tools = new ArrayList<>();
-            for (ToolDefinition tool : request.tools()) {
-                tools.add(JsonObject.builder()
-                        .put("type", "function")
-                        .put("function", JsonObject.builder()
-                                .put("name", tool.name())
-                                .put("description", tool.description())
-                                .put("parameters", tool.parameters())
-                                .build())
-                        .build());
-            }
-            body.put("tools", new JsonArray(tools));
+            body.put("tools", OpenAiProviderSupport.encodeTools(request.tools(), true));
         }
         if (request.responseFormat() != null) {
-            ResponseFormat format = request.responseFormat();
             body.put("response_format", JsonObject.builder()
                     .put("type", "json_schema")
-                    .put("json_schema", JsonObject.builder()
-                            .put("name", format.name())
-                            .put("strict", format.strict())
-                            .put("schema", format.schema())
-                            .build())
+                    .put("json_schema", OpenAiProviderSupport.jsonSchemaObject(request.responseFormat()))
                     .build());
         }
-        JsonValue toolChoice = encodeToolChoice(request.toolChoice());
+        JsonValue toolChoice = OpenAiProviderSupport.encodeToolChoice(request.toolChoice(), true);
         if (toolChoice != null) {
             body.put("tool_choice", toolChoice);
         }
         if (compatibility.supportsStreamUsage()) {
             body.put("stream_options", JsonObject.builder().put("include_usage", true).build());
         }
-        if (request.temperature() != null) {
-            body.put("temperature", request.temperature());
-        }
-        if (request.maxTokens() != null) {
-            body.put("max_tokens", request.maxTokens().longValue());
-        }
         if (compatibility.supportsReasoningEffort()
                 && request.thinkingLevel() != ThinkingLevel.OFF) {
             body.put("reasoning_effort", request.thinkingLevel().name().toLowerCase(Locale.ROOT));
         }
-        if (cachePolicy.isEnabled()) {
-            if (cachePolicy.cacheKey() != null) {
-                body.put("prompt_cache_key", cachePolicy.cacheKey());
-            }
-            if (cachePolicy.retention() != null) {
-                body.put("prompt_cache_retention", cachePolicy.retention());
-            }
-        }
-        ProviderRequestSupport.applyExtraBody(body, compatibility, codec());
-
-        Map<String, String> headers = new LinkedHashMap<>();
-        if (!request.model().isAnonymous() && credential != null && !credential.isBlank()) {
-            headers.put("Authorization", "Bearer " + credential);
-        }
-        headers.put("Content-Type", "application/json");
-        headers.put("Accept", "text/event-stream");
-        return HttpRequestSpec.post(
-                request.model().endpoint(), assembleHeaders(request, headers), codec().toJson(body.build()));
+        OpenAiProviderSupport.applyCommonOptions(body, request, "max_tokens");
+        return OpenAiProviderSupport.finishPost(request, body, compatibility, credential, codec());
     }
 
     /** Creates fresh per-attempt SSE assembly state. */
@@ -192,14 +139,14 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
     /** Converts one domain message to its OpenAI chat representation. */
     private JsonObject toMessage(Message message, CompatibilityProfile compatibility) {
         if (message instanceof SystemMessage system) {
-            return systemMessage(
+            return OpenAiProviderSupport.roleMessage(
                     compatibility.useDeveloperRole() ? "developer" : "system",
                     ProviderRequestSupport.renderSystem(system));
         }
         if (message instanceof UserMessage user) {
             return JsonObject.builder()
                     .put("role", "user")
-                    .put("content", userContent(user.content()))
+                    .put("content", OpenAiProviderSupport.encodeUserContent(user.content(), false))
                     .build();
         }
         if (message instanceof AssistantMessage assistant) {
@@ -217,10 +164,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             if (assistant.hasToolCalls()) {
                 List<JsonValue> calls = new ArrayList<>();
                 for (ToolCall call : assistant.toolCalls()) {
-                    if (call.hasArgumentsError()) {
-                        throw JaException.invalidArgument(
-                                "Cannot replay invalid tool call arguments: " + call.id());
-                    }
+                    OpenAiProviderSupport.validateReplayable(call);
                     calls.add(JsonObject.builder()
                             .put("id", call.id())
                             .put("type", "function")
@@ -235,7 +179,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             return converted.build();
         }
         if (message instanceof ToolResultMessage result) {
-            rejectToolResultAttachments(result.content());
+            ProviderRequestSupport.rejectToolResultAttachments(result.content(), "OpenAI");
             return JsonObject.builder()
                     .put("role", "tool")
                     .put("tool_call_id", result.toolCallId())
@@ -246,109 +190,17 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
         throw JaException.internalError("Unsupported message type: " + message.getClass().getName(), null);
     }
 
-    /** Creates a system or developer message with plain text content. */
-    private static JsonObject systemMessage(String role, String content) {
-        return JsonObject.builder().put("role", role).put("content", content).build();
-    }
-
-    /**
-     * Maps provider-neutral tool selection onto OpenAI chat-completions wire objects.
-     *
-     * <p>Automatic selection stays omitted so pre-existing requests keep their exact body shape;
-     * every explicit mode is serialized so callers can forbid or force tools deterministically.
-     */
-    private static JsonValue encodeToolChoice(ToolChoice toolChoice) {
-        if (toolChoice instanceof ToolChoice.Auto) {
-            return null;
-        }
-        if (toolChoice instanceof ToolChoice.None) {
-            return new JsonString("none");
-        }
-        if (toolChoice instanceof ToolChoice.Required) {
-            return new JsonString("required");
-        }
-        if (toolChoice instanceof ToolChoice.Named named) {
-            return JsonObject.builder()
-                    .put("type", "function")
-                    .put("function", JsonObject.builder().put("name", named.name()).build())
-                    .build();
-        }
-        throw JaException.invalidArgument("Unsupported tool choice: " + toolChoice);
-    }
-
-    /** Rejects tool-result attachments because this provider maps tool results as plain text. */
-    private static void rejectToolResultAttachments(List<ContentBlock> content) {
-        for (ContentBlock block : content) {
-            if (block instanceof AttachmentContent attachment) {
-                throw JaException.unsupportedMedia(
-                        "OpenAI tool results support text content only; unsupported attachment modality "
-                                + attachment.modality() + " with MIME type " + attachment.mimeType());
-            }
-        }
-    }
-
-    /** Converts text, images, and documents to OpenAI content while rejecting assistant-only blocks. */
-    private static JsonValue userContent(List<ContentBlock> content) {
-        if (content.size() == 1 && content.get(0) instanceof TextContent text) {
-            return new JsonString(text.text());
-        }
-        List<JsonValue> values = new ArrayList<>();
-        for (ContentBlock block : content) {
-            if (block instanceof TextContent text) {
-                values.add(JsonObject.builder()
-                        .put("type", "text")
-                        .put("text", text.text())
-                        .build());
-            } else if (block instanceof ImageContent image) {
-                values.add(JsonObject.builder()
-                        .put("type", "image_url")
-                        .put("image_url", JsonObject.builder()
-                                .put("url", "data:" + image.mimeType() + ";base64," + image.base64Data())
-                                .build())
-                        .build());
-            } else if (block instanceof DocumentContent document) {
-                values.add(documentContent(document));
-            } else {
-                throw JaException.invalidArgument("Unsupported user content block: " + block.getClass().getName());
-            }
-        }
-        return new JsonArray(values);
-    }
-
-    /** Encodes PDFs as OpenAI file inputs and text documents as delimited text blocks. */
-    private static JsonValue documentContent(DocumentContent document) {
-        if ("application/pdf".equals(document.mimeType())) {
-            return JsonObject.builder()
-                    .put("type", "file")
-                    .put("file", JsonObject.builder()
-                            .put("filename", document.fileName())
-                            .put("file_data", "data:application/pdf;base64," + document.base64Data())
-                            .build())
-                    .build();
-        }
-        return JsonObject.builder()
-                .put("type", "text")
-                .put("text", ProviderRequestSupport.delimitedDocument(document))
-                .build();
-    }
-
     /** Mutable protocol assembly for one attempt; no state is shared across HTTP responses. */
-    private final class CompletionsParser implements StreamParser {
+    private final class CompletionsParser extends OpenAiProviderSupport.BaseOpenAiParser {
         private final CompletionRequest request;
-        private final AssistantMessageAccumulator accumulator;
-        private final Map<Integer, ToolAssembly> toolsByProviderIndex = new LinkedHashMap<>();
-        private final List<ToolAssembly> toolOrder = new ArrayList<>();
-        private Integer activeText;
-        private Integer activeThinking;
+        private final Map<Integer, OpenAiProviderSupport.ToolAssembly> toolsByProviderIndex =
+                new LinkedHashMap<>();
         private boolean doneMarker;
-        private StopReason stopReason = StopReason.STOP;
-        private Usage usage = Usage.ZERO;
-        private String responseId;
 
         /** Creates parser state linked to the logical request's shared accumulator. */
         private CompletionsParser(CompletionRequest request, AssistantMessageAccumulator accumulator) {
+            super(accumulator, codec());
             this.request = request;
-            this.accumulator = accumulator;
         }
 
         /** Decodes one chunk and routes each delta to its independent block assembler. */
@@ -366,16 +218,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             }
             JsonObject root = codec().parseObject(event.data());
             raiseProviderError(root);
-            String id = ProviderRequestSupport.string(root, "id");
-            if (id != null) {
-                responseId = id;
-                accumulator.updateResponseId(id);
-            }
-            JsonObject usageObject = ProviderRequestSupport.object(root, "usage");
-            if (usageObject != null) {
-                usage = parseUsage(usageObject);
-                accumulator.updateUsage(usage);
-            }
+            readMetadata(root, false);
             JsonArray choices = ProviderRequestSupport.array(root, "choices");
             if (choices == null || choices.size() == 0) {
                 return;
@@ -412,29 +255,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
                 throw JaException.providerError(
                         "OpenAI completions stream ended before [DONE]", true, null, null);
             }
-            closeText();
-            closeThinking();
-            for (ToolAssembly assembly : toolOrder) {
-                finishToolCall(assembly);
-            }
-            StopReason finalReason = stopReason == StopReason.STOP && !toolOrder.isEmpty()
-                    ? StopReason.TOOL_USE
-                    : stopReason;
-            return accumulator.complete(finalReason, usage, responseId);
-        }
-
-        /** Prevents incomplete argument fragments from appearing as executable calls in the error message. */
-        @Override
-        public void onError(JaException error) {
-            for (ToolAssembly assembly : toolOrder) {
-                if (!assembly.ended) {
-                    accumulator.invalidateToolCall(
-                            assembly.contentIndex,
-                            "Incomplete tool arguments after stream failure (raw length="
-                                    + assembly.raw.length() + ")");
-                    assembly.ended = true;
-                }
-            }
+            return completeMessage("OpenAI tool call", "id");
         }
 
         /** Appends visible text, closing reasoning when the provider switches modalities. */
@@ -455,22 +276,6 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             accumulator.appendThinking(activeThinking, thinking);
         }
 
-        /** Ends the current text block if present. */
-        private void closeText() {
-            if (activeText != null) {
-                accumulator.endText(activeText);
-                activeText = null;
-            }
-        }
-
-        /** Ends the current reasoning block if present. */
-        private void closeThinking() {
-            if (activeThinking != null) {
-                accumulator.endThinking(activeThinking);
-                activeThinking = null;
-            }
-        }
-
         /** Routes interleaved tool fragments by provider index rather than arrival order alone. */
         private void appendToolCalls(JsonArray calls) {
             closeText();
@@ -479,48 +284,31 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
                 JsonObject call = ProviderRequestSupport.objectAt(calls, index);
                 int providerIndex = providerIndex(call);
                 JsonObject function = ProviderRequestSupport.object(call, "function");
-                ToolAssembly assembly = toolsByProviderIndex.get(providerIndex);
+                OpenAiProviderSupport.ToolAssembly assembly = toolsByProviderIndex.get(providerIndex);
                 if (assembly == null) {
                     String id = function == null ? "" : Objects.toString(
                             ProviderRequestSupport.string(call, "id"), "");
                     String name = function == null
                             ? ""
                             : Objects.toString(ProviderRequestSupport.string(function, "name"), "");
-                    assembly = new ToolAssembly(
+                    assembly = new OpenAiProviderSupport.ToolAssembly(
                             accumulator.beginToolCall(id, name), id, name);
                     toolsByProviderIndex.put(providerIndex, assembly);
                     toolOrder.add(assembly);
                 }
-                // P1-05: Ignore blank identity placeholders in subsequent deltas once a non-blank
-                // value is set, and reject conflicting non-blank identities as protocol errors.
-                // A compatible gateway emitting empty "" placeholders must not erase a valid
-                // identity assembled from earlier chunks.
+                // P1-05: Ignore blank identity placeholders and reject conflicting identities so
+                // empty gateway placeholders cannot erase an established id or name.
                 String id = ProviderRequestSupport.string(call, "id");
-                if (id != null && !id.isBlank()) {
-                    if (assembly.id != null && !assembly.id.isBlank() && !assembly.id.equals(id)) {
-                        throw JaException.protocolError(
-                                "Conflicting OpenAI tool call id for index " + providerIndex
-                                        + ": already '" + assembly.id + "' but delta supplies '" + id + "'");
-                    }
-                    assembly.id = id;
-                    // P1-05C: Synchronize the resolved identity into the accumulator immediately
-                    // so an interrupted stream never exposes pending placeholder sentinels.
-                    accumulator.updateToolCallIdentity(assembly.contentIndex, id, null);
-                }
+                String name = function == null ? null : ProviderRequestSupport.string(function, "name");
+                OpenAiProviderSupport.mergeIdentity(
+                        assembly,
+                        accumulator,
+                        id,
+                        name,
+                        "Conflicting OpenAI tool call id for index " + providerIndex,
+                        "Conflicting OpenAI tool call name for index " + providerIndex,
+                        "delta");
                 if (function != null) {
-                    String name = ProviderRequestSupport.string(function, "name");
-                    if (name != null && !name.isBlank()) {
-                        if (assembly.name != null && !assembly.name.isBlank()
-                                && !assembly.name.equals(name)) {
-                            throw JaException.protocolError(
-                                    "Conflicting OpenAI tool call name for index " + providerIndex
-                                            + ": already '" + assembly.name
-                                            + "' but delta supplies '" + name + "'");
-                        }
-                        assembly.name = name;
-                        // P1-05C: Synchronize the resolved identity into the accumulator.
-                        accumulator.updateToolCallIdentity(assembly.contentIndex, null, name);
-                    }
                     String fragment = ProviderRequestSupport.string(function, "arguments");
                     if (fragment != null && !fragment.isEmpty()) {
                         assembly.raw.append(fragment);
@@ -543,33 +331,6 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             }
         }
 
-        /**
-         * Parses and emits one complete tool call exactly once.
-         *
-         * <p>P1-05: Finalized calls must carry a non-blank {@code id} and {@code name}; a stream
-         * that never delivered a real identity is a protocol failure rather than a silent
-         * blank-identifier call that would break tool-result correlation.
-         */
-        private void finishToolCall(ToolAssembly assembly) {
-            if (assembly.ended) {
-                return;
-            }
-            if (assembly.id == null || assembly.id.isBlank()) {
-                throw JaException.protocolError(
-                        "OpenAI tool call at content index " + assembly.contentIndex
-                                + " finished without a non-blank id");
-            }
-            if (assembly.name == null || assembly.name.isBlank()) {
-                throw JaException.protocolError(
-                        "OpenAI tool call '" + assembly.id
-                                + "' finished without a non-blank name");
-            }
-            ToolCall call = ProviderRequestSupport.parseToolCall(
-                    assembly.id, assembly.name, assembly.raw.toString(), codec());
-            accumulator.endToolCall(assembly.contentIndex, call);
-            assembly.ended = true;
-        }
-
         /** Maps known finish reasons and rejects silent unknown-state fallback. */
         private static StopReason mapFinishReason(String reason) {
             return switch (reason) {
@@ -582,77 +343,13 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             };
         }
 
-        /** Parses cumulative OpenAI usage including cache and reasoning subsets. */
-        private static Usage parseUsage(JsonObject usage) {
-            long input = ProviderRequestSupport.longValue(usage, "prompt_tokens");
-            long output = ProviderRequestSupport.longValue(usage, "completion_tokens");
-            long cacheRead = 0;
-            long cacheWrite = ProviderRequestSupport.longValue(usage, "cache_write_tokens");
-            JsonObject promptDetails = ProviderRequestSupport.object(usage, "prompt_tokens_details");
-            if (promptDetails != null) {
-                cacheRead = ProviderRequestSupport.longValue(promptDetails, "cached_tokens");
-                if (cacheWrite == 0) {
-                    cacheWrite = ProviderRequestSupport.longValue(promptDetails, "cache_write_tokens");
-                }
-            }
-            long reasoning = 0;
-            JsonObject completionDetails = ProviderRequestSupport.object(usage, "completion_tokens_details");
-            if (completionDetails != null) {
-                reasoning = ProviderRequestSupport.longValue(completionDetails, "reasoning_tokens");
-            }
-            long total = ProviderRequestSupport.longValue(usage, "total_tokens");
-            if (total == 0 && (input != 0 || output != 0)) {
-                total = Math.addExact(input, output);
-            }
-            return new Usage(input, output, cacheRead, cacheWrite, reasoning, total);
-        }
-
         /** Raises an error payload even when a gateway returned HTTP 200. */
         private void raiseProviderError(JsonObject root) {
             JsonValue error = root.get("error");
             if (error == null || error instanceof JsonNull) {
                 return;
             }
-            String code = ProviderRequestSupport.optionalString(root, "code");
-            String type = ProviderRequestSupport.optionalString(root, "type");
-            String rawMessage;
-            if (error instanceof JsonObject object) {
-                String nestedCode = ProviderRequestSupport.optionalString(object, "code");
-                if (nestedCode != null) {
-                    code = nestedCode;
-                }
-                String nestedType = ProviderRequestSupport.optionalString(object, "type");
-                if (nestedType != null) {
-                    type = nestedType;
-                }
-                String nestedMessage = ProviderRequestSupport.optionalString(object, "message");
-                rawMessage = nestedMessage != null ? nestedMessage : codec().toJson(error);
-            } else if (error instanceof JsonString string) {
-                rawMessage = string.value();
-            } else {
-                rawMessage = codec().toJson(error);
-            }
-            String diagnostic = "OpenAI stream error: " + rawMessage;
-            throw ContextOverflowClassifier.classify(null, code, type, rawMessage, null)
-                    .map(classified -> JaException.of(
-                            classified.errorCode(), false, null, null, diagnostic, null))
-                    .orElseGet(() -> JaException.providerError(diagnostic, false, null, null));
-        }
-    }
-
-    /** Complete raw state for one provider-indexed tool call. */
-    private static final class ToolAssembly {
-        private final int contentIndex;
-        private final StringBuilder raw = new StringBuilder();
-        private String id;
-        private String name;
-        private boolean ended;
-
-        /** Creates assembly state after the corresponding start event has been emitted. */
-        private ToolAssembly(int contentIndex, String id, String name) {
-            this.contentIndex = contentIndex;
-            this.id = id;
-            this.name = name;
+            throw OpenAiProviderSupport.classifyError(root, codec(), "OpenAI stream error: ", null);
         }
     }
 }

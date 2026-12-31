@@ -1,45 +1,37 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.solon.web;
 
-import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryCursor;
-import io.github.kongweiguang.ja.agent.delivery.DeliverySubscription;
-import io.github.kongweiguang.ja.agent.delivery.EventSink;
+import io.github.kongweiguang.ja.agent.delivery.EventDelivery;
 import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.delivery.WireFrame;
 import io.github.kongweiguang.ja.agent.run.AgentRun;
 import io.github.kongweiguang.ja.agent.run.RunKey;
+import io.github.kongweiguang.ja.starter.common.web.AgentSseBridgeSupport;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.noear.solon.web.sse.SseEmitter;
 import org.noear.solon.web.sse.SseEvent;
 
 /**
- * Thin Solon {@link SseEmitter} adapter backed by core {@link EventDelivery}.
- *
- * <p>All serialization, redaction, cursor parsing, journal replay, live deduplication, gap frames,
- * heartbeats, and virtual-thread draining are owned by {@link EventDelivery}. Disconnect, timeout,
- * error, and container shutdown close only the {@link DeliverySubscription} and never cancel the
- * underlying background run.
+ * Thin Solon {@link SseEmitter} adapter delegating subscription lifecycle management to
+ * {@link AgentSseBridgeSupport}.
  *
  * @author kongweiguang
  */
 public class AgentSseBridge implements AutoCloseable {
     /** Default keep-alive interval between SSE heartbeat frames. */
-    public static final Duration DEFAULT_HEARTBEAT_INTERVAL = Duration.ofSeconds(15L);
+    public static final Duration DEFAULT_HEARTBEAT_INTERVAL =
+            AgentSseBridgeSupport.DEFAULT_HEARTBEAT_INTERVAL;
     /** Default maximum SSE subscription lifetime matching {@code RuntimeSettings} defaults. */
-    public static final Duration DEFAULT_MAX_TIMEOUT = Duration.ofMinutes(10L);
+    public static final Duration DEFAULT_MAX_TIMEOUT = AgentSseBridgeSupport.DEFAULT_MAX_TIMEOUT;
 
-    private final EventDelivery delivery;
-    private final Duration heartbeatInterval;
-    private final Duration maxTimeout;
-    private final Set<SseEmitterEventSink> activeSinks = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean closed = new AtomicBoolean();
+    private static final AgentSseBridgeSupport.EmitterAdapter<SseEmitter> ADAPTER =
+            new SolonEmitterAdapter();
+
+    private final AgentSseBridgeSupport<SseEmitter> support;
 
     /** Creates a bridge using the shared delivery engine, default heartbeat, and default max timeout. */
     public AgentSseBridge(EventDelivery delivery) {
@@ -56,29 +48,28 @@ public class AgentSseBridge implements AutoCloseable {
      * caller-supplied subscription timeout.
      */
     public AgentSseBridge(EventDelivery delivery, Duration heartbeatInterval, Duration maxTimeout) {
-        this.delivery = Objects.requireNonNull(delivery, "delivery");
-        this.heartbeatInterval = requirePositive(heartbeatInterval, "heartbeatInterval");
-        this.maxTimeout = requirePositive(maxTimeout, "maxTimeout");
+        this.support = new AgentSseBridgeSupport<>(
+                delivery, "delivery", heartbeatInterval, maxTimeout, ADAPTER);
     }
 
     /** Returns the core delivery engine backing every connection created by this bridge. */
     public EventDelivery delivery() {
-        return delivery;
+        return support.delivery();
     }
 
     /** Returns the heartbeat interval passed to each opened delivery subscription. */
     public Duration heartbeatInterval() {
-        return heartbeatInterval;
+        return support.heartbeatInterval();
     }
 
     /** Returns the upper bound applied to every caller-requested stream timeout. */
     public Duration maxTimeout() {
-        return maxTimeout;
+        return support.maxTimeout();
     }
 
     /** Returns the live-channel stream epoch stamped by the underlying delivery engine. */
     public long streamEpoch() {
-        return delivery.streamEpoch();
+        return support.streamEpoch();
     }
 
     /** Bridges a run identified by {@code runKey} using a raw {@code Last-Event-ID} header. */
@@ -114,166 +105,53 @@ public class AgentSseBridge implements AutoCloseable {
     /**
      * Bridges a run identified by {@code runKey} from an explicit dual-channel
      * {@link DeliveryCursor} using the delivery engine's default wire translator.
-     *
-     * <p>The returned emitter owns only its subscription; client disconnect, timeout, or transport
-     * error detaches the observer while leaving the run unaffected.
      */
     public SseEmitter bridge(RunKey runKey, DeliveryCursor cursor, Duration timeout) {
-        return openBridge(runKey, cursor, timeout, null);
+        return support.openBridge(runKey, cursor, timeout, null, this::createEmitter);
     }
 
     /**
      * Bridges a run identified by {@code runKey} from an explicit dual-channel
      * {@link DeliveryCursor} using a per-connection {@link WireEventTranslator}.
-     *
-     * <p>Validates {@code translator} eagerly before allocating an emitter so invalid calls never
-     * leak subscriptions or container callbacks.
      */
     public SseEmitter bridge(
             RunKey runKey, DeliveryCursor cursor, Duration timeout, WireEventTranslator translator) {
         Objects.requireNonNull(translator, "translator");
-        return openBridge(runKey, cursor, timeout, translator);
-    }
-
-    /**
-     * Allocates a Solon {@link SseEmitter}, registers disconnect/timeout/error hooks, and opens a
-     * core {@link EventDelivery} subscription with either the default or supplied translator.
-     */
-    private SseEmitter openBridge(
-            RunKey runKey, DeliveryCursor cursor, Duration timeout, WireEventTranslator translator) {
-        Objects.requireNonNull(runKey, "runKey");
-        requirePositive(timeout, "timeout");
-        if (closed.get()) {
-            throw new IllegalStateException("AgentSseBridge is closed");
-        }
-        Duration effectiveTimeout = clampTimeout(timeout);
-        SseEmitter emitter = createEmitter(effectiveTimeout);
-        DeliveryCursor effectiveCursor = cursor != null ? cursor : DeliveryCursor.START;
-        SseEmitterEventSink sink = new SseEmitterEventSink(emitter);
-        activeSinks.add(sink);
-        if (closed.get()) {
-            sink.detach();
-            throw new IllegalStateException("AgentSseBridge is closed");
-        }
-        emitter.onCompletion(sink::detach);
-        emitter.onTimeout(() -> {
-            sink.detach();
-            emitter.complete();
-        });
-        emitter.onError(error -> sink.detach());
-
-        try {
-            DeliverySubscription subscription = translator == null
-                    ? delivery.open(
-                            runKey, effectiveCursor, sink, effectiveTimeout, heartbeatInterval)
-                    : delivery.open(
-                            runKey,
-                            effectiveCursor,
-                            sink,
-                            effectiveTimeout,
-                            heartbeatInterval,
-                            translator);
-            sink.attach(subscription);
-        } catch (RuntimeException | Error error) {
-            sink.detach();
-            throw error;
-        }
-        if (closed.get()) {
-            sink.detach();
-            throw new IllegalStateException("AgentSseBridge is closed");
-        }
-        return emitter;
-    }
-
-    /** Clamps caller-requested SSE lifetimes down to {@link #maxTimeout}. */
-    private Duration clampTimeout(Duration requested) {
-        return requested.compareTo(maxTimeout) > 0 ? maxTimeout : requested;
+        return support.openBridge(runKey, cursor, timeout, translator, this::createEmitter);
     }
 
     /** Creates the Solon emitter; subclasses may substitute a recording emitter in tests. */
     protected SseEmitter createEmitter(Duration timeout) {
-        return new SseEmitter(saturatedMillis(timeout));
+        return new SseEmitter(AgentSseBridgeSupport.saturatedMillis(timeout));
     }
 
     /** Returns the number of currently tracked active delivery subscriptions. */
     int activeConnectionCount() {
-        return activeSinks.size();
+        return support.activeConnectionCount();
     }
 
     /** Detaches every active observer subscription without cancelling any background run. */
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
-        // Detach sinks rather than closing subscriptions alone so in-flight terminal callbacks
-        // can never fire on emitters after close() returns.
-        activeSinks.forEach(SseEmitterEventSink::detach);
-        activeSinks.clear();
+        support.close();
     }
 
-    /** Converts large durations without throwing arithmetic overflow. */
-    private static long saturatedMillis(Duration value) {
-        try {
-            return value.toMillis();
-        } catch (ArithmeticException ignored) {
-            return Long.MAX_VALUE;
-        }
-    }
-
-    /** Rejects null, zero, or negative durations. */
-    private static Duration requirePositive(Duration value, String name) {
-        Objects.requireNonNull(value, name);
-        if (value.isZero() || value.isNegative()) {
-            throw new IllegalArgumentException(name + " must be positive");
-        }
-        return value;
-    }
-
-    /** Adapts core {@link WireFrame} writes and terminal signals onto one Solon {@link SseEmitter}. */
-    private final class SseEmitterEventSink implements EventSink {
-        private final SseEmitter emitter;
-        private final AtomicBoolean finished = new AtomicBoolean();
-        private final AtomicReference<DeliverySubscription> subscriptionRef = new AtomicReference<>();
-
-        /** Captures the emitter bound to this subscription sink. */
-        private SseEmitterEventSink(SseEmitter emitter) {
-            this.emitter = emitter;
-        }
-
-        /** Binds the subscription handle, closing it immediately if detached or closed concurrently. */
-        private void attach(DeliverySubscription subscription) {
-            if (!subscriptionRef.compareAndSet(null, subscription)
-                    || finished.get()
-                    || closed.get()) {
-                subscription.close();
-                detach();
-            }
-        }
-
-        /**
-         * Idempotently marks this sink finished, removes it from {@link #activeSinks}, and closes
-         * only the observer subscription; never touches the underlying run.
-         */
-        private boolean detach() {
-            boolean first = finished.compareAndSet(false, true);
-            activeSinks.remove(this);
-            DeliverySubscription subscription = subscriptionRef.getAndSet(null);
-            if (subscription != null) {
-                subscription.close();
-            }
-            return first;
-        }
-
-        /**
-         * Translates a single serialized wire frame into a Solon {@link SseEvent} while preserving
-         * every {@link WireFrame.Kind} framing variant without double-quoting raw payloads.
-         */
+    /** Maps {@link AgentSseBridgeSupport} lifecycle hooks onto Solon {@link SseEmitter}. */
+    private static final class SolonEmitterAdapter
+            implements AgentSseBridgeSupport.EmitterAdapter<SseEmitter> {
         @Override
-        public void send(WireFrame frame) throws IOException {
-            if (finished.get()) {
-                return;
-            }
+        public void registerCallbacks(
+                SseEmitter emitter,
+                Runnable onCompletion,
+                Runnable onTimeout,
+                Consumer<Throwable> onError) {
+            emitter.onCompletion(onCompletion);
+            emitter.onTimeout(onTimeout);
+            emitter.onError(onError);
+        }
+
+        @Override
+        public void send(SseEmitter emitter, WireFrame frame) throws IOException {
             SseEvent event = new SseEvent();
             switch (frame.kind()) {
                 case NAMED_EVENT -> {
@@ -289,17 +167,19 @@ public class AgentSseBridge implements AutoCloseable {
                 default -> throw new IllegalStateException(
                         "Unsupported WireFrame.Kind: " + frame.kind());
             }
-            try {
-                emitter.send(event);
-            } catch (IOException error) {
-                detach();
-                throw error;
-            } catch (IllegalStateException error) {
-                detach();
-                throw new IOException("SSE emitter is already completed", error);
-            } catch (RuntimeException error) {
-                detach();
-                throw error;
+            emitter.send(event);
+        }
+
+        @Override
+        public void complete(SseEmitter emitter) {
+            emitter.complete();
+        }
+
+        @Override
+        public void fail(SseEmitter emitter, Throwable error) {
+            emitter.error(error);
+            if (!emitter.isCompleted()) {
+                emitter.complete();
             }
         }
 
@@ -310,25 +190,6 @@ public class AgentSseBridge implements AutoCloseable {
             }
             if (frame.retryMs() > 0L) {
                 event.retry(frame.retryMs());
-            }
-        }
-
-        /** Completes the emitter and removes its subscription at most once. */
-        @Override
-        public void complete() {
-            if (detach()) {
-                emitter.complete();
-            }
-        }
-
-        /** Reports transport failure and completes the emitter at most once. */
-        @Override
-        public void fail(Throwable error) {
-            if (detach()) {
-                emitter.error(error);
-                if (!emitter.isCompleted()) {
-                    emitter.complete();
-                }
             }
         }
     }

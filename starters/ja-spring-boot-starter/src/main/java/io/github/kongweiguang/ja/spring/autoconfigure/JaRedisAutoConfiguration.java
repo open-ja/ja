@@ -9,8 +9,7 @@ import io.github.kongweiguang.ja.redis.RedisExecutionAdmission;
 import io.github.kongweiguang.ja.redis.RedisLiveEventChannel;
 import io.github.kongweiguang.ja.redis.RedisOptions;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
-import io.github.kongweiguang.ja.spring.properties.JaRedisProperties;
-import java.net.URI;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaRedisSupport;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
@@ -54,34 +53,7 @@ public class JaRedisAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(RedisOptions.class)
     public RedisOptions jaRedisOptions(JaProperties properties) {
-        JaRedisProperties redis = properties.getRedis();
-        RedisOptions.Builder builder = RedisOptions.builder();
-        String uri = redis.getUri();
-        if (uri != null && !uri.isBlank()) {
-            builder.uri(URI.create(uri.trim()));
-        } else {
-            builder.host(redis.getHost())
-                    .port(redis.getPort())
-                    .database(redis.getDatabase())
-                    .ssl(redis.isSsl());
-        }
-        String password = redis.getPassword();
-        if (password != null && !password.isBlank()) {
-            builder.password(password);
-        }
-        if (redis.getKeyPrefix() != null && !redis.getKeyPrefix().isBlank()) {
-            builder.keyPrefix(redis.getKeyPrefix());
-        }
-        if (redis.getConnectTimeout() != null) {
-            builder.connectTimeout(redis.getConnectTimeout());
-        }
-        if (redis.getSocketTimeout() != null) {
-            builder.socketTimeout(redis.getSocketTimeout());
-        }
-        if (redis.getPermitTtl() != null) {
-            builder.permitTtl(redis.getPermitTtl());
-        }
-        return builder.maxTotalConnections(redis.getMaxTotalConnections()).build();
+        return JaRedisSupport.buildOptions(properties.getRedis());
     }
 
     /**

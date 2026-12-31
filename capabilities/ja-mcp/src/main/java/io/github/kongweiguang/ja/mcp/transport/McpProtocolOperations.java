@@ -3,7 +3,6 @@ package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
@@ -23,8 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -42,8 +39,6 @@ final class McpProtocolOperations {
     static final Set<String> SUPPORTED_PROTOCOL_VERSIONS =
             Set.of("2025-03-26", "2025-06-18", "2024-11-05");
     static final int MAX_LIST_PAGES = 1_000;
-
-    private static final int MAX_PROBE_ERROR_CHARS = 256;
 
     private final McpResponseDecoder decoder;
 
@@ -283,28 +278,8 @@ final class McpProtocolOperations {
                     config.endpoint(),
                     false,
                     0,
-                    safeMessage(error),
+                    McpTransportSupport.safeMessage(error),
                     Instant.now());
         }
-    }
-
-    /** Returns a bounded sanitized diagnostic without retaining a raw upstream payload. */
-    private static String safeMessage(Throwable error) {
-        Throwable unwrapped = unwrap(error);
-        String message = unwrapped.getMessage();
-        if (message == null || message.isBlank()) {
-            message = unwrapped.getClass().getSimpleName();
-        }
-        return SensitiveDataSanitizer.sanitizeDiagnostic(message, MAX_PROBE_ERROR_CHARS);
-    }
-
-    /** Unwraps asynchronous wrappers while retaining the original failure for classification. */
-    private static Throwable unwrap(Throwable error) {
-        Throwable current = error;
-        while ((current instanceof ExecutionException || current instanceof CompletionException)
-                && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
     }
 }

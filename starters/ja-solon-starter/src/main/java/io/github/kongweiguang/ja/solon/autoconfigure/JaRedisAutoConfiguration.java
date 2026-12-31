@@ -10,7 +10,7 @@ import io.github.kongweiguang.ja.redis.RedisLiveEventChannel;
 import io.github.kongweiguang.ja.redis.RedisOptions;
 import io.github.kongweiguang.ja.solon.properties.JaProperties;
 import io.github.kongweiguang.ja.solon.properties.JaRedisProperties;
-import java.net.URI;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaRedisSupport;
 import java.util.Deque;
 import org.noear.solon.core.AppContext;
 import redis.clients.jedis.JedisPool;
@@ -37,33 +37,7 @@ public final class JaRedisAutoConfiguration {
      * components are never silently overwritten by property defaults.
      */
     public static RedisOptions buildOptions(JaRedisProperties redis) {
-        RedisOptions.Builder builder = RedisOptions.builder();
-        String uri = redis.getUri();
-        if (uri != null && !uri.isBlank()) {
-            builder.uri(URI.create(uri.trim()));
-        } else {
-            builder.host(redis.getHost())
-                    .port(redis.getPort())
-                    .database(redis.getDatabase())
-                    .ssl(redis.isSsl());
-        }
-        String password = redis.getPassword();
-        if (password != null && !password.isBlank()) {
-            builder.password(password);
-        }
-        if (redis.getKeyPrefix() != null && !redis.getKeyPrefix().isBlank()) {
-            builder.keyPrefix(redis.getKeyPrefix());
-        }
-        if (redis.getConnectTimeout() != null) {
-            builder.connectTimeout(redis.getConnectTimeout());
-        }
-        if (redis.getSocketTimeout() != null) {
-            builder.socketTimeout(redis.getSocketTimeout());
-        }
-        if (redis.getPermitTtl() != null) {
-            builder.permitTtl(redis.getPermitTtl());
-        }
-        return builder.maxTotalConnections(redis.getMaxTotalConnections()).build();
+        return JaRedisSupport.buildOptions(redis);
     }
 
     /**

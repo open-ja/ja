@@ -69,17 +69,12 @@ import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
-import io.github.kongweiguang.ja.ai.model.DocumentContent;
-import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.PromptCachePolicy;
-import io.github.kongweiguang.ja.ai.model.TextContent;
-import io.github.kongweiguang.ja.ai.model.ThinkingContent;
 import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
-import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -95,6 +90,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 
 /**
  * Lossless JSON codecs for every Ja 1.0 durable store record.
@@ -167,7 +163,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a session header snapshot. */
     public static SessionSnapshot sessionSnapshotFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "sessionSnapshot");
-        try {
+        return decode("session snapshot", () -> {
             Map<String, String> metadata = new LinkedHashMap<>();
             requireObject(object.get("metadata"), "metadata")
                     .fields()
@@ -182,11 +178,7 @@ public final class StoreRecordCodec {
                     Instant.parse(requiredString(object, "createdAt")),
                     Instant.parse(requiredString(object, "updatedAt")),
                     nullableInstant(object, "archivedAt"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid session snapshot", error);
-        }
+        });
     }
 
     /** Encodes one append-only session tree entry. */
@@ -210,52 +202,24 @@ public final class StoreRecordCodec {
         if (payload == null) {
             throw JaException.protocolError("Missing entry payload");
         }
-        try {
-            return new SessionEntry(
-                    requiredString(object, "id"),
-                    requiredString(object, "sessionId"),
-                    nullableString(object, "parentId"),
-                    requiredLong(object, "revision"),
-                    parseEnum(EntryType.class, requiredString(object, "type"), "entry type"),
-                    payload,
-                    Instant.parse(requiredString(object, "createdAt")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid session entry", error);
-        }
+        return decode("session entry", () -> new SessionEntry(
+                requiredString(object, "id"),
+                requiredString(object, "sessionId"),
+                nullableString(object, "parentId"),
+                requiredLong(object, "revision"),
+                parseEnum(EntryType.class, requiredString(object, "type"), "entry type"),
+                payload,
+                Instant.parse(requiredString(object, "createdAt"))));
     }
 
     /** Encodes one attachment metadata reference without its binary payload. */
     public static JsonObject attachmentRefToJson(AttachmentRef reference) {
-        Objects.requireNonNull(reference, "reference");
-        return JsonObject.builder()
-                .put("type", "attachment")
-                .put("attachmentId", reference.attachmentId())
-                .put("modality", reference.modality().name())
-                .put("mimeType", reference.mimeType())
-                .put("fileName", nullable(reference.fileName()))
-                .put("sizeBytes", reference.sizeBytes())
-                .put("sha256", reference.sha256())
-                .build();
+        return MessageCodec.attachmentRefToJson(reference);
     }
 
     /** Decodes and validates one attachment metadata reference. */
     public static AttachmentRef attachmentRefFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "attachmentRef");
-        try {
-            return new AttachmentRef(
-                    requiredString(object, "attachmentId"),
-                    parseEnum(MediaModality.class, requiredString(object, "modality"), "modality"),
-                    requiredString(object, "mimeType"),
-                    nullableString(object, "fileName"),
-                    requiredLong(object, "sizeBytes"),
-                    requiredString(object, "sha256"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid attachment reference", error);
-        }
+        return MessageCodec.attachmentRefFromJson(requireObject(value, "attachmentRef"));
     }
 
     /** Encodes an execution ownership fence token. */
@@ -271,16 +235,10 @@ public final class StoreRecordCodec {
     /** Decodes and validates an execution ownership fence token. */
     public static ExecutionFence executionFenceFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "executionFence");
-        try {
-            return new ExecutionFence(
-                    requiredString(object, "ownerId"),
-                    requiredLong(object, "generation"),
-                    Instant.parse(requiredString(object, "leaseUntil")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid execution fence", error);
-        }
+        return decode("execution fence", () -> new ExecutionFence(
+                requiredString(object, "ownerId"),
+                requiredLong(object, "generation"),
+                Instant.parse(requiredString(object, "leaseUntil"))));
     }
 
     /** Encodes a monetary amount using an exact plain decimal string to avoid float rounding. */
@@ -295,15 +253,9 @@ public final class StoreRecordCodec {
     /** Decodes and validates a monetary amount from its exact decimal string representation. */
     public static MoneyAmount moneyAmountFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "moneyAmount");
-        try {
-            return new MoneyAmount(
-                    new BigDecimal(requiredString(object, "amount")),
-                    requiredString(object, "currency"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid money amount", error);
-        }
+        return decode("money amount", () -> new MoneyAmount(
+                new BigDecimal(requiredString(object, "amount")),
+                requiredString(object, "currency")));
     }
 
     /** Encodes a durable monotonic cancellation intent. */
@@ -320,30 +272,20 @@ public final class StoreRecordCodec {
     /** Decodes and validates a durable monotonic cancellation intent. */
     public static CancellationIntent cancellationIntentFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "cancellationIntent");
-        try {
-            return new CancellationIntent(
-                    requiredString(object, "operationKey"),
-                    requiredString(object, "actor"),
-                    requiredString(object, "reason"),
-                    Instant.parse(requiredString(object, "requestedAt")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid cancellation intent", error);
-        }
+        return decode("cancellation intent", () -> new CancellationIntent(
+                requiredString(object, "operationKey"),
+                requiredString(object, "actor"),
+                requiredString(object, "reason"),
+                Instant.parse(requiredString(object, "requestedAt"))));
     }
 
     /** Encodes an authoritative {@link ToolOrigin} with an explicit {@code kind} discriminator. */
     public static JsonObject toolOriginToJson(ToolOrigin origin) {
         Objects.requireNonNull(origin, "origin");
         return switch (origin) {
-            case ToolOrigin.Local ignored -> JsonObject.builder()
-                    .put("kind", "LOCAL")
-                    .build();
+            case ToolOrigin.Local ignored -> JsonObject.builder().put("kind", "LOCAL").build();
             case ToolOrigin.Extension extension -> JsonObject.builder()
-                    .put("kind", "EXTENSION")
-                    .put("extensionId", extension.extensionId())
-                    .build();
+                    .put("kind", "EXTENSION").put("extensionId", extension.extensionId()).build();
             case ToolOrigin.Mcp mcp -> JsonObject.builder()
                     .put("kind", "MCP")
                     .put("serverId", mcp.serverId())
@@ -355,7 +297,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates an authoritative {@link ToolOrigin}. */
     public static ToolOrigin toolOriginFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "toolOrigin");
-        try {
+        return decode("tool origin", () -> {
             String kind = requiredString(object, "kind");
             return switch (kind) {
                 case "LOCAL" -> ToolOrigin.local();
@@ -365,11 +307,7 @@ public final class StoreRecordCodec {
                         requiredString(object, "remoteToolName"));
                 default -> throw JaException.protocolError("Unknown tool origin kind: " + kind);
             };
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid tool origin", error);
-        }
+        });
     }
 
     /** Encodes a run budget with explicit nulls for uncapped dimensions and explicit cost policy. */
@@ -391,7 +329,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a run budget. */
     public static RunBudget runBudgetFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "runBudget");
-        try {
+        return decode("run budget", () -> {
             JsonValue maxCost = object.get("maxCost");
             CostPolicy costPolicy = parseEnum(
                     CostPolicy.class, requiredString(object, "costPolicy"), "cost policy");
@@ -405,11 +343,7 @@ public final class StoreRecordCodec {
                     nullableInstant(object, "deadline"),
                     isAbsent(maxCost) ? null : moneyAmountFromJson(maxCost),
                     costPolicy);
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid run budget", error);
-        }
+        });
     }
 
     /** Encodes a cumulative run accounting snapshot. */
@@ -432,7 +366,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a cumulative run accounting snapshot. */
     public static RunAccounting runAccountingFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "runAccounting");
-        try {
+        return decode("run accounting", () -> {
             JsonValue cost = object.get("estimatedCost");
             return new RunAccounting(
                     requiredInt(object, "modelCalls"),
@@ -443,11 +377,7 @@ public final class StoreRecordCodec {
                     requiredInt(object, "turnCount"),
                     Duration.parse(requiredString(object, "activeDuration")),
                     isAbsent(cost) ? null : moneyAmountFromJson(cost));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid run accounting", error);
-        }
+        });
     }
 
     /** Encodes tool execution timeout, concurrency, mode, and replay bounds. */
@@ -464,17 +394,11 @@ public final class StoreRecordCodec {
     /** Decodes and validates a tool execution policy. */
     public static ToolExecutionPolicy toolExecutionPolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "toolExecutionPolicy");
-        try {
-            return new ToolExecutionPolicy(
-                    Duration.parse(requiredString(object, "timeout")),
-                    parseEnum(ToolExecutionMode.class, requiredString(object, "mode"), "tool execution mode"),
-                    requiredInt(object, "maxConcurrent"),
-                    requiredInt(object, "maxReplayAttempts"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid tool execution policy", error);
-        }
+        return decode("tool execution policy", () -> new ToolExecutionPolicy(
+                Duration.parse(requiredString(object, "timeout")),
+                parseEnum(ToolExecutionMode.class, requiredString(object, "mode"), "tool execution mode"),
+                requiredInt(object, "maxConcurrent"),
+                requiredInt(object, "maxReplayAttempts")));
     }
 
     /** Encodes a loop guard configuration preserving exempt tool names. */
@@ -492,18 +416,12 @@ public final class StoreRecordCodec {
     /** Decodes and validates a loop guard policy. */
     public static LoopGuardPolicy loopGuardPolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "loopGuardPolicy");
-        try {
-            return new LoopGuardPolicy(
-                    requiredBoolean(object, "enabled"),
-                    requiredInt(object, "windowSize"),
-                    requiredInt(object, "repeatThreshold"),
-                    requiredInt(object, "consecutiveFailureThreshold"),
-                    stringSetFromJson(requireArray(object.get("exemptTools"), "exemptTools")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid loop guard policy", error);
-        }
+        return decode("loop guard policy", () -> new LoopGuardPolicy(
+                requiredBoolean(object, "enabled"),
+                requiredInt(object, "windowSize"),
+                requiredInt(object, "repeatThreshold"),
+                requiredInt(object, "consecutiveFailureThreshold"),
+                stringSetFromJson(requireArray(object.get("exemptTools"), "exemptTools"))));
     }
 
     /** Encodes a prompt caching policy including optional stable tool-prefix anchor count. */
@@ -523,21 +441,14 @@ public final class StoreRecordCodec {
     /** Decodes and validates a prompt caching policy. */
     public static PromptCachePolicy promptCachePolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "promptCachePolicy");
-        try {
-            int prefixCount = requiredInt(object, "stableToolPrefixCount");
-            return new PromptCachePolicy(
-                    parseEnum(PromptCachePolicy.Mode.class, requiredString(object, "mode"), "cache mode"),
-                    nullableString(object, "cacheKey"),
-                    nullableString(object, "retention"),
-                    requiredBoolean(object, "cacheSystemPrompt"),
-                    requiredBoolean(object, "cacheTools"),
-                    requiredBoolean(object, "cacheHistoryBreakpoint"),
-                    prefixCount);
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid prompt cache policy", error);
-        }
+        return decode("prompt cache policy", () -> new PromptCachePolicy(
+                parseEnum(PromptCachePolicy.Mode.class, requiredString(object, "mode"), "cache mode"),
+                nullableString(object, "cacheKey"),
+                nullableString(object, "retention"),
+                requiredBoolean(object, "cacheSystemPrompt"),
+                requiredBoolean(object, "cacheTools"),
+                requiredBoolean(object, "cacheHistoryBreakpoint"),
+                requiredInt(object, "stableToolPrefixCount")));
     }
 
     /** Encodes a sub-run policy. */
@@ -555,18 +466,12 @@ public final class StoreRecordCodec {
     /** Decodes and validates a sub-run policy. */
     public static SubRunPolicy subRunPolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "subRunPolicy");
-        try {
-            return new SubRunPolicy(
-                    requiredInt(object, "maxDepth"),
-                    requiredInt(object, "maxConcurrentChildren"),
-                    requiredBoolean(object, "inheritAttachments"),
-                    stringSetFromJson(requireArray(object.get("allowedTools"), "allowedTools")),
-                    requiredBoolean(object, "forwardChildLiveEvents"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid sub-run policy", error);
-        }
+        return decode("sub-run policy", () -> new SubRunPolicy(
+                requiredInt(object, "maxDepth"),
+                requiredInt(object, "maxConcurrentChildren"),
+                requiredBoolean(object, "inheritAttachments"),
+                stringSetFromJson(requireArray(object.get("allowedTools"), "allowedTools")),
+                requiredBoolean(object, "forwardChildLiveEvents")));
     }
 
     /** Encodes a model reference including compatibility and capabilities without credentials. */
@@ -586,20 +491,14 @@ public final class StoreRecordCodec {
     /** Decodes and validates a model reference. */
     public static ModelRef modelRefFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "modelRef");
-        try {
-            return new ModelRef(
-                    requiredString(object, "provider"),
-                    requiredString(object, "model"),
-                    requiredString(object, "api"),
-                    URI.create(requiredString(object, "endpoint")),
-                    nullableString(object, "credentialId"),
-                    compatibilityFromJson(object.get("compatibility")),
-                    capabilitiesFromJson(object.get("capabilities")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid model reference", error);
-        }
+        return decode("model reference", () -> new ModelRef(
+                requiredString(object, "provider"),
+                requiredString(object, "model"),
+                requiredString(object, "api"),
+                URI.create(requiredString(object, "endpoint")),
+                nullableString(object, "credentialId"),
+                compatibilityFromJson(object.get("compatibility")),
+                capabilitiesFromJson(object.get("capabilities"))));
     }
 
     /** Encodes an explicit access scope without collapsing ALL, NONE, and ONLY. */
@@ -617,7 +516,7 @@ public final class StoreRecordCodec {
      */
     public static AccessScope accessScopeFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "accessScope");
-        try {
+        return decodeStrict("access scope", () -> {
             AccessScope.Mode mode = parseEnum(
                     AccessScope.Mode.class, requiredString(object, "mode"), "access scope mode");
             Set<String> allowedIds = stringSetFromJson(
@@ -633,9 +532,7 @@ public final class StoreRecordCodec {
                 case NONE -> AccessScope.none();
                 case ONLY -> AccessScope.only(allowedIds);
             };
-        } catch (RuntimeException error) {
-            throw protocolFailure("Invalid access scope", error);
-        }
+        });
     }
 
     /** Encodes approval constraints with ISO-8601 durations and deterministic collection order. */
@@ -657,7 +554,7 @@ public final class StoreRecordCodec {
     /** Decodes approval constraints and translates domain validation failures to protocol errors. */
     public static ApprovalConstraints approvalConstraintsFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "approvalConstraints");
-        try {
+        return decodeStrict("approval constraints", () -> {
             Map<String, Duration> toolTimeouts = new LinkedHashMap<>();
             requireObject(object.get("toolTimeouts"), "toolTimeouts")
                     .fields()
@@ -671,9 +568,7 @@ public final class StoreRecordCodec {
                     toolTimeouts,
                     requiredTools,
                     nullableString(object, "revision"));
-        } catch (RuntimeException error) {
-            throw protocolFailure("Invalid approval constraints", error);
-        }
+        });
     }
 
     /** Encodes all context-window budget fields used by compaction and retention decisions. */
@@ -690,15 +585,11 @@ public final class StoreRecordCodec {
     /** Decodes a context budget with exact integer and finite numeric type checking. */
     public static ContextBudget contextBudgetFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "contextBudget");
-        try {
-            return new ContextBudget(
-                    requiredInt(object, "contextWindowTokens"),
-                    requiredInt(object, "outputReserveTokens"),
-                    requiredDouble(object, "autoCompactThreshold"),
-                    requiredInt(object, "keepRecentTurns"));
-        } catch (RuntimeException error) {
-            throw protocolFailure("Invalid context budget", error);
-        }
+        return decodeStrict("context budget", () -> new ContextBudget(
+                requiredInt(object, "contextWindowTokens"),
+                requiredInt(object, "outputReserveTokens"),
+                requiredDouble(object, "autoCompactThreshold"),
+                requiredInt(object, "keepRecentTurns")));
     }
 
     /** Encodes all eleven context-policy components, including the nested budget. */
@@ -722,22 +613,18 @@ public final class StoreRecordCodec {
     /** Decodes every context-policy field strictly so persisted compaction behavior cannot drift. */
     public static ContextPolicy contextPolicyFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "contextPolicy");
-        try {
-            return new ContextPolicy(
-                    contextBudgetFromJson(object.get("budget")),
-                    requiredBoolean(object, "autoEnabled"),
-                    requiredInt(object, "safetyMarginTokens"),
-                    requiredInt(object, "keepRecentTokens"),
-                    requiredDouble(object, "targetUtilization"),
-                    requiredInt(object, "protectedToolTokens"),
-                    requiredInt(object, "maxSummaryTokens"),
-                    requiredInt(object, "maxSummaryCalls"),
-                    requiredBoolean(object, "observationPruningEnabled"),
-                    requiredBoolean(object, "overflowRecoveryEnabled"),
-                    requiredInt(object, "maxOverflowRecoveryAttempts"));
-        } catch (RuntimeException error) {
-            throw protocolFailure("Invalid context policy", error);
-        }
+        return decodeStrict("context policy", () -> new ContextPolicy(
+                contextBudgetFromJson(object.get("budget")),
+                requiredBoolean(object, "autoEnabled"),
+                requiredInt(object, "safetyMarginTokens"),
+                requiredInt(object, "keepRecentTokens"),
+                requiredDouble(object, "targetUtilization"),
+                requiredInt(object, "protectedToolTokens"),
+                requiredInt(object, "maxSummaryTokens"),
+                requiredInt(object, "maxSummaryCalls"),
+                requiredBoolean(object, "observationPruningEnabled"),
+                requiredBoolean(object, "overflowRecoveryEnabled"),
+                requiredInt(object, "maxOverflowRecoveryAttempts")));
     }
 
     /** Encodes a frozen run profile snapshot captured at admission. */
@@ -782,7 +669,7 @@ public final class StoreRecordCodec {
      */
     public static RunProfileSnapshot runProfileSnapshotFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "runProfileSnapshot");
-        try {
+        return decodeStrict("run profile snapshot", () -> {
             List<ModelRef> candidates = new ArrayList<>();
             for (JsonValue item : requireArray(object.get("candidateModels"), "candidateModels").values()) {
                 candidates.add(modelRefFromJson(item));
@@ -803,7 +690,6 @@ public final class StoreRecordCodec {
             if (maxTurns != null && maxTurns <= 0) {
                 throw JaException.protocolError("maxTurns must be positive");
             }
-            String fingerprintVersion = requiredString(object, "fingerprintVersion");
             return new RunProfileSnapshot(
                     requiredString(object, "profileId"),
                     requiredString(object, "version"),
@@ -827,10 +713,8 @@ public final class StoreRecordCodec {
                     contextPolicy,
                     approvalConstraints,
                     maxTurns,
-                    fingerprintVersion);
-        } catch (RuntimeException error) {
-            throw protocolFailure("Invalid run profile snapshot", error);
-        }
+                    requiredString(object, "fingerprintVersion"));
+        });
     }
 
     /** Encodes active turn attempt metadata. */
@@ -854,7 +738,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates active turn attempt metadata. */
     public static TurnSnapshot turnSnapshotFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "turnSnapshot");
-        try {
+        return decode("turn snapshot", () -> {
             JsonValue model = object.get("model");
             JsonValue executableTools = object.get("executableTools");
             return new TurnSnapshot(
@@ -872,11 +756,7 @@ public final class StoreRecordCodec {
                             requireArray(
                                     object.get("deferredCandidateTools"),
                                     "deferredCandidateTools")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid turn snapshot", error);
-        }
+        });
     }
 
     /** Encodes structured-output progress, including policy pinned for durable response recovery. */
@@ -896,7 +776,7 @@ public final class StoreRecordCodec {
     /** Decodes structured-output progress. */
     public static OutputProgress outputProgressFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "outputProgress");
-        try {
+        return decode("output progress", () -> {
             String effectiveStrategyName = nullableString(object, "effectiveStrategy");
             return new OutputProgress(
                     nullableString(object, "contractId"),
@@ -906,11 +786,7 @@ public final class StoreRecordCodec {
                             ? null
                             : parseEnum(OutputStrategyMode.class, effectiveStrategyName, "output strategy mode"),
                     nullableInt(object, "maxCorrectionAttempts"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid output progress", error);
-        }
+        });
     }
 
     /** Encodes separated steering and follow-up queues with inline message payloads. */
@@ -943,15 +819,9 @@ public final class StoreRecordCodec {
     /** Decodes separated steering and follow-up queues, resolving external attachments when supplied. */
     public static PendingQueues pendingQueuesFromJson(JsonValue value, AttachmentResolver resolver) {
         JsonObject object = requireObject(value, "pendingQueues");
-        try {
-            return new PendingQueues(
-                    userMessagesFromJson(requireArray(object.get("steering"), "steering"), resolver),
-                    userMessagesFromJson(requireArray(object.get("followUp"), "followUp"), resolver));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid pending queues", error);
-        }
+        return decode("pending queues", () -> new PendingQueues(
+                userMessagesFromJson(requireArray(object.get("steering"), "steering"), resolver),
+                userMessagesFromJson(requireArray(object.get("followUp"), "followUp"), resolver)));
     }
 
     /** Encodes a single durable run checkpoint with inline queue payloads. */
@@ -987,28 +857,21 @@ public final class StoreRecordCodec {
     /** Decodes a single durable run checkpoint, resolving external queue attachments when supplied. */
     public static RunCheckpoint runCheckpointFromJson(JsonValue value, AttachmentResolver resolver) {
         JsonObject object = requireObject(value, "runCheckpoint");
-        try {
-            List<String> discoveredTools = List.copyOf(stringSetFromJson(
-                    requireArray(object.get("discoveredTools"), "discoveredTools")));
-            return new RunCheckpoint(
-                    runKeyFromJson(object.get("key")),
-                    requiredLong(object, "revision"),
-                    parseEnum(ExecutionPhase.class, requiredString(object, "phase"), "execution phase"),
-                    requiredInt(object, "turnIndex"),
-                    nullableString(object, "expectedTipEntryId"),
-                    nullableString(object, "assistantEntryId"),
-                    nullableString(object, "batchId"),
-                    runProfileSnapshotFromJson(object.get("profile")),
-                    turnSnapshotFromJson(object.get("turn")),
-                    runAccountingFromJson(object.get("accounting")),
-                    outputProgressFromJson(object.get("output")),
-                    pendingQueuesFromJson(object.get("queues"), resolver),
-                    discoveredTools);
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid run checkpoint", error);
-        }
+        return decode("run checkpoint", () -> new RunCheckpoint(
+                runKeyFromJson(object.get("key")),
+                requiredLong(object, "revision"),
+                parseEnum(ExecutionPhase.class, requiredString(object, "phase"), "execution phase"),
+                requiredInt(object, "turnIndex"),
+                nullableString(object, "expectedTipEntryId"),
+                nullableString(object, "assistantEntryId"),
+                nullableString(object, "batchId"),
+                runProfileSnapshotFromJson(object.get("profile")),
+                turnSnapshotFromJson(object.get("turn")),
+                runAccountingFromJson(object.get("accounting")),
+                outputProgressFromJson(object.get("output")),
+                pendingQueuesFromJson(object.get("queues"), resolver),
+                List.copyOf(stringSetFromJson(
+                        requireArray(object.get("discoveredTools"), "discoveredTools")))));
     }
 
     /** Encodes a durable run lifecycle record. */
@@ -1046,7 +909,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a durable run lifecycle record. */
     public static StoredRun runFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "storedRun");
-        try {
+        return decode("stored run", () -> {
             JsonValue fence = object.get("fence");
             JsonValue terminalResult = object.get("terminalResultJson");
             JsonValue cancellation = object.get("cancellation");
@@ -1072,11 +935,7 @@ public final class StoreRecordCodec {
                     Instant.parse(requiredString(object, "updatedAt")),
                     nullableInstant(object, "completedAt"),
                     isAbsent(cancellation) ? null : cancellationIntentFromJson(cancellation));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid stored run", error);
-        }
+        });
     }
 
     /** Encodes a tool result including content blocks, optional details, and timing metadata. */
@@ -1084,7 +943,7 @@ public final class StoreRecordCodec {
         Objects.requireNonNull(result, "result");
         List<JsonValue> content = new ArrayList<>(result.content().size());
         for (ContentBlock block : result.content()) {
-            content.add(contentBlockToJson(block));
+            content.add(MessageCodec.contentBlockToJson(block));
         }
         return JsonObject.builder()
                 .put("content", JsonArray.of(content))
@@ -1098,10 +957,10 @@ public final class StoreRecordCodec {
     /** Decodes and validates a tool result. */
     public static ToolResult toolResultFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "toolResult");
-        try {
+        return decode("tool result", () -> {
             List<ContentBlock> content = new ArrayList<>();
             for (JsonValue item : requireArray(object.get("content"), "content").values()) {
-                content.add(contentBlockFromJson(item));
+                content.add(MessageCodec.contentBlockFromJson(item));
             }
             JsonValue details = object.get("details");
             return new ToolResult(
@@ -1110,11 +969,7 @@ public final class StoreRecordCodec {
                     requiredBoolean(object, "isError"),
                     requiredBoolean(object, "terminate"),
                     Duration.parse(requiredString(object, "duration")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid tool result", error);
-        }
+        });
     }
 
     /** Encodes a durable tool intent ledger row with {@code projectedResult} as a top-level nullable sibling. */
@@ -1149,12 +1004,9 @@ public final class StoreRecordCodec {
     /** Decodes and validates a durable tool intent ledger row, failing closed when {@code origin} is absent. */
     public static ToolIntent toolIntentFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "toolIntent");
-        try {
+        return decode("tool intent", () -> {
             JsonValue result = object.get("result");
-            ToolResult decodedResult = isAbsent(result) ? null : toolResultFromJson(result);
             JsonValue projected = object.get("projectedResult");
-            ToolResult decodedProjected = isAbsent(projected) ? null : toolResultFromJson(projected);
-            ToolOrigin origin = toolOriginFromJson(object.get("origin"));
             return new ToolIntent(
                     runKeyFromJson(object.get("run")),
                     requiredString(object, "batchId"),
@@ -1168,17 +1020,13 @@ public final class StoreRecordCodec {
                     parseEnum(ToolIntentState.class, requiredString(object, "state"), "tool intent state"),
                     requiredInt(object, "attempt"),
                     requiredLong(object, "generation"),
-                    decodedResult,
+                    isAbsent(result) ? null : toolResultFromJson(result),
                     nullableString(object, "resolutionActor"),
                     nullableString(object, "resolutionReason"),
                     Instant.parse(requiredString(object, "updatedAt")),
-                    origin,
-                    decodedProjected);
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid tool intent", error);
-        }
+                    toolOriginFromJson(object.get("origin")),
+                    isAbsent(projected) ? null : toolResultFromJson(projected));
+        });
     }
 
     /** Encodes an operator outcome-resolution request. */
@@ -1202,7 +1050,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates an operator outcome-resolution request. */
     public static OutcomeResolutionRequest outcomeResolutionRequestFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "outcomeResolutionRequest");
-        try {
+        return decode("outcome resolution request", () -> {
             JsonValue confirmed = object.get("confirmedResult");
             return new OutcomeResolutionRequest(
                     runKeyFromJson(object.get("run")),
@@ -1214,11 +1062,7 @@ public final class StoreRecordCodec {
                     requiredString(object, "reason"),
                     requiredString(object, "operationKey"),
                     isAbsent(confirmed) ? null : toolResultFromJson(confirmed));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid outcome resolution request", error);
-        }
+        });
     }
 
     /** Encodes any sealed {@link SuspensionRequest} subtype with an explicit {@code kind} tag. */
@@ -1270,7 +1114,7 @@ public final class StoreRecordCodec {
     /** Decodes any sealed {@link SuspensionRequest} subtype. */
     public static SuspensionRequest suspensionRequestFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "suspensionRequest");
-        try {
+        return decode("suspension request", () -> {
             SuspensionKind kind = parseEnum(SuspensionKind.class, requiredString(object, "kind"), "suspension kind");
             return switch (kind) {
                 case APPROVAL -> new ApprovalRequest(
@@ -1301,11 +1145,7 @@ public final class StoreRecordCodec {
                         nullableInstant(object, "expiresAt"));
                 default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
             };
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid suspension request", error);
-        }
+        });
     }
 
     /** Encodes a child outcome summary carried inside {@link ChildWaitResult}. */
@@ -1325,7 +1165,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a child outcome summary. */
     public static ChildOutcomeSummary childOutcomeSummaryFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "childOutcomeSummary");
-        try {
+        return decode("child outcome summary", () -> {
             JsonValue structured = object.get("structuredValue");
             return new ChildOutcomeSummary(
                     runKeyFromJson(object.get("childKey")),
@@ -1333,11 +1173,7 @@ public final class StoreRecordCodec {
                     nullableString(object, "summaryText"),
                     isAbsent(structured) ? null : requireObject(structured, "structuredValue"),
                     nullableString(object, "errorMessage"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid child outcome summary", error);
-        }
+        });
     }
 
     /** Encodes any sealed {@link SuspensionAnswer} subtype with an explicit {@code kind} tag. */
@@ -1379,7 +1215,7 @@ public final class StoreRecordCodec {
     /** Decodes any sealed {@link SuspensionAnswer} subtype. */
     public static SuspensionAnswer suspensionAnswerFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "suspensionAnswer");
-        try {
+        return decode("suspension answer", () -> {
             SuspensionKind kind = parseEnum(SuspensionKind.class, requiredString(object, "kind"), "suspension kind");
             return switch (kind) {
                 case APPROVAL -> new ApprovalAnswer(
@@ -1398,11 +1234,7 @@ public final class StoreRecordCodec {
                         toolResultFromJson(object.get("result")));
                 default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
             };
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid suspension answer", error);
-        }
+        });
     }
 
     /** Encodes a single suspension item. */
@@ -1425,7 +1257,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a single suspension item. */
     public static SuspensionItem suspensionItemFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "suspensionItem");
-        try {
+        return decode("suspension item", () -> {
             JsonValue answer = object.get("answer");
             return new SuspensionItem(
                     requiredString(object, "itemId"),
@@ -1438,11 +1270,7 @@ public final class StoreRecordCodec {
                     nullableString(object, "actor"),
                     nullableString(object, "operationKey"),
                     nullableInstant(object, "decidedAt"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid suspension item", error);
-        }
+        });
     }
 
     /** Encodes a durable suspension batch. */
@@ -1466,7 +1294,7 @@ public final class StoreRecordCodec {
     /** Decodes and validates a durable suspension batch. */
     public static SuspensionBatch suspensionBatchFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "suspensionBatch");
-        try {
+        return decode("suspension batch", () -> {
             List<SuspensionItem> items = new ArrayList<>();
             for (JsonValue item : requireArray(object.get("items"), "items").values()) {
                 items.add(suspensionItemFromJson(item));
@@ -1479,11 +1307,7 @@ public final class StoreRecordCodec {
                     items,
                     Instant.parse(requiredString(object, "createdAt")),
                     nullableInstant(object, "readyAt"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid suspension batch", error);
-        }
+        });
     }
 
     /** Encodes a persisted milestone journal event. */
@@ -1502,19 +1326,13 @@ public final class StoreRecordCodec {
     /** Decodes and validates a persisted milestone journal event. */
     public static JournalEvent journalEventFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "journalEvent");
-        try {
-            return new JournalEvent(
-                    runKeyFromJson(object.get("run")),
-                    requiredLong(object, "cursor"),
-                    requiredString(object, "eventType"),
-                    nullableString(object, "entryId"),
-                    requireObject(object.get("payload"), "payload"),
-                    Instant.parse(requiredString(object, "createdAt")));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid journal event", error);
-        }
+        return decode("journal event", () -> new JournalEvent(
+                runKeyFromJson(object.get("run")),
+                requiredLong(object, "cursor"),
+                requiredString(object, "eventType"),
+                nullableString(object, "entryId"),
+                requireObject(object.get("payload"), "payload"),
+                Instant.parse(requiredString(object, "createdAt"))));
     }
 
     /** Encodes an unassigned journal event draft. */
@@ -1530,16 +1348,10 @@ public final class StoreRecordCodec {
     /** Decodes and validates an unassigned journal event draft. */
     public static JournalEventDraft journalEventDraftFromJson(JsonValue value) {
         JsonObject object = requireObject(value, "journalEventDraft");
-        try {
-            return new JournalEventDraft(
-                    requiredString(object, "eventType"),
-                    nullableString(object, "entryId"),
-                    requireObject(object.get("payload"), "payload"));
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid journal event draft", error);
-        }
+        return decode("journal event draft", () -> new JournalEventDraft(
+                requiredString(object, "eventType"),
+                nullableString(object, "entryId"),
+                requireObject(object.get("payload"), "payload")));
     }
 
     /** Encodes provider compatibility settings including arbitrary JSON-compatible extra body params. */
@@ -1638,81 +1450,6 @@ public final class StoreRecordCodec {
                 stringSetFromJson(requireArray(object.get("allowedMimeTypes"), "allowedMimeTypes")));
     }
 
-    /** Encodes one content block using the canonical provider-neutral vocabulary. */
-    private static JsonObject contentBlockToJson(ContentBlock block) {
-        if (block instanceof TextContent text) {
-            return JsonObject.builder()
-                    .put("type", "text")
-                    .put("text", text.text())
-                    .put("textSignature", nullable(text.textSignature()))
-                    .build();
-        }
-        if (block instanceof ThinkingContent thinking) {
-            return JsonObject.builder()
-                    .put("type", "thinking")
-                    .put("thinking", thinking.thinking())
-                    .put("thinkingSignature", nullable(thinking.thinkingSignature()))
-                    .put("redacted", thinking.redacted())
-                    .build();
-        }
-        if (block instanceof ImageContent image) {
-            return JsonObject.builder()
-                    .put("type", "image")
-                    .put("base64Data", image.base64Data())
-                    .put("mimeType", image.mimeType())
-                    .build();
-        }
-        if (block instanceof DocumentContent document) {
-            return JsonObject.builder()
-                    .put("type", "document")
-                    .put("base64Data", document.base64Data())
-                    .put("mimeType", document.mimeType())
-                    .put("fileName", document.fileName())
-                    .build();
-        }
-        if (block instanceof ToolCall call) {
-            JsonObject.Builder callObject = JsonObject.builder()
-                    .put("type", "tool-call")
-                    .put("id", call.id())
-                    .put("name", call.name())
-                    .put("arguments", call.arguments())
-                    .put("argumentsError", nullable(call.argumentsError()));
-            if (call.thoughtSignature() != null) {
-                callObject.put("thoughtSignature", call.thoughtSignature());
-            }
-            return callObject.build();
-        }
-        throw JaException.protocolError(
-                "Unsupported stored content block: " + block.getClass().getName());
-    }
-
-    /** Decodes one persisted content block. */
-    private static ContentBlock contentBlockFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "contentBlock");
-        String type = requiredString(object, "type");
-        return switch (type) {
-            case "text" -> new TextContent(
-                    requiredString(object, "text"), nullableString(object, "textSignature"));
-            case "thinking" -> new ThinkingContent(
-                    requiredString(object, "thinking"),
-                    nullableString(object, "thinkingSignature"),
-                    requiredBoolean(object, "redacted"));
-            case "image" -> new ImageContent(
-                    requiredString(object, "base64Data"), requiredString(object, "mimeType"));
-            case "document" -> new DocumentContent(
-                    requiredString(object, "base64Data"),
-                    requiredString(object, "mimeType"),
-                    requiredString(object, "fileName"));
-            case "tool-call" -> new ToolCall(
-                    requiredString(object, "id"),
-                    requiredString(object, "name"),
-                    requireObject(object.get("arguments"), "arguments"),
-                    nullableString(object, "argumentsError"),
-                    nullableString(object, "thoughtSignature"));
-            default -> throw JaException.protocolError("Unknown stored content block type: " + type);
-        };
-    }
-
     /** Decodes pending queue entries while verifying every element is a {@link UserMessage}. */
     private static List<UserMessage> userMessagesFromJson(
             JsonArray array, AttachmentResolver resolver) {
@@ -1800,7 +1537,7 @@ public final class StoreRecordCodec {
 
     /** Converts a nullable string to JSON string or explicit JSON null. */
     private static JsonValue nullable(String value) {
-        return value == null ? JsonNull.INSTANCE : new JsonString(value);
+        return MessageCodec.nullable(value);
     }
 
     /** Converts a nullable integer to JSON number or explicit JSON null. */
@@ -1830,7 +1567,7 @@ public final class StoreRecordCodec {
 
     /** Reads a required string field. */
     private static String requiredString(JsonObject object, String name) {
-        return requiredStringValue(object.get(name), name);
+        return MessageCodec.requiredString(object, name);
     }
 
     /** Reads a required string value. */
@@ -1843,11 +1580,7 @@ public final class StoreRecordCodec {
 
     /** Reads a nullable string field rejecting unexpected JSON types. */
     private static String nullableString(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (isAbsent(value)) {
-            return null;
-        }
-        return requiredStringValue(value, name);
+        return MessageCodec.nullableString(object, name);
     }
 
     /** Reads a nullable instant field. */
@@ -1864,15 +1597,7 @@ public final class StoreRecordCodec {
 
     /** Reads an exact long field. */
     private static long requiredLong(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (!(value instanceof JsonNumber number)) {
-            throw JaException.protocolError("Expected numeric field: " + name);
-        }
-        try {
-            return number.value().longValueExact();
-        } catch (ArithmeticException error) {
-            throw JaException.protocolError("Numeric field is not an exact long: " + name, error);
-        }
+        return MessageCodec.requiredLong(object, name);
     }
 
     /** Reads a nullable exact long field. */
@@ -1912,26 +1637,32 @@ public final class StoreRecordCodec {
     /** Reads a nullable finite double field rejecting unexpected JSON types or non-finite values. */
     private static Double nullableDouble(JsonObject object, String name) {
         JsonValue value = object.get(name);
-        if (isAbsent(value)) {
-            return null;
-        }
-        if (!(value instanceof JsonNumber number)) {
-            throw JaException.protocolError("Expected numeric field: " + name);
-        }
-        double parsed = number.value().doubleValue();
-        if (!Double.isFinite(parsed)) {
-            throw JaException.protocolError("Numeric field must be finite: " + name);
-        }
-        return parsed;
+        return isAbsent(value) ? null : requiredDouble(object, name);
     }
 
     /** Reads a required boolean field. */
     private static boolean requiredBoolean(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (!(value instanceof JsonBoolean bool)) {
-            throw JaException.protocolError("Expected boolean field: " + name);
+        return MessageCodec.requiredBoolean(object, name);
+    }
+
+    /** Executes a decoder while preserving any existing {@link JaException} unchanged. */
+    private static <T> T decode(String label, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (JaException error) {
+            throw error;
+        } catch (RuntimeException error) {
+            throw JaException.protocolError("Invalid " + label, error);
         }
-        return bool.value();
+    }
+
+    /** Executes a strict decoder translating domain validation errors to protocol errors. */
+    private static <T> T decodeStrict(String label, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (RuntimeException error) {
+            throw protocolFailure("Invalid " + label, error);
+        }
     }
 
     /** Preserves protocol errors and translates domain validation failures at the persistence boundary. */
@@ -1945,10 +1676,7 @@ public final class StoreRecordCodec {
 
     /** Reads a required object field. */
     private static JsonObject requireObject(JsonValue value, String name) {
-        if (!(value instanceof JsonObject object)) {
-            throw JaException.protocolError("Expected object field: " + name);
-        }
-        return object;
+        return MessageCodec.requireObject(value, name);
     }
 
     /** Reads a required array field. */

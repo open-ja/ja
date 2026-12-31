@@ -33,7 +33,7 @@ public final class DefaultProviderRegistryFactory
     @Override
     public ProviderRegistry createDefault(
             HttpTransport transport, CredentialResolver credentials, RetryPolicy retryPolicy) {
-        return createDefault(transport, new JacksonJsonCodec(), credentials, retryPolicy);
+        return createDefault(transport, JacksonJsonCodec.shared(), credentials, retryPolicy);
     }
 
     /** Delegates fully explicit ports and registers the native Google Gemini provider. */

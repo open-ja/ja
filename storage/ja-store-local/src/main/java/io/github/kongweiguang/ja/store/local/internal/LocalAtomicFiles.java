@@ -4,6 +4,7 @@ package io.github.kongweiguang.ja.store.local.internal;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -15,18 +16,21 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Atomic file publication, scoped recursive deletion, and striped per-key locking helpers for
- * local file stores.
+ * Atomic file publication, durable byte writes, temp-file cleanup, scoped recursive deletion,
+ * and striped JVM / cross-process file locking helpers for local file stores.
  *
- * <p>Writes go through a same-directory temp file forced to disk before replacing the target with
- * {@link StandardCopyOption#ATOMIC_MOVE} (falling back cleanly to {@code REPLACE_EXISTING} on
- * filesystems without atomic move semantics). Temp files are always cleaned up on failure.
+ * <p>Generic writes via {@link #writeAtomically(Path, byte[])} fall back cleanly to
+ * {@link StandardCopyOption#REPLACE_EXISTING} when atomic rename is unavailable, while
+ * {@link #moveAtomicallyStrict(Path, Path, DirectorySyncer)} fails fast without fallback and
+ * distinguishes post-rename directory-sync failures so callers preserve published state.
  *
  * @author kongweiguang
  */
@@ -38,12 +42,53 @@ public final class LocalAtomicFiles {
     private LocalAtomicFiles() {
     }
 
+    /** Filesystem directory-sync boundary isolated for durability fault testing. */
+    @FunctionalInterface
+    public interface DirectorySyncer {
+        /** Forces directory metadata to stable storage. */
+        void force(Path directory) throws IOException;
+    }
+
+    /** Marks a directory-sync failure occurring after an atomic rename already published target. */
+    public static final class PostRenameDurabilityException extends IOException {
+        /** Creates an exception wrapping a post-rename sync failure for {@code path}. */
+        public PostRenameDurabilityException(Path path, IOException cause) {
+            super("Directory sync failed after publishing " + path, cause);
+        }
+    }
+
+    /** Returns whether {@code failure} or any cause in its chain is a post-rename sync error. */
+    public static boolean causedByPostRenameFailure(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof PostRenameDurabilityException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
     /** Creates {@code directory} if absent and returns its canonical real path. */
     public static Path ensureDirectory(Path directory) throws IOException {
         Objects.requireNonNull(directory, "directory");
         Path normalized = directory.toAbsolutePath().normalize();
         Files.createDirectories(normalized);
         return normalized.toRealPath();
+    }
+
+    /** Writes {@code content} completely into {@code target} and forces both data and metadata. */
+    public static void writeBytesDurably(Path target, byte[] content) throws IOException {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(content, "content");
+        try (FileChannel channel = FileChannel.open(
+                target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            ByteBuffer buffer = ByteBuffer.wrap(content);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+            channel.force(true);
+        }
     }
 
     /**
@@ -60,14 +105,7 @@ public final class LocalAtomicFiles {
         Files.createDirectories(parent);
         Path temporary = Files.createTempFile(parent, ".ja-", ".tmp");
         try {
-            try (FileChannel channel = FileChannel.open(
-                    temporary, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                ByteBuffer buffer = ByteBuffer.wrap(content);
-                while (buffer.hasRemaining()) {
-                    channel.write(buffer);
-                }
-                channel.force(true);
-            }
+            writeBytesDurably(temporary, content);
             try {
                 Files.move(
                         temporary,
@@ -80,11 +118,63 @@ public final class LocalAtomicFiles {
             }
             forceDirectoryBestEffort(parent);
         } finally {
-            try {
-                Files.deleteIfExists(temporary);
-            } catch (IOException cleanupError) {
-                LOGGER.warn("Failed to remove temporary file {}", temporary, cleanupError);
-            }
+            deleteQuietly(temporary, "temporary file");
+        }
+    }
+
+    /**
+     * Replaces {@code target} strictly with {@link StandardCopyOption#ATOMIC_MOVE} and then forces
+     * its parent directory via {@code syncer}, wrapping post-rename sync errors in
+     * {@link PostRenameDurabilityException}.
+     */
+    public static void moveAtomicallyStrict(Path temporary, Path target, DirectorySyncer syncer)
+            throws IOException {
+        Objects.requireNonNull(temporary, "temporary");
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(syncer, "syncer");
+        Path parent = target.getParent();
+        if (parent == null) {
+            throw new IOException("Target path must include a parent directory: " + target);
+        }
+        Files.move(
+                temporary,
+                target,
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING);
+        try {
+            syncer.force(parent);
+        } catch (IOException error) {
+            throw new PostRenameDurabilityException(target, error);
+        }
+    }
+
+    /** Best-effort deletion of {@code path}, logging a warning if removal fails. */
+    public static void deleteQuietly(Path path, String description) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException error) {
+            LOGGER.warn("Failed to delete {} {}", description, path, error);
+        }
+    }
+
+    /** Removes regular files in {@code directory} whose filename matches {@code nameMatcher}. */
+    public static void cleanupMatchingFiles(
+            Path directory, Predicate<String> nameMatcher, String description) {
+        if (directory == null || !Files.isDirectory(directory)) {
+            return;
+        }
+        try (Stream<Path> files = Files.list(directory)) {
+            files.filter(Files::isRegularFile)
+                    .filter(path -> {
+                        Path fileName = path.getFileName();
+                        return fileName != null && nameMatcher.test(fileName.toString());
+                    })
+                    .forEach(path -> deleteQuietly(path, description));
+        } catch (IOException error) {
+            LOGGER.warn("Failed to scan directory {} for {}", directory, description, error);
         }
     }
 
@@ -136,7 +226,53 @@ public final class LocalAtomicFiles {
         });
     }
 
-    private static void forceDirectoryBestEffort(Path directory) throws IOException {
+    /**
+     * Serializes {@code action} across JVM threads and OS processes on a fixed 64-stripe lock
+     * pool under {@code locksDirectory}, keyed solely by {@code lockKey} so processes mounting
+     * the same directory at different paths share the same stripe file.
+     */
+    public static <T> T withStripeFileLock(
+            Path locksDirectory,
+            String lockKey,
+            Function<IOException, RuntimeException> errorMapper,
+            Supplier<T> action) {
+        Objects.requireNonNull(locksDirectory, "locksDirectory");
+        Objects.requireNonNull(lockKey, "lockKey");
+        int stripe = Math.floorMod(lockKey.hashCode(), LOCK_STRIPES);
+        Path lockPath = locksDirectory.resolve(
+                String.format(Locale.ROOT, "stripe-%02d.lock", stripe));
+        return withFileLock(LOCKS[stripe], lockPath, errorMapper, action);
+    }
+
+    /** Executes {@code action} holding both {@code jvmLock} and an OS {@link FileLock} on {@code lockPath}. */
+    public static <T> T withFileLock(
+            ReentrantLock jvmLock,
+            Path lockPath,
+            Function<IOException, RuntimeException> errorMapper,
+            Supplier<T> action) {
+        Objects.requireNonNull(jvmLock, "jvmLock");
+        Objects.requireNonNull(lockPath, "lockPath");
+        Objects.requireNonNull(errorMapper, "errorMapper");
+        Objects.requireNonNull(action, "action");
+        jvmLock.lock();
+        try {
+            try (FileChannel channel = FileChannel.open(
+                            lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                    FileLock ignored = channel.lock()) {
+                return action.get();
+            } catch (IOException error) {
+                throw errorMapper.apply(error);
+            }
+        } finally {
+            jvmLock.unlock();
+        }
+    }
+
+    /** Forces directory metadata to stable storage, ignoring unsupported/Windows-denied handles. */
+    public static void forceDirectoryBestEffort(Path directory) throws IOException {
+        if (directory == null) {
+            return;
+        }
         FileChannel channel;
         try {
             channel = FileChannel.open(directory, StandardOpenOption.READ);

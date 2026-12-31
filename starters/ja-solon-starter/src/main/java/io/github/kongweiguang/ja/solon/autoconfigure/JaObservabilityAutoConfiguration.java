@@ -2,9 +2,9 @@
 package io.github.kongweiguang.ja.solon.autoconfigure;
 
 import io.github.kongweiguang.ja.observability.JaObservability;
-import io.github.kongweiguang.ja.observability.JaObservabilityOptions;
 import io.github.kongweiguang.ja.observability.ObservabilityMiddleware;
 import io.github.kongweiguang.ja.solon.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaObservabilitySupport;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
@@ -44,15 +44,10 @@ public final class JaObservabilityAutoConfiguration {
             ObservationRegistry observationRegistry = context.hasWrap(ObservationRegistry.class)
                     ? context.getBean(ObservationRegistry.class)
                     : ObservationRegistry.NOOP;
-            JaObservabilityOptions options = JaObservabilityOptions.builder()
-                    .metricsEnabled(observability.isMetricsEnabled())
-                    .tracingEnabled(observability.isTracingEnabled())
-                    .histogramEnabled(observability.isHistogramEnabled())
-                    .allowedProviders(observability.getAllowedProviders())
-                    .allowedModels(observability.getAllowedModels())
-                    .allowedToolNames(observability.getAllowedToolNames())
-                    .build();
-            middleware = JaObservability.create(meterRegistry, observationRegistry, options);
+            middleware = JaObservability.create(
+                    meterRegistry,
+                    observationRegistry,
+                    JaObservabilitySupport.buildOptions(observability));
             context.wrapAndPut(ObservabilityMiddleware.class, middleware);
         }
         if (!context.hasWrap(OperationalMetrics.class)) {

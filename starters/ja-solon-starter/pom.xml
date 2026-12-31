@@ -17,6 +17,10 @@
     <dependencies>
         <dependency>
             <groupId>io.github.kongweiguang</groupId>
+            <artifactId>ja-starter-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.kongweiguang</groupId>
             <artifactId>ja-ai</artifactId>
         </dependency>
         <dependency>

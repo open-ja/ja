@@ -38,16 +38,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLHandshakeException;
 import okhttp3.Call;
-import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
-import okio.BufferedSink;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -62,8 +58,7 @@ import org.slf4j.LoggerFactory;
  * @author kongweiguang
  */
 final class OkHttpStreamableTransport implements HttpTransport, McpTransport, AutoCloseable {
-    private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
-    private static final int MAX_ERROR_BODY_CHARS = 256;
+    private static final int MAX_ERROR_BODY_CHARS = McpTransportSupport.MAX_ERROR_CHARS;
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     private static final Logger LOGGER = LoggerFactory.getLogger(OkHttpStreamableTransport.class);
 
@@ -170,9 +165,7 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
     /** Registers a callback triggered when an SSE stream delivers {@code notifications/tools/list_changed}. */
     @Override
     public AutoCloseable onToolsListChanged(Runnable listener) {
-        Objects.requireNonNull(listener, "listener");
-        listChangedListeners.add(listener);
-        return () -> listChangedListeners.remove(listener);
+        return McpTransportSupport.registerListener(listChangedListeners, listener);
     }
 
     /** Executes JSON normally but consumes SSE incrementally until the request's correlated event arrives. */
@@ -247,7 +240,8 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
         } catch (IOException error) {
             throw mapIo(error, cancellation);
         } finally {
-            closeRegistration(registration);
+            McpTransportSupport.closeQuietly(
+                    registration, LOGGER, "Failed to close MCP cancellation registration: {}");
         }
     }
 
@@ -313,14 +307,8 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
                     SensitiveDataSanitizer.sanitizeDiagnostic(error.getMessage(), MAX_ERROR_BODY_CHARS));
             return;
         }
-        for (Runnable listener : listChangedListeners) {
-            try {
-                listener.run();
-            } catch (RuntimeException error) {
-                LOGGER.warn("MCP tools/list_changed listener failed: {}",
-                        SensitiveDataSanitizer.sanitizeDiagnostic(error.getMessage(), MAX_ERROR_BODY_CHARS));
-            }
-        }
+        McpTransportSupport.dispatchListeners(
+                listChangedListeners, LOGGER, "MCP tools/list_changed", config.id());
     }
 
     /** Tests an event for the correlated JSON-RPC response while leaving error mapping to the decoder. */
@@ -383,9 +371,9 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
     /**
      * Converts the neutral request to OkHttp while preserving the shared transport's media semantics.
      *
-     * <p>Non-GET/HEAD bodies are wrapped in {@link OneShotJsonRequestBody} so OkHttp 4.12.0's
-     * {@code RetryAndFollowUpInterceptor} cannot transparently replay non-idempotent MCP POSTs on
-     * retryable HTTP responses such as {@code 503} with {@code Retry-After: 0}.
+     * <p>Non-GET/HEAD bodies are wrapped in {@link McpTransportSupport.OneShotJsonRequestBody} so
+     * OkHttp 4.12.0's {@code RetryAndFollowUpInterceptor} cannot transparently replay non-idempotent
+     * MCP POSTs on retryable HTTP responses such as {@code 503} with {@code Retry-After: 0}.
      */
     private static Request toOkHttpRequest(HttpRequestSpec spec) {
         try {
@@ -395,57 +383,15 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
             if ("GET".equals(method) || "HEAD".equals(method)) {
                 builder.method(method, null);
             } else {
-                builder.method(method, new OneShotJsonRequestBody(spec.body() == null ? "" : spec.body()));
+                builder.method(
+                        method,
+                        new McpTransportSupport.OneShotJsonRequestBody(
+                                spec.body() == null ? "" : spec.body()));
             }
             return builder.build();
         } catch (IllegalArgumentException error) {
             throw JaException.invalidArgument("Invalid HTTP request: "
                     + SensitiveDataSanitizer.sanitizeDiagnostic(error.getMessage(), MAX_ERROR_BODY_CHARS));
-        }
-    }
-
-    /**
-     * Non-repeatable UTF-8 JSON request body that disables OkHttp's internal HTTP retry/replay path.
-     *
-     * <p>OkHttp 4.12.0's {@code RetryAndFollowUpInterceptor} retries {@code HTTP 503} responses
-     * carrying {@code Retry-After: 0} even when {@code retryOnConnectionFailure(false)} is set,
-     * unless {@link #isOneShot()} returns {@code true}. Pre-encoding UTF-8 bytes preserves the
-     * exact {@code Content-Length} header while guaranteeing at-most-once transmission.
-     */
-    private static final class OneShotJsonRequestBody extends RequestBody {
-        private final byte[] bytes;
-        private final AtomicBoolean written = new AtomicBoolean();
-
-        /** Pre-encodes the JSON payload once so length and wire bytes remain identical. */
-        private OneShotJsonRequestBody(String body) {
-            this.bytes = body.getBytes(StandardCharsets.UTF_8);
-        }
-
-        /** Returns the UTF-8 JSON media type expected by Streamable HTTP MCP endpoints. */
-        @Override
-        public MediaType contentType() {
-            return JSON;
-        }
-
-        /** Returns the exact encoded UTF-8 byte length for {@code Content-Length}. */
-        @Override
-        public long contentLength() {
-            return bytes.length;
-        }
-
-        /** Marks this body one-shot so OkHttp never replays non-idempotent MCP POST requests. */
-        @Override
-        public boolean isOneShot() {
-            return true;
-        }
-
-        /** Writes the encoded payload at most once, failing closed on any unexpected second attempt. */
-        @Override
-        public void writeTo(BufferedSink sink) throws IOException {
-            if (!written.compareAndSet(false, true)) {
-                throw new IOException("MCP JSON request body can only be written once");
-            }
-            sink.write(bytes);
         }
     }
 
@@ -597,13 +543,7 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
 
     /** Builds a bounded native client with HTTP redirects disabled to prevent SSRF/credential leaks. */
     private static OkHttpClient newClient(Duration timeout) {
-        long millis;
-        try {
-            millis = timeout.toMillis();
-        } catch (ArithmeticException error) {
-            millis = Integer.MAX_VALUE;
-        }
-        millis = Math.max(1L, Math.min(millis, Integer.MAX_VALUE));
+        long millis = McpTransportSupport.timeoutMillis(timeout);
         return new OkHttpClient.Builder()
                 .connectTimeout(millis, TimeUnit.MILLISECONDS)
                 .readTimeout(millis, TimeUnit.MILLISECONDS)
@@ -612,14 +552,5 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
                 .build();
-    }
-
-    /** Closes a cancellation registration without hiding the terminal response or failure. */
-    private static void closeRegistration(AutoCloseable registration) {
-        try {
-            registration.close();
-        } catch (Exception error) {
-            LOGGER.warn("Failed to close MCP cancellation registration", error);
-        }
     }
 }

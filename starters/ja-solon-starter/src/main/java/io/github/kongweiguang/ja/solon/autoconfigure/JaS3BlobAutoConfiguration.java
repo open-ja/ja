@@ -5,8 +5,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore;
 import io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions;
 import io.github.kongweiguang.ja.solon.properties.JaProperties;
-import io.github.kongweiguang.ja.solon.properties.JaS3BlobProperties;
-import java.net.URI;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaS3BlobSupport;
 import java.util.Deque;
 import org.noear.solon.core.AppContext;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -31,25 +30,8 @@ public final class JaS3BlobAutoConfiguration {
      */
     public static AttachmentBlobStore create(
             AppContext context, JaProperties properties, Deque<AutoCloseable> ownedCloseables) {
-        JaS3BlobProperties s3 = properties.getBlob().getS3();
-        String bucket = s3.getBucket();
-        if (bucket == null || bucket.isBlank()) {
-            throw new IllegalStateException(
-                    "ja.agent.blob.s3.enabled=true requires ja.agent.blob.s3.bucket to be configured");
-        }
-        S3BlobStoreOptions.Builder builder = S3BlobStoreOptions.builder(bucket)
-                .prefix(s3.getPrefix())
-                .region(s3.getRegion())
-                .forcePathStyle(s3.isForcePathStyle())
-                .accessKeyId(s3.getAccessKeyId())
-                .secretAccessKey(s3.getSecretAccessKey())
-                .requestTimeout(s3.getRequestTimeout())
-                .maxObjectBytes(s3.getMaxObjectBytes());
-        String endpointOverride = s3.getEndpointOverride();
-        if (endpointOverride != null && !endpointOverride.isBlank()) {
-            builder.endpointOverride(URI.create(endpointOverride.trim()));
-        }
-        S3BlobStoreOptions options = builder.build();
+        S3BlobStoreOptions options =
+                JaS3BlobSupport.buildOptions(properties.getBlob().getS3(), true);
         S3Client existingClient = context.getBean(S3Client.class);
         if (existingClient != null) {
             return new S3AttachmentBlobStore(existingClient, options);

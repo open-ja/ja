@@ -3,8 +3,6 @@ package io.github.kongweiguang.ja.skills.markdown;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLParser;
 import io.github.kongweiguang.ja.skills.SkillDescriptor;
@@ -37,12 +35,17 @@ public final class SkillMarkdownParser {
     public static final int MAX_YAML_SCALAR_BYTES = 16 * 1024;
     private static final String FRONTMATTER_DELIMITER = "---";
     private static final int MAX_YAML_DEPTH = 20;
-    private final ObjectMapper yamlMapper;
+    private static final YAMLFactory YAML_FACTORY = createYamlFactory();
 
-    /** Creates a strict-key parser with streaming depth checks and explicit alias rejection before tree building. */
+    /** Builds the shared thread-safe YAML factory with strict duplicate-key detection enabled. */
+    private static YAMLFactory createYamlFactory() {
+        YAMLFactory factory = new YAMLFactory();
+        factory.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        return factory;
+    }
+
+    /** Creates a parser backed by the shared strict-key streaming YAML factory. */
     public SkillMarkdownParser() {
-        yamlMapper = new ObjectMapper(new YAMLFactory());
-        yamlMapper.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     }
 
     /**
@@ -56,18 +59,14 @@ public final class SkillMarkdownParser {
         }
         String normalized = normalize(markdown);
         Frontmatter frontmatter = extractFrontmatter(location, normalized);
-        JsonNode root = parseYaml(location, frontmatter.yaml());
-        String name = requiredText(root, "name", location);
-        String description = requiredText(root, "description", location).trim();
-        List<String> tags = parseTags(root, location);
-        boolean disableModelInvocation = parseDisableModelInvocation(root, location);
+        ParsedFrontmatter parsed = parseYaml(location, frontmatter.yaml());
         try {
             SkillDescriptor descriptor = new SkillDescriptor(
-                    name,
-                    description,
+                    parsed.name(),
+                    parsed.description(),
                     sourceId,
-                    tags,
-                    disableModelInvocation,
+                    parsed.tags(),
+                    parsed.disableModelInvocation(),
                     location);
             return new SkillDocument(descriptor, frontmatter.body());
         } catch (SkillValidationException error) {
@@ -139,51 +138,88 @@ public final class SkillMarkdownParser {
         throw invalid(location, "missing closing --- frontmatter delimiter", null);
     }
 
-    /** Parses YAML into a tree so unknown extension fields remain inert data. */
-    private JsonNode parseYaml(String location, String yaml) {
-        try {
-            validateYamlStructure(location, yaml);
-            JsonNode root = yamlMapper.readTree(yaml);
-            if (root == null || !root.isObject()) {
-                throw invalid(location, "frontmatter must be a YAML object", null);
-            }
-            return root;
-        } catch (IOException error) {
-            throw invalid(location, "invalid YAML frontmatter: " + error.getMessage(), error);
-        }
-    }
-
     /**
-     * Rejects excessive depth, aliases, tokens, container sizes, and scalar sizes during streaming.
-     * The stack tracks per-container element/field counts so shallow objects with huge field maps fail
-     * before tree materialization can allocate memory proportional to attacker-controlled input.
+     * Parses and validates YAML frontmatter in a single streaming pass so DoS bounds, alias
+     * rejection, duplicate-key detection, and field extraction never re-parse the input or
+     * allocate tree nodes for unknown extension fields.
      */
-    private void validateYamlStructure(String location, String yaml) throws IOException {
+    private static ParsedFrontmatter parseYaml(String location, String yaml) {
         int depth = 0;
         int tokens = 0;
+        boolean sawRootObject = false;
+        boolean rootClosed = false;
+        String topField = null;
+        String name = null;
+        String description = null;
+        List<String> tags = new ArrayList<>();
+        boolean inTagsArray = false;
+        boolean disableModelInvocation = false;
         Deque<ContainerState> containers = new ArrayDeque<>();
-        try (JsonParser parser = yamlMapper.getFactory().createParser(yaml)) {
+        try (YAMLParser parser = YAML_FACTORY.createParser(yaml)) {
             JsonToken token;
             while ((token = parser.nextToken()) != null) {
                 tokens++;
                 if (tokens > MAX_YAML_TOKENS) {
                     throw invalid(location, "YAML token count exceeds " + MAX_YAML_TOKENS, null);
                 }
-                if (parser instanceof YAMLParser yamlParser && yamlParser.isCurrentAlias()) {
+                if (parser.isCurrentAlias()) {
                     throw invalid(location, "YAML aliases are not supported", null);
+                }
+                if (!sawRootObject) {
+                    if (token != JsonToken.START_OBJECT) {
+                        throw invalid(location, "frontmatter must be a YAML object", null);
+                    }
+                    sawRootObject = true;
                 }
                 switch (token) {
                     case START_OBJECT -> {
+                        if (inTagsArray && depth == 2) {
+                            throw invalid(
+                                    location,
+                                    "frontmatter field 'tags' must contain only non-blank strings",
+                                    null);
+                        }
+                        if (depth == 1 && !rootClosed && topField != null) {
+                            rejectUnexpectedContainer(location, topField);
+                            topField = null;
+                        }
                         countArrayElement(containers, location);
                         depth = increaseDepth(location, depth);
                         containers.push(ContainerState.object());
                     }
                     case START_ARRAY -> {
+                        if (inTagsArray && depth == 2) {
+                            throw invalid(
+                                    location,
+                                    "frontmatter field 'tags' must contain only non-blank strings",
+                                    null);
+                        }
                         countArrayElement(containers, location);
                         depth = increaseDepth(location, depth);
                         containers.push(ContainerState.array());
+                        if (depth == 2 && !rootClosed && topField != null) {
+                            if ("tags".equals(topField)) {
+                                inTagsArray = true;
+                            } else {
+                                rejectUnexpectedContainer(location, topField);
+                                topField = null;
+                            }
+                        }
                     }
-                    case END_OBJECT, END_ARRAY -> {
+                    case END_OBJECT -> {
+                        depth--;
+                        if (!containers.isEmpty()) {
+                            containers.pop();
+                        }
+                        if (depth == 0) {
+                            rootClosed = true;
+                        }
+                    }
+                    case END_ARRAY -> {
+                        if (inTagsArray && depth == 2) {
+                            inTagsArray = false;
+                            topField = null;
+                        }
                         depth--;
                         if (!containers.isEmpty()) {
                             containers.pop();
@@ -200,17 +236,95 @@ public final class SkillMarkdownParser {
                                         null);
                             }
                         }
-                        validateScalarBytes(location, parser.getText());
+                        String fieldName = parser.getText();
+                        validateScalarBytes(location, fieldName);
+                        if (depth == 1 && !rootClosed) {
+                            topField = fieldName;
+                        }
                     }
                     default -> {
                         if (token.isScalarValue()) {
                             countArrayElement(containers, location);
-                            validateScalarBytes(location, parser.getText());
+                            String text = parser.getText();
+                            validateScalarBytes(location, text);
+                            if (inTagsArray && depth == 2) {
+                                if (token != JsonToken.VALUE_STRING || text == null || text.isBlank()) {
+                                    throw invalid(
+                                            location,
+                                            "frontmatter field 'tags' must contain only non-blank strings",
+                                            null);
+                                }
+                                tags.add(text);
+                            } else if (depth == 1 && !rootClosed && topField != null) {
+                                switch (topField) {
+                                    case "name" -> name = requireStringValue(location, "name", token, text);
+                                    case "description" ->
+                                            description = requireStringValue(location, "description", token, text);
+                                    case "tags" -> throw invalid(
+                                            location,
+                                            "frontmatter field 'tags' must be an array of strings",
+                                            null);
+                                    case "disable-model-invocation" ->
+                                            disableModelInvocation = requireBooleanValue(location, token);
+                                    default -> {
+                                        // Unknown extension fields remain inert data after budget validation.
+                                    }
+                                }
+                                topField = null;
+                            }
                         }
                     }
                 }
             }
+        } catch (IOException error) {
+            throw invalid(location, "invalid YAML frontmatter: " + error.getMessage(), error);
         }
+        if (!sawRootObject) {
+            throw invalid(location, "frontmatter must be a YAML object", null);
+        }
+        if (name == null) {
+            throw invalid(location, "frontmatter field 'name' must be a non-blank string", null);
+        }
+        if (description == null) {
+            throw invalid(location, "frontmatter field 'description' must be a non-blank string", null);
+        }
+        List<String> immutableTags = tags.isEmpty() ? List.of() : List.copyOf(tags);
+        return new ParsedFrontmatter(name, description.trim(), immutableTags, disableModelInvocation);
+    }
+
+    /** Rejects object or array values for scalar frontmatter fields and objects for {@code tags}. */
+    private static void rejectUnexpectedContainer(String location, String field) {
+        switch (field) {
+            case "name", "description" -> throw invalid(
+                    location, "frontmatter field '" + field + "' must be a non-blank string", null);
+            case "tags" -> throw invalid(
+                    location, "frontmatter field 'tags' must be an array of strings", null);
+            case "disable-model-invocation" -> throw invalid(
+                    location, "frontmatter field 'disable-model-invocation' must be boolean", null);
+            default -> {
+                // Unknown extension fields remain inert data after budget validation.
+            }
+        }
+    }
+
+    /** Accepts only non-blank string tokens for required textual frontmatter fields. */
+    private static String requireStringValue(
+            String location, String field, JsonToken token, String value) {
+        if (token != JsonToken.VALUE_STRING || value == null || value.isBlank()) {
+            throw invalid(location, "frontmatter field '" + field + "' must be a non-blank string", null);
+        }
+        return value;
+    }
+
+    /** Accepts only boolean tokens for {@code disable-model-invocation}. */
+    private static boolean requireBooleanValue(String location, JsonToken token) {
+        if (token == JsonToken.VALUE_TRUE) {
+            return true;
+        }
+        if (token == JsonToken.VALUE_FALSE) {
+            return false;
+        }
+        throw invalid(location, "frontmatter field 'disable-model-invocation' must be boolean", null);
     }
 
     /** Increments nesting depth and rejects structures deeper than the streaming safety bound. */
@@ -270,46 +384,6 @@ public final class SkillMarkdownParser {
         return false;
     }
 
-    /** Reads a required non-blank textual frontmatter field. */
-    private static String requiredText(JsonNode root, String field, String location) {
-        JsonNode value = root.get(field);
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
-            throw invalid(location, "frontmatter field '" + field + "' must be a non-blank string", null);
-        }
-        return value.textValue();
-    }
-
-    /** Reads optional string tags while rejecting mixed-type arrays. */
-    private static List<String> parseTags(JsonNode root, String location) {
-        JsonNode value = root.get("tags");
-        if (value == null) {
-            return List.of();
-        }
-        if (!value.isArray()) {
-            throw invalid(location, "frontmatter field 'tags' must be an array of strings", null);
-        }
-        List<String> tags = new ArrayList<>();
-        for (JsonNode tag : value) {
-            if (!tag.isTextual() || tag.textValue().isBlank()) {
-                throw invalid(location, "frontmatter field 'tags' must contain only non-blank strings", null);
-            }
-            tags.add(tag.textValue());
-        }
-        return List.copyOf(tags);
-    }
-
-    /** Reads the optional boolean invocation policy without accepting truthy strings or numbers. */
-    private static boolean parseDisableModelInvocation(JsonNode root, String location) {
-        JsonNode value = root.get("disable-model-invocation");
-        if (value == null) {
-            return false;
-        }
-        if (!value.isBoolean()) {
-            throw invalid(location, "frontmatter field 'disable-model-invocation' must be boolean", null);
-        }
-        return value.booleanValue();
-    }
-
     /** Creates a consistent validation error containing the resource location. */
     private static SkillValidationException invalid(String location, String message, Throwable cause) {
         String detail = "Invalid skill at " + location + ": " + message;
@@ -318,6 +392,11 @@ public final class SkillMarkdownParser {
 
     /** Internal parsed frontmatter pair. */
     private record Frontmatter(String yaml, String body) {
+    }
+
+    /** Validated frontmatter fields extracted in a single streaming pass. */
+    private record ParsedFrontmatter(
+            String name, String description, List<String> tags, boolean disableModelInvocation) {
     }
 
     /** Tracks one open YAML object or array with its current field or element count. */

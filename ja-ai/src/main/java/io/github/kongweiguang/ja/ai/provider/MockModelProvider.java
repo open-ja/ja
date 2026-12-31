@@ -49,7 +49,7 @@ public final class MockModelProvider implements ModelProvider {
 
     /** Creates a mock with the default Jackson 2 codec. */
     public MockModelProvider() {
-        this(new JacksonJsonCodec());
+        this(JacksonJsonCodec.shared());
     }
 
     /** Creates a mock with an explicit codec for argument fragment serialization. */

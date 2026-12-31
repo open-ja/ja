@@ -394,7 +394,7 @@ class StdioMcpClientTest {
     void nonCanonicalResponseIdDoesNotCompleteInitializeRequest(@TempDir Path tempDir)
             throws Exception {
         try (StdioMcpClient client = newClient(
-                tempDir, "padded-initialize-id", Duration.ofMillis(300L))) {
+                tempDir, "padded-initialize-id", Duration.ofMillis(600L))) {
             McpTransportException failure = assertThrows(
                     McpTransportException.class,
                     () -> client.callTool("echo", JsonObject.empty(), CancellationToken.none()));

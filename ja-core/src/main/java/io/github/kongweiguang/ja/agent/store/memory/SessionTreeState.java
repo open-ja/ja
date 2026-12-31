@@ -9,33 +9,24 @@ import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.SessionTree;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
-import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
+import io.github.kongweiguang.ja.agent.store.codec.SeededSessionSupport;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.model.DocumentContent;
-import io.github.kongweiguang.ja.ai.model.Message;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * Manages the append-only session entry tree, active compaction-bounded path reads, optimistic
@@ -423,89 +414,9 @@ final class SessionTreeState {
             SessionKey childKey,
             InitialContextSeed seed,
             List<StoredAttachment> explicitAttachments) {
-        Instant entryTime = seed.capturedAt();
-        boolean[] usedExplicit = new boolean[explicitAttachments.size()];
-        List<StoredAttachment> derivedAttachments = new ArrayList<>();
-        AttachmentWriter writer = attachment -> {
-            byte[] bytes = decodeBase64(attachment.base64Data());
-            String sha256 = sha256Hex(bytes);
-            String fileName = attachment instanceof DocumentContent document
-                    ? document.fileName()
-                    : null;
-            for (int index = 0; index < explicitAttachments.size(); index++) {
-                if (usedExplicit[index]) {
-                    continue;
-                }
-                StoredAttachment candidate = explicitAttachments.get(index);
-                AttachmentRef reference = candidate.reference();
-                if (reference.modality() == attachment.modality()
-                        && reference.mimeType().equalsIgnoreCase(attachment.mimeType())
-                        && Objects.equals(reference.fileName(), fileName)
-                        && reference.sizeBytes() == bytes.length
-                        && reference.sha256().equalsIgnoreCase(sha256)
-                        && Arrays.equals(candidate.content(), bytes)) {
-                    usedExplicit[index] = true;
-                    return reference;
-                }
-            }
-            AttachmentRef created = new AttachmentRef(
-                    "att-" + UUID.randomUUID(),
-                    attachment.modality(),
-                    attachment.mimeType(),
-                    fileName,
-                    bytes.length,
-                    sha256);
-            derivedAttachments.add(new StoredAttachment(created, bytes));
-            return created;
-        };
-        List<SessionEntry> newEntries = new ArrayList<>();
-        String parentId = null;
-        long revision = 0L;
-        for (Message message : seed.messages()) {
-            revision++;
-            String entryId = "seed-" + UUID.randomUUID();
-            JsonObject payload = MessageCodec.toJson(message, writer);
-            newEntries.add(new SessionEntry(
-                    entryId,
-                    childKey.sessionId(),
-                    parentId,
-                    revision,
-                    EntryType.MESSAGE,
-                    payload,
-                    entryTime));
-            parentId = entryId;
-        }
-        for (int index = 0; index < explicitAttachments.size(); index++) {
-            if (!usedExplicit[index]) {
-                throw JaException.invalidAttachment(
-                        "Passed attachment is not referenced by seeded entries: "
-                                + explicitAttachments.get(index).reference().attachmentId());
-            }
-        }
-        revision++;
-        JsonObject.Builder source = JsonObject.builder()
-                .put("kind", "initial_context_seed")
-                .put("parentSessionId", seed.sourceSessionKey().sessionId())
-                .put("parentRunId", seed.parentRunId())
-                .put("sourceSessionVersion", seed.sourceSessionVersion())
-                .put("depth", (long) seed.depth())
-                .put("capturedAt", seed.capturedAt().toString());
-        if (seed.sourceTipEntryId() == null) {
-            source.putNull("sourceTipEntryId");
-        } else {
-            source.put("sourceTipEntryId", seed.sourceTipEntryId());
-        }
-        newEntries.add(new SessionEntry(
-                "seed-" + UUID.randomUUID(),
-                childKey.sessionId(),
-                parentId,
-                revision,
-                EntryType.CUSTOM,
-                source.build(),
-                entryTime));
-        List<StoredAttachment> allAttachments = new ArrayList<>(explicitAttachments);
-        allAttachments.addAll(derivedAttachments);
-        return new SeededPayload(List.copyOf(newEntries), List.copyOf(allAttachments));
+        SeededSessionSupport.SeededBundle bundle =
+                SeededSessionSupport.buildSeeded(childKey, seed, explicitAttachments);
+        return new SeededPayload(bundle.entries(), bundle.attachments());
     }
 
     private static int indexOfEntry(List<SessionEntry> path, String entryId, int beforeIndex) {
@@ -515,22 +426,6 @@ final class SessionTreeState {
             }
         }
         return -1;
-    }
-
-    private static byte[] decodeBase64(String base64Data) {
-        try {
-            return Base64.getDecoder().decode(Objects.requireNonNull(base64Data, "base64Data"));
-        } catch (IllegalArgumentException error) {
-            throw JaException.invalidAttachment("Invalid base64 attachment payload", error);
-        }
-    }
-
-    private static String sha256Hex(byte[] content) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException("SHA-256 is required by the Java platform", error);
-        }
     }
 
     /** Seeded entry chain and combined explicit+derived attachments prepared prior to validation. */

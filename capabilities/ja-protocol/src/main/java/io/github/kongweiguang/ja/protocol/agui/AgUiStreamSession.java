@@ -1,17 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.protocol.agui;
 
-import io.github.kongweiguang.ja.agent.delivery.LiveRunEvent;
-import io.github.kongweiguang.ja.agent.delivery.WireCompletionContext;
 import io.github.kongweiguang.ja.agent.delivery.WireFrame;
-import io.github.kongweiguang.ja.agent.delivery.WireHistoryLookup;
 import io.github.kongweiguang.ja.agent.delivery.WireSessionContext;
-import io.github.kongweiguang.ja.agent.delivery.WireTranslationSession;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
-import io.github.kongweiguang.ja.agent.store.JournalEvent;
-import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
 import io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest;
@@ -19,13 +13,9 @@ import io.github.kongweiguang.ja.agent.suspension.InputRequest;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
-import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
@@ -35,6 +25,7 @@ import io.github.kongweiguang.ja.ai.model.ThinkingContent;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
+import io.github.kongweiguang.ja.protocol.AbstractProtocolStreamSession;
 import io.github.kongweiguang.ja.protocol.ProtocolErrorPayload;
 import io.github.kongweiguang.ja.protocol.ProtocolJournalSupport;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
@@ -45,39 +36,21 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
- * Stateful single-connection AG-UI 1.0 {@link WireTranslationSession}.
+ * Stateful single-connection AG-UI 1.0 stream session extending
+ * {@link AbstractProtocolStreamSession}.
  *
- * <p>Enforces AG-UI 1.0 block-pairing, terminal-exclusivity, and fast-model replay invariants:
- * <ul>
- *   <li>Every reasoning block opens and closes with the 5-event envelope ({@code REASONING_START} ->
- *       {@code REASONING_MESSAGE_START} -> {@code REASONING_MESSAGE_CONTENT}* ->
- *       {@code REASONING_MESSAGE_END} -> {@code REASONING_END}).</li>
- *   <li>Every text message opens with {@code TEXT_MESSAGE_START} and closes with
- *       {@code TEXT_MESSAGE_END} before tool calls, step end, reset, or terminal events.</li>
- *   <li>{@code TOOL_CALL_START} includes {@code parentMessageId} only when an assistant text
- *       message actually preceded it in the current turn; it never fabricates unstarted IDs.</li>
- *   <li>{@link AgentEvent.RunPaused} emits an interrupt {@code RUN_FINISHED}, while
- *       {@link AgentEvent.RunOutcomeUnknown} closes open blocks/steps and emits {@code RUN_ERROR}
- *       with code {@code "OUTCOME_UNKNOWN"}.</li>
- *   <li>Fast-model journal replay hydrates persisted messages, runs, and open suspensions via
- *       {@link WireHistoryLookup}.</li>
- * </ul>
+ * <p>Enforces AG-UI 1.0 reasoning/text/tool block pairing, {@code parentMessageId} accuracy,
+ * terminal-exclusivity, and isolated {@code CUSTOM} events for telemetry, gaps, and sub-runs.
  *
  * @author kongweiguang
  */
-final class AgUiStreamSession implements WireTranslationSession {
-    private final WireSessionContext context;
-    private final WireHistoryLookup historyLookup;
-    private final ProtocolStreamOptions options;
-    private final JsonCodec codec;
+final class AgUiStreamSession extends AbstractProtocolStreamSession {
     private final Clock clock;
-
     private boolean runStartedEmitted;
-    private boolean terminalEmitted;
     private int currentTurnIndex;
     private String activeStepName;
     private int draftEpoch;
@@ -85,51 +58,29 @@ final class AgUiStreamSession implements WireTranslationSession {
     private String activeReasoningMessageId;
     private String activeTextMessageId;
     private String lastParentMessageId;
-    private boolean contentEmittedInTurn;
-    private boolean anyContentEmitted;
 
     private final Map<Integer, String> contentIndexToToolCallId = new LinkedHashMap<>();
-    private final Map<Integer, StringBuilder> deferredToolArgsByIndex = new LinkedHashMap<>();
     private final Set<String> openToolCallIds = new LinkedHashSet<>();
     private final Set<String> closedToolCallIds = new LinkedHashSet<>();
     private final Set<String> knownToolCallIds = new LinkedHashSet<>();
     private final Set<String> toolCallArgsEmitted = new LinkedHashSet<>();
-    private final Map<String, SuspensionBatch> pendingSuspensions = new LinkedHashMap<>();
 
-    /**
-     * Creates a stateful AG-UI stream session using the UTC system clock.
-     *
-     * @param context delivery session handshake coordinates
-     * @param options protocol streaming toggles
-     * @param codec JSON serializer for AG-UI event frames
-     */
-    AgUiStreamSession(
-            WireSessionContext context, ProtocolStreamOptions options, JsonCodec codec) {
+    AgUiStreamSession(WireSessionContext context, ProtocolStreamOptions options, JsonCodec codec) {
         this(context, options, codec, Clock.systemUTC());
     }
 
-    /** Creates an AG-UI stream session with an explicit clock for deterministic testing. */
     AgUiStreamSession(
             WireSessionContext context,
             ProtocolStreamOptions options,
             JsonCodec codec,
             Clock clock) {
-        this.context = Objects.requireNonNull(context, "context");
-        this.historyLookup = context.historyLookup();
-        this.options = Objects.requireNonNull(options, "options");
-        this.codec = Objects.requireNonNull(codec, "codec");
+        super(context, options, codec);
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
-    /**
-     * Registers a tool call that was already announced in an earlier connection before suspension
-     * so resumed execution emits {@code TOOL_CALL_RESULT} cleanly without duplicating
-     * {@code TOOL_CALL_START} or {@code TOOL_CALL_END}.
-     *
-     * @param toolCallId provider tool-call identifier to adopt
-     */
+    /** Adopts a tool call announced before suspension so resumed output skips duplicate start/end. */
     void adoptToolCall(String toolCallId) {
-        if (toolCallId == null || toolCallId.isBlank()) {
+        if (isBlank(toolCallId)) {
             return;
         }
         knownToolCallIds.add(toolCallId);
@@ -137,228 +88,54 @@ final class AgUiStreamSession implements WireTranslationSession {
         openToolCallIds.remove(toolCallId);
     }
 
-    /** Emits {@code RUN_STARTED} once at stream open. */
     @Override
-    public List<WireFrame> onOpen() {
-        if (terminalEmitted || runStartedEmitted) {
-            return List.of();
-        }
-        List<WireFrame> frames = new ArrayList<>(1);
-        ensureRunStarted(frames);
-        return frames;
+    protected boolean failOnIncompleteStream() {
+        return true;
     }
 
-    /** Translates one live {@link AgentEvent} into zero, one, or more AG-UI data frames. */
     @Override
-    public List<WireFrame> onLiveEvent(LiveRunEvent liveEvent, long effectiveJournalCursor) {
-        Objects.requireNonNull(liveEvent, "liveEvent");
-        if (terminalEmitted) {
-            return List.of();
-        }
-        List<WireFrame> frames = new ArrayList<>();
-        AgentEvent event = liveEvent.event();
-        switch (event) {
-            case AgentEvent.RunStarted ignored -> ensureRunStarted(frames);
-            case AgentEvent.TurnStarted e -> handleTurnStarted(e, frames);
-            case AgentEvent.ModelCallStarted ignored -> contentEmittedInTurn = false;
-            case AgentEvent.MessageStart e -> {
-                if (e.message() instanceof AssistantMessage) {
-                    contentEmittedInTurn = false;
-                }
-            }
-            case AgentEvent.MessageDelta e -> handleMessageDelta(e, frames);
-            case AgentEvent.MessageEnd e -> handleLiveMessageEnd(e, frames);
-            case AgentEvent.DraftReset ignored -> handleDraftReset(frames);
-            case AgentEvent.ToolExecutionStart e -> handleToolExecutionStart(e);
-            case AgentEvent.ToolExecutionEnd e -> handleToolExecutionEnd(e, frames);
-            case AgentEvent.TurnEnd ignored -> handleTurnEnd(frames);
-            case AgentEvent.SuspensionOpened e -> pendingSuspensions.put(e.batch().batchId(), e.batch());
-            case AgentEvent.RunResumed ignored -> pendingSuspensions.clear();
-            case AgentEvent.RunSuspended e -> {
-                if (ProtocolJournalSupport.isActiveWaitEvent(
-                        RunState.SUSPENDED, e.batchId(), effectiveJournalCursor, historyLookup)) {
-                    handleRunSuspended(e, frames);
-                } else {
-                    pendingSuspensions.remove(e.batchId());
-                }
-            }
-            case AgentEvent.RunPaused e -> {
-                if (ProtocolJournalSupport.isActiveWaitEvent(
-                        RunState.PAUSED, null, effectiveJournalCursor, historyLookup)) {
-                    handleRunPaused(e.reason(), frames);
-                }
-            }
-            case AgentEvent.RunOutcomeUnknown e -> handleRunOutcomeUnknown(
-                    "Run outcome unknown for batch " + e.batchId(), frames);
-            case AgentEvent.ModelCallEnded e -> handleModelCallEnded(e, frames);
-            case AgentEvent.GuardrailTriggered e -> handleGuardrailTriggered(e, frames);
-            case AgentEvent.LoopGuardTriggered e -> handleLoopGuardTriggered(e, frames);
-            case AgentEvent.SubRunEventForwarded e -> handleSubRunEventForwarded(e, frames);
-            case AgentEvent.SubRunEnded e -> handleSubRunEnded(e, frames);
-            case AgentEvent.RunCompleted e -> handleLiveRunCompleted(e, frames);
-            case AgentEvent.RunFailed e -> handleRunFailed(e, frames);
-            default -> {
-                // Other lifecycle milestones have no direct AG-UI wire representation.
-            }
-        }
-        return frames;
-    }
-
-    /** Translates durable journal replay milestones, hydrating persisted messages and suspensions. */
-    @Override
-    public List<WireFrame> onReplayedJournal(JournalEvent journalEvent, long streamEpoch) {
-        Objects.requireNonNull(journalEvent, "journalEvent");
-        if (terminalEmitted) {
-            return List.of();
-        }
-        List<WireFrame> frames = new ArrayList<>();
-        switch (journalEvent.eventType()) {
-            case "run.started" -> ensureRunStarted(frames);
-            case "turn.started", "model.call_started" -> {
-                contentEmittedInTurn = false;
-                lastParentMessageId = null;
-            }
-            case "draft.reset" -> handleDraftReset(frames);
-            case "message.end" -> replayMessageEnd(journalEvent, frames);
-            case "tool.execution_end" -> replayToolExecutionEnd(journalEvent.payload(), frames);
-            case "suspension.opened" -> ProtocolJournalSupport
-                    .hydrateMatchingOpenSuspension(journalEvent, historyLookup)
-                    .ifPresent(batch -> pendingSuspensions.put(batch.batchId(), batch));
-            case "run.resumed" -> pendingSuspensions.clear();
-            case "run.suspended" -> {
-                if (ProtocolJournalSupport.isActiveWaitEvent(
-                        RunState.SUSPENDED,
-                        journalEvent.payload().getString("batchId"),
-                        journalEvent.cursor(),
-                        historyLookup)) {
-                    replayRunSuspended(journalEvent.payload(), frames);
-                } else {
-                    pendingSuspensions.clear();
-                }
-            }
-            case "run.paused" -> {
-                if (ProtocolJournalSupport.isActiveWaitEvent(
-                        RunState.PAUSED, null, journalEvent.cursor(), historyLookup)) {
-                    handleRunPaused(journalEvent.payload().getString("reason"), frames);
-                }
-            }
-            case "run.outcome_unknown" -> handleRunOutcomeUnknown(
-                    ProtocolJournalSupport.reconstructOutcomeUnknown(journalEvent).getMessage(),
-                    frames);
-            case "run.completed" -> replayRunCompleted(frames);
-            case "run.failed", "run.cancelled" -> replayRunFailed(journalEvent, frames);
-            default -> {
-                // Non-terminal journal entries outside tool results and run terminals are ignored.
-            }
-        }
-        return frames;
-    }
-
-    /** Emits an isolated {@code CUSTOM} gap notification without disturbing open message blocks. */
-    @Override
-    public List<WireFrame> onGap(
-            RunKey runKey, long expectedCursor, long highWatermark, String reason) {
-        if (terminalEmitted) {
+    public List<WireFrame> onGap(RunKey runKey, long expectedCursor, long highWatermark, String reason) {
+        if (isTerminated()) {
             return List.of();
         }
         List<WireFrame> frames = new ArrayList<>(2);
-        ensureRunStarted(frames);
-        JsonObject value = JsonObject.builder()
-                .put("expectedCursor", expectedCursor)
-                .put("highWatermark", highWatermark)
-                .put("reason", ProtocolJournalSupport.sanitizeDiagnostic(
-                        reason == null ? "gap_detected" : reason))
-                .build();
-        frames.add(customFrame("ja.stream_gap", value));
+        ensureStarted(frames);
+        frames.add(customFrame("ja.stream_gap", buildGapPayload(expectedCursor, highWatermark, reason)));
         return frames;
     }
 
-    /** Emits a standard SSE comment keep-alive frame. */
     @Override
-    public List<WireFrame> onHeartbeat() {
-        if (terminalEmitted) {
-            return List.of();
-        }
-        return List.of(WireFrame.comment("keep-alive"));
-    }
-
-    /**
-     * Closes any remaining open blocks and emits a single terminal {@code RUN_FINISHED} or
-     * {@code RUN_ERROR} if no terminal event has been emitted yet.
-     */
-    @Override
-    public List<WireFrame> onComplete(WireCompletionContext completionContext) {
-        Objects.requireNonNull(completionContext, "completionContext");
-        if (terminalEmitted) {
-            return List.of();
-        }
-        List<WireFrame> frames = new ArrayList<>();
-        ensureRunStarted(frames);
-        closeAllOpenBlocksAndStep(frames);
-        RunState state = completionContext.terminalOrWaitState();
-        if (state == RunState.OUTCOME_UNKNOWN) {
-            emitRunError("Run outcome unknown", "OUTCOME_UNKNOWN", frames);
-        } else if (state == RunState.PAUSED) {
-            emitRunFinished(buildPausedOutcome(null), frames);
-        } else if (state == RunState.SUSPENDED) {
-            SuspensionBatch batch = historyLookup.findOpenSuspension().orElse(null);
-            String batchId = batch != null ? batch.batchId() : "suspended";
-            emitRunFinished(buildInterruptOutcome(batchId, batch), frames);
-        } else if (!completionContext.completedCleanly()
-                || state == RunState.FAILED
-                || state == RunState.CANCELLED) {
-            if (state == RunState.FAILED || state == RunState.CANCELLED) {
-                JaException failure =
-                        ProtocolJournalSupport.reconstructFailureFromRun(state, historyLookup);
-                ProtocolErrorPayload payload = ProtocolErrorPayload.from(failure);
-                emitRunError(payload.message(), payload.errorCode(), frames);
-            } else {
-                emitRunError("Stream ended unexpectedly", JaErrorCode.INTERNAL_ERROR.code(), frames);
-            }
-        } else {
-            emitRunFinished(JsonObject.builder().put("type", "success").build(), frames);
-        }
-        return frames;
-    }
-
-    /**
-     * Closes all open blocks and steps before emitting {@code RUN_ERROR}, ensuring strictly
-     * mutually exclusive terminal framing.
-     */
-    @Override
-    public List<WireFrame> onError(Throwable error) {
-        if (terminalEmitted) {
-            return List.of();
-        }
-        List<WireFrame> frames = new ArrayList<>();
-        ensureRunStarted(frames);
-        closeAllOpenBlocksAndStep(frames);
-        ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
-        emitRunError(payload.message(), payload.errorCode(), frames);
-        return frames;
-    }
-
-    /** Opens a new AG-UI step for the turn after cleanly closing any prior open blocks or step. */
-    private void handleTurnStarted(AgentEvent.TurnStarted event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    protected void handleTurnStarted(AgentEvent.TurnStarted event, List<WireFrame> frames) {
+        ensureStarted(frames);
         closeAllOpenBlocksAndStep(frames);
         contentIndexToToolCallId.clear();
-        deferredToolArgsByIndex.clear();
+        deferredToolCalls().clear();
         lastParentMessageId = null;
-        contentEmittedInTurn = false;
+        resetContentEmittedInTurn();
         currentTurnIndex = event.turnIndex();
         activeStepName = "turn-" + event.turnIndex();
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "STEP_STARTED")
-                .put("stepName", activeStepName)
-                .put("timestamp", nowMillis())
-                .build()));
+        frames.add(eventFrame("STEP_STARTED", b -> b.put("stepName", activeStepName)));
     }
 
-    /** Translates streaming model deltas into paired AG-UI reasoning, text, and tool events. */
-    private void handleMessageDelta(AgentEvent.MessageDelta event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        AssistantMessageEvent delta = event.delta();
+    @Override
+    protected void handleModelCallStarted(List<WireFrame> frames) {
+        resetContentEmittedInTurn();
+    }
+
+    @Override
+    protected void handleAssistantMessageStart(List<WireFrame> frames) {
+        resetContentEmittedInTurn();
+    }
+
+    @Override
+    protected void handleReplayedTurnOrCallStarted(List<WireFrame> frames) {
+        resetContentEmittedInTurn();
+        lastParentMessageId = null;
+    }
+
+    @Override
+    protected void handleAssistantDelta(AssistantMessageEvent delta, List<WireFrame> frames) {
+        ensureStarted(frames);
         switch (delta) {
             case AssistantMessageEvent.ThinkingDelta td -> handleThinkingDelta(td, frames);
             case AssistantMessageEvent.ThinkingEnd ignored -> closeOpenReasoning(frames);
@@ -375,288 +152,90 @@ final class AgUiStreamSession implements WireTranslationSession {
         }
     }
 
-    /** Backfills full assistant blocks if live {@code MessageEnd} arrives without prior deltas. */
-    private void handleLiveMessageEnd(AgentEvent.MessageEnd event, List<WireFrame> frames) {
-        if (contentEmittedInTurn || !(event.message() instanceof AssistantMessage assistant)) {
-            return;
-        }
-        emitAssistantMessageBlocks(assistant, frames);
-    }
-
-    /** Opens the 5-event modern AG-UI reasoning envelope lazily and emits reasoning content. */
-    private void handleThinkingDelta(
-            AssistantMessageEvent.ThinkingDelta delta, List<WireFrame> frames) {
-        if (!options.includeReasoning() || delta.delta().isEmpty()) {
-            return;
-        }
-        closeOpenText(frames);
-        if (activeReasoningMessageId == null) {
-            activeReasoningMessageId = nextMessageId("rsn");
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "REASONING_START")
-                    .put("messageId", activeReasoningMessageId)
-                    .put("timestamp", nowMillis())
-                    .build()));
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "REASONING_MESSAGE_START")
-                    .put("messageId", activeReasoningMessageId)
-                    .put("role", "reasoning")
-                    .put("timestamp", nowMillis())
-                    .build()));
-        }
-        contentEmittedInTurn = true;
-        anyContentEmitted = true;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "REASONING_MESSAGE_CONTENT")
-                .put("messageId", activeReasoningMessageId)
-                .put("delta", delta.delta())
-                .put("timestamp", nowMillis())
-                .build()));
-    }
-
-    /** Opens an assistant text message lazily after closing any open reasoning block. */
-    private void handleTextDelta(AssistantMessageEvent.TextDelta delta, List<WireFrame> frames) {
-        if (delta.delta().isEmpty()) {
-            return;
-        }
-        closeOpenReasoning(frames);
-        if (activeTextMessageId == null) {
-            activeTextMessageId = nextMessageId("msg");
-            lastParentMessageId = activeTextMessageId;
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "TEXT_MESSAGE_START")
-                    .put("messageId", activeTextMessageId)
-                    .put("role", "assistant")
-                    .put("timestamp", nowMillis())
-                    .build()));
-        }
-        contentEmittedInTurn = true;
-        anyContentEmitted = true;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "TEXT_MESSAGE_CONTENT")
-                .put("messageId", activeTextMessageId)
-                .put("delta", delta.delta())
-                .put("timestamp", nowMillis())
-                .build()));
-    }
-
-    /** Closes open reasoning/text blocks and emits {@code TOOL_CALL_START} once per call id. */
-    private void handleToolCallStart(
-            AssistantMessageEvent.ToolCallStart start, List<WireFrame> frames) {
-        closeOpenReasoning(frames);
-        closeOpenText(frames);
-        if (start.toolCallId() == null || start.toolCallId().isBlank()
-                || start.toolName() == null || start.toolName().isBlank()) {
-            deferredToolArgsByIndex.computeIfAbsent(
-                    start.contentIndex(), ignored -> new StringBuilder());
-            return;
-        }
-        contentIndexToToolCallId.put(start.contentIndex(), start.toolCallId());
-        ensureToolCallStarted(start.toolCallId(), start.toolName(), frames);
-    }
-
-    /** Ensures {@code TOOL_CALL_START} was emitted before emitting {@code TOOL_CALL_ARGS}. */
-    private void handleToolCallDelta(
-            AssistantMessageEvent.ToolCallDelta delta, List<WireFrame> frames) {
-        closeOpenReasoning(frames);
-        closeOpenText(frames);
-        ToolCall resolved = resolveToolCallAt(delta.partial().content(), delta.contentIndex());
-        String toolCallId = contentIndexToToolCallId.get(delta.contentIndex());
-        String toolName = resolved == null ? "tool" : resolved.name();
-        if (toolCallId == null) {
-            if (resolved == null || resolved.id() == null || resolved.id().isBlank()) {
-                if (!delta.delta().isEmpty()) {
-                    deferredToolArgsByIndex.computeIfAbsent(
-                            delta.contentIndex(), ignored -> new StringBuilder()).append(delta.delta());
-                }
-                return;
-            }
-            toolCallId = resolved.id();
-            contentIndexToToolCallId.put(delta.contentIndex(), toolCallId);
-        }
-        ensureToolCallStarted(toolCallId, toolName, frames);
-        StringBuilder deferred = deferredToolArgsByIndex.remove(delta.contentIndex());
-        if (deferred != null && !deferred.isEmpty()) {
-            toolCallArgsEmitted.add(toolCallId);
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "TOOL_CALL_ARGS")
-                    .put("toolCallId", toolCallId)
-                    .put("delta", deferred.toString())
-                    .put("timestamp", nowMillis())
-                    .build()));
-        }
-        if (!delta.delta().isEmpty()) {
-            toolCallArgsEmitted.add(toolCallId);
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "TOOL_CALL_ARGS")
-                    .put("toolCallId", toolCallId)
-                    .put("delta", delta.delta())
-                    .put("timestamp", nowMillis())
-                    .build()));
-        }
-    }
-
-    /** Closes a streamed tool call once, synthesizing start/args if deltas were skipped. */
-    private void handleToolCallEnd(
-            AssistantMessageEvent.ToolCallEnd end, List<WireFrame> frames) {
-        ToolCall toolCall = end.toolCall();
-        StringBuilder deferred = deferredToolArgsByIndex.remove(end.contentIndex());
-        contentIndexToToolCallId.put(end.contentIndex(), toolCall.id());
-        if (!knownToolCallIds.contains(toolCall.id())) {
-            closeOpenReasoning(frames);
-            closeOpenText(frames);
-            ensureToolCallStarted(toolCall.id(), toolCall.name(), frames);
-        }
-        if (!closedToolCallIds.contains(toolCall.id()) && !toolCallArgsEmitted.contains(toolCall.id())) {
-            String args = deferred != null && !deferred.isEmpty()
-                    ? deferred.toString()
-                    : (!toolCall.arguments().fields().isEmpty() ? codec.toJson(toolCall.arguments()) : null);
-            if (args != null) {
-                toolCallArgsEmitted.add(toolCall.id());
-                frames.add(eventFrame(JsonObject.builder()
-                        .put("type", "TOOL_CALL_ARGS")
-                        .put("toolCallId", toolCall.id())
-                        .put("delta", args)
-                        .put("timestamp", nowMillis())
-                        .build()));
-            }
-        }
-        closeToolCall(toolCall.id(), frames);
-    }
-
-    /**
-     * Closes every currently open block and increments {@link #draftEpoch} so retry attempts emit
-     * globally distinct message IDs without colliding with discarded drafts.
-     */
-    private void handleDraftReset(List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    @Override
+    protected void handleDraftReset(List<WireFrame> frames) {
+        ensureStarted(frames);
         closeOpenBlocks(frames);
         contentIndexToToolCallId.clear();
-        deferredToolArgsByIndex.clear();
+        deferredToolCalls().clear();
         draftEpoch++;
         lastParentMessageId = null;
-        contentEmittedInTurn = false;
+        resetContentEmittedInTurn();
     }
 
-    /** Adopts resumed tool calls that started executing without streaming deltas on this stream. */
-    private void handleToolExecutionStart(AgentEvent.ToolExecutionStart event) {
+    @Override
+    protected void handleToolExecutionStart(AgentEvent.ToolExecutionStart event, List<WireFrame> frames) {
         if (!knownToolCallIds.contains(event.toolCallId())) {
             adoptToolCall(event.toolCallId());
         }
     }
 
-    /** Ensures {@code TOOL_CALL_END} if still open and emits {@code TOOL_CALL_RESULT}. */
-    private void handleToolExecutionEnd(
-            AgentEvent.ToolExecutionEnd event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        closeOpenReasoning(frames);
-        closeOpenText(frames);
-        String toolCallId = event.toolCallId();
-        if (openToolCallIds.contains(toolCallId)) {
-            closeToolCall(toolCallId, frames);
-        } else if (!knownToolCallIds.contains(toolCallId)) {
-            adoptToolCall(toolCallId);
+    @Override
+    protected void handleToolExecutionEnd(AgentEvent.ToolExecutionEnd event, List<WireFrame> frames) {
+        emitToolResultFrame(event.toolCallId(), renderToolResultText(event.result()), frames);
+    }
+
+    @Override
+    protected void handleReplayedToolExecutionEnd(JsonObject payload, List<WireFrame> frames) {
+        String toolCallId = payload.getString("toolCallId");
+        if (!isBlank(toolCallId)) {
+            emitToolResultFrame(toolCallId, renderReplayedToolText(payload.getObject("result"), true), frames);
         }
-        emitToolCallResult(toolCallId, renderToolResultText(event.result()), frames);
     }
 
-    /** Closes open blocks and finishes the currently open turn step. */
-    private void handleTurnEnd(List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        closeOpenBlocks(frames);
-        closeOpenStep(frames);
-    }
-
-    /** Closes open blocks/steps and emits a {@code RUN_FINISHED} interrupt envelope. */
-    private void handleRunSuspended(AgentEvent.RunSuspended event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    @Override
+    protected void handleTurnEnd(AgentEvent.TurnEnd event, List<WireFrame> frames) {
+        ensureStarted(frames);
         closeAllOpenBlocksAndStep(frames);
-        SuspensionBatch batch = pendingSuspensions.remove(event.batchId());
-        if (batch == null) {
-            batch = historyLookup.findOpenSuspension().orElse(null);
-        }
-        JsonObject outcome = buildInterruptOutcome(event.batchId(), batch);
-        emitRunFinished(outcome, frames);
     }
 
-    /** Closes open blocks/steps and emits a {@code RUN_FINISHED} paused-interrupt envelope. */
-    private void handleRunPaused(String reason, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        closeAllOpenBlocksAndStep(frames);
-        emitRunFinished(buildPausedOutcome(reason), frames);
-    }
-
-    /** Closes open blocks/steps and emits {@code RUN_ERROR} with {@code code="OUTCOME_UNKNOWN"}. */
-    private void handleRunOutcomeUnknown(String message, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        closeAllOpenBlocksAndStep(frames);
-        String safe = (message == null || message.isBlank())
-                ? "Run outcome unknown"
-                : ProtocolJournalSupport.sanitizeDiagnostic(message);
-        emitRunError(safe, "OUTCOME_UNKNOWN", frames);
-    }
-
-    /** Emits usage telemetry as an isolated {@code CUSTOM} event when enabled. */
-    private void handleModelCallEnded(AgentEvent.ModelCallEnded event, List<WireFrame> frames) {
-        if (!options.includeUsage() || event.usage() == null) {
+    @Override
+    protected void handleModelCallEnded(AgentEvent.ModelCallEnded event, List<WireFrame> frames) {
+        if (!includeUsage() || event.usage() == null) {
             return;
         }
-        ensureRunStarted(frames);
+        ensureStarted(frames);
         Usage usage = event.usage();
-        JsonObject value = JsonObject.builder()
-                .put("turnIndex", event.turnIndex())
-                .put("model", event.model().model())
-                .put("inputTokens", usage.inputTokens())
-                .put("outputTokens", usage.outputTokens())
-                .put("cacheReadTokens", usage.cacheReadTokens())
-                .put("cacheWriteTokens", usage.cacheWriteTokens())
-                .put("reasoningTokens", usage.reasoningTokens())
-                .put("totalTokens", usage.totalTokens())
-                .build();
-        frames.add(customFrame("ja.usage", value));
+        frames.add(customFrame("ja.usage", JsonObject.builder()
+                .put("turnIndex", event.turnIndex()).put("model", event.model().model())
+                .put("inputTokens", usage.inputTokens()).put("outputTokens", usage.outputTokens())
+                .put("cacheReadTokens", usage.cacheReadTokens()).put("cacheWriteTokens", usage.cacheWriteTokens())
+                .put("reasoningTokens", usage.reasoningTokens()).put("totalTokens", usage.totalTokens())
+                .build()));
     }
 
-    /** Emits guardrail intervention details as an isolated {@code CUSTOM} event. */
-    private void handleGuardrailTriggered(
-            AgentEvent.GuardrailTriggered event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        JsonObject value = JsonObject.builder()
-                .put("stage", event.stage())
-                .put("guardrailName", event.guardrailName())
-                .put("action", event.action())
+    @Override
+    protected void handleGuardrailTriggered(AgentEvent.GuardrailTriggered event, List<WireFrame> frames) {
+        ensureStarted(frames);
+        frames.add(customFrame("ja.guardrail", JsonObject.builder()
+                .put("stage", event.stage()).put("guardrailName", event.guardrailName())
+                .put("action", event.action()).put("reason", ProtocolJournalSupport.sanitizeDiagnostic(event.reason()))
+                .build()));
+    }
+
+    @Override
+    protected void handleLoopGuardTriggered(AgentEvent.LoopGuardTriggered event, List<WireFrame> frames) {
+        ensureStarted(frames);
+        frames.add(customFrame("ja.loop_guard", JsonObject.builder()
+                .put("turnIndex", event.turnIndex()).put("action", event.action())
                 .put("reason", ProtocolJournalSupport.sanitizeDiagnostic(event.reason()))
-                .build();
-        frames.add(customFrame("ja.guardrail", value));
+                .build()));
     }
 
-    /** Emits loop-guard intervention details as an isolated {@code CUSTOM} event. */
-    private void handleLoopGuardTriggered(
-            AgentEvent.LoopGuardTriggered event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        JsonObject value = JsonObject.builder()
-                .put("turnIndex", event.turnIndex())
-                .put("action", event.action())
-                .put("reason", ProtocolJournalSupport.sanitizeDiagnostic(event.reason()))
-                .build();
-        frames.add(customFrame("ja.loop_guard", value));
-    }
-
-    /** Forwards child run progress strictly inside {@code CUSTOM} to isolate parent stream state. */
-    private void handleSubRunEventForwarded(
-            AgentEvent.SubRunEventForwarded event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        JsonObject value = JsonObject.builder()
+    @Override
+    protected void handleSubRunEventForwarded(AgentEvent.SubRunEventForwarded event, List<WireFrame> frames) {
+        ensureStarted(frames);
+        frames.add(customFrame("ja.subrun", JsonObject.builder()
                 .put("childRunId", event.childRunKey().runId())
                 .put("childSessionId", event.childRunKey().sessionId())
                 .put("childEventType", event.childEventType())
                 .put("summaryPayload", ProtocolJournalSupport.sanitizeJsonObject(event.summaryPayload()))
-                .build();
-        frames.add(customFrame("ja.subrun", value));
+                .build()));
     }
 
-    /** Emits child run termination inside {@code CUSTOM} without disturbing parent blocks. */
-    private void handleSubRunEnded(AgentEvent.SubRunEnded event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    @Override
+    protected void handleSubRunEnded(AgentEvent.SubRunEnded event, List<WireFrame> frames) {
+        ensureStarted(frames);
         JsonObject.Builder value = JsonObject.builder()
                 .put("childRunId", event.childRunKey().runId())
                 .put("childSessionId", event.childRunKey().sessionId())
@@ -667,158 +246,176 @@ final class AgUiStreamSession implements WireTranslationSession {
         frames.add(customFrame("ja.subrun", value.build()));
     }
 
-    /** Backfills final message if no content was emitted, then emits terminal {@code RUN_FINISHED}. */
-    private void handleLiveRunCompleted(AgentEvent.RunCompleted event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        if (!anyContentEmitted) {
-            AssistantMessage finalMessage = event.result().finalMessage();
-            if (finalMessage != null && !finalMessage.content().isEmpty()) {
-                emitAssistantMessageBlocks(finalMessage, frames);
-            } else if (event.result().value() != null) {
-                String fallback = String.valueOf(event.result().value());
-                if (!fallback.isEmpty()) {
-                    emitCompleteTextBlock(fallback, frames);
-                }
-            }
+    @Override
+    protected void handleRunSuspended(String batchId, List<WireFrame> frames) {
+        String effectiveBatchId = isBlank(batchId) ? "suspended" : batchId;
+        ensureStarted(frames);
+        closeAllOpenBlocksAndStep(frames);
+        SuspensionBatch batch = takeOpenSuspension(effectiveBatchId);
+        if (batch != null && "suspended".equals(effectiveBatchId)) {
+            effectiveBatchId = batch.batchId();
         }
-        handleRunCompleted(frames);
+        emitRunFinished(buildInterruptOutcome(effectiveBatchId, batch), frames);
     }
 
-    /** Closes open blocks/steps and emits terminal {@code RUN_FINISHED} with success outcome. */
-    private void handleRunCompleted(List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    @Override
+    protected void handleRunPaused(String actor, String reason, List<WireFrame> frames) {
+        ensureStarted(frames);
+        closeAllOpenBlocksAndStep(frames);
+        emitRunFinished(buildPausedOutcome(reason), frames);
+    }
+
+    @Override
+    protected void handleRunOutcomeUnknown(String message, List<WireFrame> frames) {
+        ensureStarted(frames);
+        closeAllOpenBlocksAndStep(frames);
+        String safe = isBlank(message) ? "Run outcome unknown" : ProtocolJournalSupport.sanitizeDiagnostic(message);
+        emitRunError(safe, "OUTCOME_UNKNOWN", frames);
+    }
+
+    @Override
+    protected void prepareCompletedStream(List<WireFrame> frames) {
+        ensureStarted(frames);
+    }
+
+    @Override
+    protected void finishCompletedStream(List<WireFrame> frames) {
+        ensureStarted(frames);
         closeAllOpenBlocksAndStep(frames);
         emitRunFinished(JsonObject.builder().put("type", "success").build(), frames);
     }
 
-    /** Closes open blocks/steps and emits terminal {@code RUN_ERROR} using {@code message}/{@code code}. */
-    private void handleRunFailed(AgentEvent.RunFailed event, List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    @Override
+    protected void handleTerminalError(Throwable error, RunState terminalState, List<WireFrame> frames) {
+        ensureStarted(frames);
         closeAllOpenBlocksAndStep(frames);
-        ProtocolErrorPayload payload = ProtocolErrorPayload.from(event.error());
+        ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
         emitRunError(payload.message(), payload.errorCode(), frames);
     }
 
-    /** Hydrates a replayed {@code message.end} milestone via {@link WireHistoryLookup}. */
-    private void replayMessageEnd(JournalEvent journalEvent, List<WireFrame> frames) {
-        if (contentEmittedInTurn) {
-            return;
-        }
-        Optional<AssistantMessage> hydrated =
-                ProtocolJournalSupport.hydrateAssistantMessage(journalEvent, historyLookup);
-        if (hydrated.isPresent()) {
-            emitAssistantMessageBlocks(hydrated.get(), frames);
-        }
-    }
-
-    /** Hydrates final message when replaying {@code run.completed} if nothing was emitted yet. */
-    private void replayRunCompleted(List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        if (!anyContentEmitted) {
-            Optional<StoredRun> storedRun = historyLookup.findRun();
-            if (storedRun.isPresent()) {
-                ProtocolJournalSupport.hydrateFinalAssistantMessage(storedRun.get(), historyLookup)
-                        .ifPresent(assistant -> emitAssistantMessageBlocks(assistant, frames));
-            }
-        }
-        handleRunCompleted(frames);
-    }
-
-    /** Emits paired AG-UI events for all content blocks in an authoritative {@link AssistantMessage}. */
-    private void emitAssistantMessageBlocks(AssistantMessage assistant, List<WireFrame> frames) {
-        ensureRunStarted(frames);
+    @Override
+    protected void emitAssistantMessageBlocks(AssistantMessage assistant, List<WireFrame> frames) {
+        ensureStarted(frames);
         for (ContentBlock block : assistant.content()) {
             if (block instanceof ThinkingContent thinking) {
-                if (options.includeReasoning()
-                        && !thinking.redacted()
-                        && !thinking.thinking().isEmpty()) {
-                    emitCompleteReasoningBlock(thinking.thinking(), frames);
+                if (includeReasoning() && !thinking.redacted() && !thinking.thinking().isEmpty()) {
+                    closeOpenText(frames);
+                    closeOpenReasoning(frames);
+                    openReasoning(frames);
+                    emitReasoningContent(thinking.thinking(), frames);
+                    closeOpenReasoning(frames);
                 }
-            } else if (block instanceof TextContent text) {
-                if (!text.text().isEmpty()) {
-                    emitCompleteTextBlock(text.text(), frames);
-                }
+            } else if (block instanceof TextContent text && !text.text().isEmpty()) {
+                emitFallbackText(text.text(), frames);
             } else if (block instanceof ToolCall call) {
-                emitCompleteToolCallBlock(call.id(), call.name(), call.arguments(), frames);
+                closeOpenReasoning(frames);
+                closeOpenText(frames);
+                ensureToolCallStarted(call.id(), call.name(), frames);
+                if (call.arguments() != null && !call.arguments().fields().isEmpty()) {
+                    emitToolArgs(call.id(), toJson(call.arguments()), frames);
+                }
+                closeToolCall(call.id(), frames);
             }
         }
     }
 
-    /** Emits a complete 5-event reasoning block for a hydrated thinking snapshot. */
-    private void emitCompleteReasoningBlock(String thinking, List<WireFrame> frames) {
-        closeOpenText(frames);
-        closeOpenReasoning(frames);
-        activeReasoningMessageId = nextMessageId("rsn");
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "REASONING_START")
-                .put("messageId", activeReasoningMessageId)
-                .put("timestamp", nowMillis())
-                .build()));
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "REASONING_MESSAGE_START")
-                .put("messageId", activeReasoningMessageId)
-                .put("role", "reasoning")
-                .put("timestamp", nowMillis())
-                .build()));
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "REASONING_MESSAGE_CONTENT")
-                .put("messageId", activeReasoningMessageId)
-                .put("delta", thinking)
-                .put("timestamp", nowMillis())
-                .build()));
-        contentEmittedInTurn = true;
-        anyContentEmitted = true;
-        closeOpenReasoning(frames);
-    }
-
-    /** Emits a complete paired text message block for a hydrated text snapshot. */
-    private void emitCompleteTextBlock(String text, List<WireFrame> frames) {
+    @Override
+    protected void emitFallbackText(String text, List<WireFrame> frames) {
         closeOpenReasoning(frames);
         closeOpenText(frames);
-        activeTextMessageId = nextMessageId("msg");
-        lastParentMessageId = activeTextMessageId;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "TEXT_MESSAGE_START")
-                .put("messageId", activeTextMessageId)
-                .put("role", "assistant")
-                .put("timestamp", nowMillis())
-                .build()));
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "TEXT_MESSAGE_CONTENT")
-                .put("messageId", activeTextMessageId)
-                .put("delta", text)
-                .put("timestamp", nowMillis())
-                .build()));
-        contentEmittedInTurn = true;
-        anyContentEmitted = true;
+        openText(frames);
+        emitTextContent(text, frames);
         closeOpenText(frames);
     }
 
-    /** Emits a complete paired tool call block for a hydrated tool call snapshot. */
-    private void emitCompleteToolCallBlock(
-            String toolCallId, String toolName, JsonObject arguments, List<WireFrame> frames) {
-        closeOpenReasoning(frames);
-        closeOpenText(frames);
-        ensureToolCallStarted(toolCallId, toolName, frames);
-        if (arguments != null && !arguments.fields().isEmpty()) {
-            toolCallArgsEmitted.add(toolCallId);
-            frames.add(eventFrame(JsonObject.builder()
-                    .put("type", "TOOL_CALL_ARGS")
-                    .put("toolCallId", toolCallId)
-                    .put("delta", codec.toJson(arguments))
-                    .put("timestamp", nowMillis())
-                    .build()));
-        }
-        closeToolCall(toolCallId, frames);
-    }
-
-    /** Replays a persisted {@code tool.execution_end} journal entry into {@code TOOL_CALL_RESULT}. */
-    private void replayToolExecutionEnd(JsonObject payload, List<WireFrame> frames) {
-        String toolCallId = payload.getString("toolCallId");
-        if (toolCallId == null || toolCallId.isBlank()) {
+    @Override
+    protected void ensureStarted(List<WireFrame> frames) {
+        if (runStartedEmitted) {
             return;
         }
-        ensureRunStarted(frames);
+        runStartedEmitted = true;
+        frames.add(eventFrame("RUN_STARTED", b -> b
+                .put("threadId", runKey().sessionId()).put("runId", runKey().runId())));
+    }
+
+    private void handleThinkingDelta(AssistantMessageEvent.ThinkingDelta delta, List<WireFrame> frames) {
+        if (!includeReasoning() || delta.delta().isEmpty()) {
+            return;
+        }
+        closeOpenText(frames);
+        if (activeReasoningMessageId == null) {
+            openReasoning(frames);
+        }
+        emitReasoningContent(delta.delta(), frames);
+    }
+
+    private void handleTextDelta(AssistantMessageEvent.TextDelta delta, List<WireFrame> frames) {
+        if (delta.delta().isEmpty()) {
+            return;
+        }
+        closeOpenReasoning(frames);
+        if (activeTextMessageId == null) {
+            openText(frames);
+        }
+        emitTextContent(delta.delta(), frames);
+    }
+
+    private void handleToolCallStart(AssistantMessageEvent.ToolCallStart start, List<WireFrame> frames) {
+        closeOpenReasoning(frames);
+        closeOpenText(frames);
+        if (isBlank(start.toolCallId()) || isBlank(start.toolName())) {
+            deferredToolCalls().deferIfAbsent(start.contentIndex());
+            return;
+        }
+        contentIndexToToolCallId.put(start.contentIndex(), start.toolCallId());
+        ensureToolCallStarted(start.toolCallId(), start.toolName(), frames);
+    }
+
+    private void handleToolCallDelta(AssistantMessageEvent.ToolCallDelta delta, List<WireFrame> frames) {
+        closeOpenReasoning(frames);
+        closeOpenText(frames);
+        ToolCall resolved = resolveToolCallAt(delta.partial().content(), delta.contentIndex());
+        String toolCallId = contentIndexToToolCallId.get(delta.contentIndex());
+        if (toolCallId == null) {
+            if (resolved == null || isBlank(resolved.id())) {
+                deferredToolCalls().appendDelta(delta.contentIndex(), delta.delta());
+                return;
+            }
+            toolCallId = resolved.id();
+            contentIndexToToolCallId.put(delta.contentIndex(), toolCallId);
+        }
+        ensureToolCallStarted(toolCallId, resolved == null ? "tool" : resolved.name(), frames);
+        String deferred = deferredToolCalls().consumeArgs(delta.contentIndex());
+        if (deferred != null) {
+            emitToolArgs(toolCallId, deferred, frames);
+        }
+        if (!delta.delta().isEmpty()) {
+            emitToolArgs(toolCallId, delta.delta(), frames);
+        }
+    }
+
+    private void handleToolCallEnd(AssistantMessageEvent.ToolCallEnd end, List<WireFrame> frames) {
+        ToolCall toolCall = end.toolCall();
+        String deferred = deferredToolCalls().consumeArgs(end.contentIndex());
+        contentIndexToToolCallId.put(end.contentIndex(), toolCall.id());
+        if (!knownToolCallIds.contains(toolCall.id())) {
+            closeOpenReasoning(frames);
+            closeOpenText(frames);
+            ensureToolCallStarted(toolCall.id(), toolCall.name(), frames);
+        }
+        if (!closedToolCallIds.contains(toolCall.id()) && !toolCallArgsEmitted.contains(toolCall.id())) {
+            String args = deferred != null
+                    ? deferred
+                    : (!toolCall.arguments().fields().isEmpty() ? toJson(toolCall.arguments()) : null);
+            if (args != null) {
+                emitToolArgs(toolCall.id(), args, frames);
+            }
+        }
+        closeToolCall(toolCall.id(), frames);
+    }
+
+    private void emitToolResultFrame(String toolCallId, String renderedContent, List<WireFrame> frames) {
+        ensureStarted(frames);
         closeOpenReasoning(frames);
         closeOpenText(frames);
         if (openToolCallIds.contains(toolCallId)) {
@@ -826,352 +423,181 @@ final class AgUiStreamSession implements WireTranslationSession {
         } else if (!knownToolCallIds.contains(toolCallId)) {
             adoptToolCall(toolCallId);
         }
-        JsonObject resultObj = payload.getObject("result");
-        String rendered = renderReplayedToolResult(resultObj);
-        emitToolCallResult(toolCallId, rendered, frames);
+        frames.add(eventFrame("TOOL_CALL_RESULT", b -> b
+                .put("toolCallId", toolCallId).put("content", renderedContent)
+                .put("role", "tool").put("messageId", "tool-res-" + toolCallId)));
     }
 
-    /** Replays a persisted {@code run.suspended} journal entry into a terminal interrupt finish. */
-    private void replayRunSuspended(JsonObject payload, List<WireFrame> frames) {
-        String batchId = payload.getString("batchId");
-        String effectiveBatchId = batchId == null || batchId.isBlank() ? "suspended" : batchId;
-        ensureRunStarted(frames);
-        closeAllOpenBlocksAndStep(frames);
-        SuspensionBatch batch = pendingSuspensions.remove(effectiveBatchId);
-        if (batch == null) {
-            batch = historyLookup.findOpenSuspension().orElse(null);
-            if (batch != null && "suspended".equals(effectiveBatchId)) {
-                effectiveBatchId = batch.batchId();
-            }
-        }
-        emitRunFinished(buildInterruptOutcome(effectiveBatchId, batch), frames);
+    private void openReasoning(List<WireFrame> frames) {
+        activeReasoningMessageId = nextMessageId("rsn");
+        frames.add(eventFrame("REASONING_START", b -> b.put("messageId", activeReasoningMessageId)));
+        frames.add(eventFrame("REASONING_MESSAGE_START", b -> b
+                .put("messageId", activeReasoningMessageId).put("role", "reasoning")));
     }
 
-    /** Replays a persisted {@code run.failed} or {@code run.cancelled} milestone as {@code RUN_ERROR}. */
-    private void replayRunFailed(JournalEvent journalEvent, List<WireFrame> frames) {
-        ensureRunStarted(frames);
-        closeAllOpenBlocksAndStep(frames);
-        JaException failure = ProtocolJournalSupport.reconstructFailure(journalEvent, historyLookup);
-        ProtocolErrorPayload payload = ProtocolErrorPayload.from(failure);
-        emitRunError(payload.message(), payload.errorCode(), frames);
+    private void emitReasoningContent(String delta, List<WireFrame> frames) {
+        markContentEmitted();
+        frames.add(eventFrame("REASONING_MESSAGE_CONTENT", b -> b
+                .put("messageId", activeReasoningMessageId).put("delta", delta)));
     }
 
-    /** Emits {@code RUN_STARTED} lazily if it has not yet been sent on this stream. */
-    private void ensureRunStarted(List<WireFrame> frames) {
-        if (runStartedEmitted) {
+    private void openText(List<WireFrame> frames) {
+        activeTextMessageId = nextMessageId("msg");
+        lastParentMessageId = activeTextMessageId;
+        frames.add(eventFrame("TEXT_MESSAGE_START", b -> b
+                .put("messageId", activeTextMessageId).put("role", "assistant")));
+    }
+
+    private void emitTextContent(String delta, List<WireFrame> frames) {
+        markContentEmitted();
+        frames.add(eventFrame("TEXT_MESSAGE_CONTENT", b -> b
+                .put("messageId", activeTextMessageId).put("delta", delta)));
+    }
+
+    private void ensureToolCallStarted(String toolCallId, String toolName, List<WireFrame> frames) {
+        if (!knownToolCallIds.add(toolCallId)) {
             return;
         }
-        runStartedEmitted = true;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "RUN_STARTED")
-                .put("threadId", context.runKey().sessionId())
-                .put("runId", context.runKey().runId())
-                .put("timestamp", nowMillis())
-                .build()));
-    }
-
-    /**
-     * Emits {@code TOOL_CALL_START} once for a newly seen tool call, attaching
-     * {@code parentMessageId} strictly when a text message actually preceded it in this turn.
-     */
-    private void ensureToolCallStarted(
-            String toolCallId, String toolName, List<WireFrame> frames) {
-        if (knownToolCallIds.contains(toolCallId)) {
-            return;
-        }
-        knownToolCallIds.add(toolCallId);
         openToolCallIds.add(toolCallId);
-        contentEmittedInTurn = true;
-        anyContentEmitted = true;
-        JsonObject.Builder event = JsonObject.builder()
-                .put("type", "TOOL_CALL_START")
-                .put("toolCallId", toolCallId)
-                .put("toolCallName", toolName)
-                .put("timestamp", nowMillis());
-        if (lastParentMessageId != null) {
-            event.put("parentMessageId", lastParentMessageId);
-        }
-        frames.add(eventFrame(event.build()));
+        markContentEmitted();
+        frames.add(eventFrame("TOOL_CALL_START", b -> {
+            b.put("toolCallId", toolCallId).put("toolCallName", toolName);
+            if (lastParentMessageId != null) {
+                b.put("parentMessageId", lastParentMessageId);
+            }
+        }));
     }
 
-    /** Emits {@code TOOL_CALL_END} at most once per {@code toolCallId}. */
+    private void emitToolArgs(String toolCallId, String delta, List<WireFrame> frames) {
+        toolCallArgsEmitted.add(toolCallId);
+        frames.add(eventFrame("TOOL_CALL_ARGS", b -> b.put("toolCallId", toolCallId).put("delta", delta)));
+    }
+
     private void closeToolCall(String toolCallId, List<WireFrame> frames) {
-        if (!openToolCallIds.remove(toolCallId) || !closedToolCallIds.add(toolCallId)) {
-            return;
+        if (openToolCallIds.remove(toolCallId) && closedToolCallIds.add(toolCallId)) {
+            frames.add(eventFrame("TOOL_CALL_END", b -> b.put("toolCallId", toolCallId)));
         }
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "TOOL_CALL_END")
-                .put("toolCallId", toolCallId)
-                .put("timestamp", nowMillis())
-                .build()));
     }
 
-    /** Closes any open reasoning block with {@code REASONING_MESSAGE_END} and {@code REASONING_END}. */
     private void closeOpenReasoning(List<WireFrame> frames) {
-        if (activeReasoningMessageId == null) {
-            return;
+        if (activeReasoningMessageId != null) {
+            String messageId = activeReasoningMessageId;
+            activeReasoningMessageId = null;
+            frames.add(eventFrame("REASONING_MESSAGE_END", b -> b.put("messageId", messageId)));
+            frames.add(eventFrame("REASONING_END", b -> b.put("messageId", messageId)));
         }
-        String messageId = activeReasoningMessageId;
-        activeReasoningMessageId = null;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "REASONING_MESSAGE_END")
-                .put("messageId", messageId)
-                .put("timestamp", nowMillis())
-                .build()));
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "REASONING_END")
-                .put("messageId", messageId)
-                .put("timestamp", nowMillis())
-                .build()));
     }
 
-    /** Closes any open text message with {@code TEXT_MESSAGE_END}. */
     private void closeOpenText(List<WireFrame> frames) {
-        if (activeTextMessageId == null) {
-            return;
+        if (activeTextMessageId != null) {
+            String messageId = activeTextMessageId;
+            activeTextMessageId = null;
+            frames.add(eventFrame("TEXT_MESSAGE_END", b -> b.put("messageId", messageId)));
         }
-        String messageId = activeTextMessageId;
-        activeTextMessageId = null;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "TEXT_MESSAGE_END")
-                .put("messageId", messageId)
-                .put("timestamp", nowMillis())
-                .build()));
     }
 
-    /** Closes all open reasoning, text, and tool-call blocks in deterministic order. */
     private void closeOpenBlocks(List<WireFrame> frames) {
         closeOpenReasoning(frames);
         closeOpenText(frames);
-        if (!openToolCallIds.isEmpty()) {
-            List<String> toClose = new ArrayList<>(openToolCallIds);
-            for (String toolCallId : toClose) {
-                closeToolCall(toolCallId, frames);
-            }
+        for (String toolCallId : new ArrayList<>(openToolCallIds)) {
+            closeToolCall(toolCallId, frames);
         }
     }
 
-    /** Closes the currently active step when one is open. */
-    private void closeOpenStep(List<WireFrame> frames) {
-        if (activeStepName == null) {
-            return;
-        }
-        String stepName = activeStepName;
-        activeStepName = null;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "STEP_FINISHED")
-                .put("stepName", stepName)
-                .put("timestamp", nowMillis())
-                .build()));
-    }
-
-    /** Closes all open reasoning/text/tool blocks and any open step before terminal emission. */
     private void closeAllOpenBlocksAndStep(List<WireFrame> frames) {
         closeOpenBlocks(frames);
-        closeOpenStep(frames);
+        if (activeStepName != null) {
+            String stepName = activeStepName;
+            activeStepName = null;
+            frames.add(eventFrame("STEP_FINISHED", b -> b.put("stepName", stepName)));
+        }
     }
 
-    /** Emits {@code TOOL_CALL_RESULT} carrying the standardized {@code tool-res-} message prefix. */
-    private void emitToolCallResult(
-            String toolCallId, String renderedContent, List<WireFrame> frames) {
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "TOOL_CALL_RESULT")
-                .put("toolCallId", toolCallId)
-                .put("content", renderedContent)
-                .put("role", "tool")
-                .put("messageId", "tool-res-" + toolCallId)
-                .put("timestamp", nowMillis())
-                .build()));
-    }
-
-    /** Emits terminal {@code RUN_FINISHED} and latches {@link #terminalEmitted}. */
     private void emitRunFinished(JsonObject outcome, List<WireFrame> frames) {
-        terminalEmitted = true;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "RUN_FINISHED")
-                .put("threadId", context.runKey().sessionId())
-                .put("runId", context.runKey().runId())
-                .put("outcome", outcome)
-                .put("timestamp", nowMillis())
-                .build()));
+        markTerminated();
+        frames.add(eventFrame("RUN_FINISHED", b -> b
+                .put("threadId", runKey().sessionId()).put("runId", runKey().runId()).put("outcome", outcome)));
     }
 
-    /** Emits terminal {@code RUN_ERROR} with {@code message} and {@code code} and latches termination. */
     private void emitRunError(String message, String code, List<WireFrame> frames) {
-        terminalEmitted = true;
-        frames.add(eventFrame(JsonObject.builder()
-                .put("type", "RUN_ERROR")
+        markTerminated();
+        frames.add(eventFrame("RUN_ERROR", b -> b
                 .put("message", message == null ? "Run failed" : message)
-                .put("code", code == null ? JaErrorCode.INTERNAL_ERROR.code() : code)
-                .put("timestamp", nowMillis())
-                .build()));
+                .put("code", code == null ? JaErrorCode.INTERNAL_ERROR.code() : code)));
     }
 
-    /** Builds the AG-UI {@code interrupt} outcome representing a paused run. */
     private JsonObject buildPausedOutcome(String reason) {
-        String message = (reason == null || reason.isBlank())
-                ? "Run paused"
-                : ProtocolJournalSupport.sanitizeDiagnostic(reason);
-        JsonObject interrupt = JsonObject.builder()
-                .put("id", "pause:" + context.runKey().runId())
-                .put("reason", "paused")
-                .put("message", message)
-                .build();
-        return JsonObject.builder()
-                .put("type", "interrupt")
-                .put("interrupts", JsonArray.of(interrupt))
-                .build();
+        String message = isBlank(reason) ? "Run paused" : ProtocolJournalSupport.sanitizeDiagnostic(reason);
+        return JsonObject.builder().put("type", "interrupt").put("interrupts", JsonArray.of(
+                JsonObject.builder().put("id", "pause:" + runKey().runId())
+                        .put("reason", "paused").put("message", message).build())).build();
     }
 
-    /** Builds the AG-UI {@code interrupt} outcome object from a recorded suspension batch. */
     private JsonObject buildInterruptOutcome(String batchId, SuspensionBatch batch) {
         List<JsonValue> interrupts = new ArrayList<>();
         if (batch == null) {
-            interrupts.add(JsonObject.builder()
-                    .put("id", batchId)
-                    .put("reason", "interrupt")
+            interrupts.add(JsonObject.builder().put("id", batchId).put("reason", "interrupt")
                     .put("message", "Run suspended")
-                    .put("metadata", JsonObject.builder().put("batchId", batchId).build())
-                    .build());
+                    .put("metadata", JsonObject.builder().put("batchId", batchId).build()).build());
         } else {
             for (SuspensionItem item : batch.items()) {
                 interrupts.add(buildInterruptItem(batch, item));
             }
         }
-        return JsonObject.builder()
-                .put("type", "interrupt")
-                .put("interrupts", JsonArray.of(interrupts))
-                .build();
+        return JsonObject.builder().put("type", "interrupt").put("interrupts", JsonArray.of(interrupts)).build();
     }
 
-    /** Converts one {@link SuspensionItem} into an AG-UI interrupt descriptor. */
     private JsonObject buildInterruptItem(SuspensionBatch batch, SuspensionItem item) {
         SuspensionRequest request = item.request();
         JsonObject.Builder metadata = JsonObject.builder()
-                .put("batchId", batch.batchId())
-                .put("itemId", item.itemId())
-                .put("revision", batch.revision())
-                .put("kind", item.kind().name());
-        JsonObject.Builder entry = JsonObject.builder()
-                .put("id", batch.batchId() + ":" + item.itemId());
+                .put("batchId", batch.batchId()).put("itemId", item.itemId())
+                .put("revision", batch.revision()).put("kind", item.kind().name());
+        JsonObject.Builder entry = JsonObject.builder().put("id", batch.batchId() + ":" + item.itemId());
         switch (request) {
-            case ApprovalRequest approval -> {
-                String message = approval.reason().isEmpty()
-                        ? "Approval required for tool " + approval.toolName()
-                        : ProtocolJournalSupport.sanitizeDiagnostic(approval.reason());
-                entry.put("reason", "approval")
-                        .put("message", message)
-                        .put("toolCallId", approval.toolCallId());
-                metadata.put("toolName", approval.toolName())
-                        .put("argumentSummary",
-                                ProtocolJournalSupport.sanitizeJsonObject(approval.argumentSummary()));
+            case ApprovalRequest a -> {
+                String msg = a.reason().isEmpty()
+                        ? "Approval required for tool " + a.toolName()
+                        : ProtocolJournalSupport.sanitizeDiagnostic(a.reason());
+                entry.put("reason", "approval").put("message", msg).put("toolCallId", a.toolCallId());
+                metadata.put("toolName", a.toolName())
+                        .put("argumentSummary", ProtocolJournalSupport.sanitizeJsonObject(a.argumentSummary()));
             }
-            case InputRequest input -> {
-                String message = input.description().isEmpty()
-                        ? input.title()
-                        : input.title() + ": " + input.description();
-                entry.put("reason", "input")
-                        .put("message", ProtocolJournalSupport.sanitizeDiagnostic(message))
-                        .put("responseSchema", input.schema());
-            }
-            case ExternalCallRequest external -> {
+            case InputRequest i -> entry.put("reason", "input")
+                    .put("message", ProtocolJournalSupport.sanitizeDiagnostic(
+                            i.description().isEmpty() ? i.title() : i.title() + ": " + i.description()))
+                    .put("responseSchema", i.schema());
+            case ExternalCallRequest e -> {
                 entry.put("reason", "external_call")
-                        .put("message", "External execution required for tool " + external.toolName())
-                        .put("toolCallId", external.toolCallId());
-                metadata.put("toolName", external.toolName())
-                        .put("executionKey", external.executionKey())
-                        .put("arguments",
-                                ProtocolJournalSupport.sanitizeJsonObject(external.arguments()));
-                if (!external.targetHint().isEmpty()) {
-                    metadata.put("targetHint", external.targetHint());
+                        .put("message", "External execution required for tool " + e.toolName())
+                        .put("toolCallId", e.toolCallId());
+                metadata.put("toolName", e.toolName()).put("executionKey", e.executionKey())
+                        .put("arguments", ProtocolJournalSupport.sanitizeJsonObject(e.arguments()));
+                if (!e.targetHint().isEmpty()) {
+                    metadata.put("targetHint", e.targetHint());
                 }
             }
-            case ChildWaitRequest childWait -> {
+            case ChildWaitRequest c -> {
                 entry.put("reason", "child_wait")
-                        .put("message", "Waiting for " + childWait.childRuns().size() + " child run(s)");
-                metadata.put("requireAll", childWait.requireAll());
+                        .put("message", "Waiting for " + c.childRuns().size() + " child run(s)");
+                metadata.put("requireAll", c.requireAll());
             }
-            default -> entry.put("reason", "interrupt")
-                    .put("message", "Run suspended");
+            default -> entry.put("reason", "interrupt").put("message", "Run suspended");
         }
-        entry.put("metadata", metadata.build());
-        return entry.build();
+        return entry.put("metadata", metadata.build()).build();
     }
 
-    /** Builds a {@code CUSTOM} AG-UI event frame. */
     private WireFrame customFrame(String name, JsonObject value) {
-        return eventFrame(JsonObject.builder()
-                .put("type", "CUSTOM")
-                .put("name", name)
-                .put("value", value)
-                .put("timestamp", nowMillis())
-                .build());
+        return eventFrame("CUSTOM", b -> b.put("name", name).put("value", value));
     }
 
-    /** Wraps a JSON event object in an unnamed AG-UI SSE {@link WireFrame.Kind#DATA} frame. */
-    private WireFrame eventFrame(JsonObject event) {
-        return WireFrame.data(codec.toJson(event));
+    private WireFrame eventFrame(String type, Consumer<JsonObject.Builder> fill) {
+        JsonObject.Builder builder = JsonObject.builder().put("type", type);
+        fill.accept(builder);
+        return dataFrame(builder.put("timestamp", clock.millis()).build());
     }
 
-    /** Generates a collision-free message identifier scoped by run, turn, draft epoch, and sequence. */
     private String nextMessageId(String prefix) {
-        return prefix
-                + "-" + context.runKey().runId()
-                + "-t" + currentTurnIndex
-                + "-d" + draftEpoch
-                + "-" + (++messageSeq);
-    }
-
-    /** Resolves a {@link ToolCall} block from a partial assistant snapshot when present. */
-    private static ToolCall resolveToolCallAt(List<ContentBlock> blocks, int contentIndex) {
-        if (contentIndex >= 0 && contentIndex < blocks.size()
-                && blocks.get(contentIndex) instanceof ToolCall toolCall) {
-            return toolCall;
-        }
-        return null;
-    }
-
-    /** Renders a {@link ToolResult} into sanitized text suitable for {@code TOOL_CALL_RESULT}. */
-    private String renderToolResultText(ToolResult result) {
-        String text = result.text();
-        if (!text.isEmpty()) {
-            return SensitiveDataSanitizer.sanitize(text);
-        }
-        if (result.details() != null && !(result.details() instanceof JsonNull)) {
-            return codec.toJson(ProtocolJournalSupport.sanitizeJsonValue(result.details()));
-        }
-        return "";
-    }
-
-    /** Renders a replayed journal {@code result} object into sanitized text. */
-    private String renderReplayedToolResult(JsonObject resultObj) {
-        if (resultObj == null) {
-            return "";
-        }
-        JsonArray content = resultObj.getArray("content");
-        if (content != null) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < content.size(); i++) {
-                if (content.get(i) instanceof JsonObject block) {
-                    String text = block.getString("text");
-                    if (text != null) {
-                        sb.append(text);
-                    }
-                }
-            }
-            if (sb.length() > 0) {
-                return SensitiveDataSanitizer.sanitize(sb.toString());
-            }
-        }
-        JsonValue details = resultObj.get("details");
-        if (details != null && !(details instanceof JsonNull)) {
-            return codec.toJson(ProtocolJournalSupport.sanitizeJsonValue(details));
-        }
-        return "";
-    }
-
-    /** Returns the current epoch millisecond timestamp from the session clock. */
-    private long nowMillis() {
-        return clock.millis();
+        return prefix + "-" + runKey().runId() + "-t" + currentTurnIndex
+                + "-d" + draftEpoch + "-" + (++messageSeq);
     }
 }

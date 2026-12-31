@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.solon.autoconfigure;
 
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
-import io.github.kongweiguang.ja.protocol.ProtocolAdapters;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
 import io.github.kongweiguang.ja.solon.properties.JaProtocolProperties;
 import io.github.kongweiguang.ja.solon.web.AgentSseBridge;
 import io.github.kongweiguang.ja.solon.web.ProtocolSseBridge;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaProtocolSupport;
 import org.noear.solon.core.AppContext;
 import org.noear.solon.core.util.ClassUtil;
 
@@ -52,37 +51,27 @@ public final class JaProtocolAutoConfiguration {
 
         ProtocolMediaPolicy mediaPolicy = context.getBean(ProtocolMediaPolicy.class);
         if (mediaPolicy == null) {
-            mediaPolicy = new ProtocolMediaPolicy(
-                    properties.isAllowRemoteMediaUrls(),
-                    properties.getMaxInlineBytes());
+            mediaPolicy = JaProtocolSupport.buildMediaPolicy(properties);
             context.wrapAndPut(ProtocolMediaPolicy.class, mediaPolicy);
         }
 
         ProtocolStreamOptions streamOptions = context.getBean(ProtocolStreamOptions.class);
         if (streamOptions == null) {
-            streamOptions = ProtocolStreamOptions.builder()
-                    .includeReasoning(properties.isIncludeReasoning())
-                    .includeUsage(properties.isIncludeUsage())
-                    .emitToolResultsAsText(properties.isEmitToolResultsAsText())
-                    .build();
+            streamOptions = JaProtocolSupport.buildStreamOptions(properties);
             context.wrapAndPut(ProtocolStreamOptions.class, streamOptions);
         }
 
         if (!context.hasWrap(ProtocolResponseOptions.class)) {
-            ProtocolResponseOptions responseOptions = ProtocolResponseOptions.builder()
-                    .includeReasoning(properties.isIncludeReasoning())
-                    .includeUsage(properties.isIncludeUsage())
-                    .build();
-            context.wrapAndPut(ProtocolResponseOptions.class, responseOptions);
+            context.wrapAndPut(
+                    ProtocolResponseOptions.class,
+                    JaProtocolSupport.buildResponseOptions(properties));
         }
 
         ProtocolAdapterRegistry registry = context.getBean(ProtocolAdapterRegistry.class);
         if (registry == null) {
-            ProtocolAdapterRegistry.Builder builder =
-                    ProtocolAdapters.defaults(new JacksonJsonCodec(), mediaPolicy).toBuilder();
-            JaAutoConfiguration.orderedBeansOfType(context, ProtocolAdapter.class)
-                    .forEach(builder::register);
-            registry = builder.build();
+            registry = JaProtocolSupport.buildAdapterRegistry(
+                    mediaPolicy,
+                    JaAutoConfiguration.orderedBeansOfType(context, ProtocolAdapter.class));
             context.wrapAndPut(ProtocolAdapterRegistry.class, registry);
         }
 

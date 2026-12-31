@@ -7,7 +7,6 @@ import io.github.kongweiguang.ja.agent.context.CompactionStrategy;
 import io.github.kongweiguang.ja.agent.context.ContextPolicy;
 import io.github.kongweiguang.ja.agent.context.DefaultCompactionStrategy;
 import io.github.kongweiguang.ja.agent.context.DefaultTokenEstimator;
-import io.github.kongweiguang.ja.agent.context.ModelSummaryGenerator;
 import io.github.kongweiguang.ja.agent.context.PromptSection;
 import io.github.kongweiguang.ja.agent.context.SummaryGenerator;
 import io.github.kongweiguang.ja.agent.context.TokenEstimator;
@@ -35,12 +34,7 @@ import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
 import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
-import io.github.kongweiguang.ja.agent.suspension.DefaultApprovalArgumentProjector;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
-import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
-import io.github.kongweiguang.ja.agent.tool.DefaultToolOutputProjector;
-import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
-import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputProjector;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
@@ -48,15 +42,10 @@ import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
-import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
-import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
-import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
-import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.spi.CredentialResolver;
-import io.github.kongweiguang.ja.ai.spi.Credentials;
 import io.github.kongweiguang.ja.ai.spi.HttpTransport;
 import io.github.kongweiguang.ja.ai.spi.ModelProvider;
 import io.github.kongweiguang.ja.ai.spi.ModelRouter;
@@ -64,19 +53,13 @@ import io.github.kongweiguang.ja.ai.spi.ProviderRegistry;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.spring.properties.JaContextProperties;
 import io.github.kongweiguang.ja.spring.properties.JaGuardrailProperties;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
-import io.github.kongweiguang.ja.spring.properties.JaRedisProperties;
 import io.github.kongweiguang.ja.spring.properties.JaStorageProperties;
-import io.github.kongweiguang.ja.spring.properties.JaToolOutputProperties;
-import java.lang.reflect.Method;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaRuntimeWiringSupport;
 import java.time.Clock;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import org.slf4j.Logger;
@@ -113,21 +96,6 @@ import org.springframework.util.ClassUtils;
 @ConditionalOnProperty(prefix = "ja.agent", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class JaAutoConfiguration {
     private static final Logger LOGGER = LoggerFactory.getLogger(JaAutoConfiguration.class);
-    private static final String MCP_EXTENSION_CLASS =
-            "io.github.kongweiguang.ja.mcp.McpExtension";
-    private static final String DOCKER_SANDBOX_PROVIDER_CLASS =
-            "io.github.kongweiguang.ja.sandbox.docker.DockerSandboxProvider";
-    private static final String JDBC_STORE_CLASS =
-            "io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore";
-    private static final String REDIS_LIVE_EVENT_CHANNEL_CLASS =
-            "io.github.kongweiguang.ja.redis.RedisLiveEventChannel";
-    private static final String REDIS_EXECUTION_ADMISSION_CLASS =
-            "io.github.kongweiguang.ja.redis.RedisExecutionAdmission";
-    private static final String JEDIS_POOL_CLASS =
-            "redis.clients.jedis.JedisPool";
-    private static final String EPHEMERAL_BLOB_STORE_WARNING =
-            "Ja is using ephemeral InMemoryAttachmentBlobStore; attachment binaries will NOT survive "
-                    + "restart. Add ja-store-local or enable ja-blob-s3 for persistence.";
 
     /**
      * Creates the tool post-processor early enough to observe every application bean.
@@ -151,30 +119,14 @@ public class JaAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(CredentialResolver.class)
     public CredentialResolver credentialResolver(JaProperties properties) {
-        JaProperties.ModelProperties model = properties.getModel();
-        String apiKey = model.getApiKey();
-        CredentialResolver environment = Credentials.fromEnvironment();
-        if (model.isAnonymous()) {
-            ModelRouteResolver.explicitCredentialId(model);
-            return environment;
-        }
-        if (apiKey == null || apiKey.isBlank()) {
-            return environment;
-        }
-        String credentialId = ModelRouteResolver.explicitCredentialId(model);
-        if (ModelRef.ANONYMOUS_CREDENTIAL_ID.equals(credentialId)) {
-            return environment;
-        }
-        return Credentials.composite(Credentials.fixed(credentialId, apiKey), environment);
+        return JaRuntimeWiringSupport.createCredentialResolver(properties.getModel());
     }
 
     /** Creates the configured bounded exponential backoff policy. */
     @Bean
     @ConditionalOnMissingBean(RetryPolicy.class)
     public RetryPolicy retryPolicy(JaProperties properties) {
-        JaProperties.RetryProperties retry = properties.getRetry();
-        return RetryPolicy.exponential(
-                retry.getMaxAttempts(), retry.getInitialDelay(), retry.getMaxDelay());
+        return JaRuntimeWiringSupport.createRetryPolicy(properties.getRetry());
     }
 
     /** Creates the default owned transport tuned with {@code ja.agent.http.*}. */
@@ -197,11 +149,11 @@ public class JaAutoConfiguration {
             CredentialResolver credentialResolver,
             RetryPolicy retryPolicy,
             ObjectProvider<ModelProvider> modelProviders) {
-        JsonCodec codec = new JacksonJsonCodec();
-        ProviderRegistry registry = ProviderRegistry.createDefault(
-                transport, codec, credentialResolver, retryPolicy);
-        modelProviders.orderedStream().forEach(registry::register);
-        return registry;
+        return JaRuntimeWiringSupport.createProviderRegistry(
+                transport,
+                credentialResolver,
+                retryPolicy,
+                modelProviders.orderedStream().toList());
     }
 
     /**
@@ -228,8 +180,7 @@ public class JaAutoConfiguration {
                     "ja.storage.mode=local requires ja-store-local on "
                             + "the classpath (or a custom AgentStore bean)");
         }
-        LOGGER.warn("Ja is using ephemeral InMemoryAgentStore; sessions and data will NOT survive "
-                + "restart. Add ja-store-local or ja-store-jdbc for persistence.");
+        LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_AGENT_STORE_WARNING);
         return new InMemoryAgentStore(effectiveClock);
     }
 
@@ -241,7 +192,7 @@ public class JaAutoConfiguration {
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(AttachmentBlobStore.class)
     public AttachmentBlobStore attachmentBlobStore() {
-        LOGGER.warn(EPHEMERAL_BLOB_STORE_WARNING);
+        LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_BLOB_STORE_WARNING);
         return new InMemoryAttachmentBlobStore();
     }
 
@@ -289,15 +240,14 @@ public class JaAutoConfiguration {
             ConfigurableApplicationContext applicationContext) {
         LiveEventChannel resolvedLiveChannel = liveEventChannel.getIfAvailable();
         ExecutionAdmission resolvedAdmission = executionAdmission.getIfAvailable();
-        validateRedisAvailability(properties.getRedis(), resolvedLiveChannel, resolvedAdmission, applicationContext);
+        ClassLoader loader = applicationContext.getClassLoader() != null
+                ? applicationContext.getClassLoader()
+                : ClassUtils.getDefaultClassLoader();
+        JaRuntimeWiringSupport.validateRedisAvailability(
+                properties.getRedis(), resolvedLiveChannel, resolvedAdmission, loader);
         toolScanner.scan(applicationContext);
-        RuntimeSettings settings = properties.toRuntimeSettings();
-        JaContextProperties resolvedContext = contextProperties.getIfAvailable();
-        if (resolvedContext != null && resolvedContext.getContributorTimeout() != null) {
-            settings = settings.toBuilder()
-                    .contributorTimeout(resolvedContext.getContributorTimeout())
-                    .build();
-        }
+        RuntimeSettings settings = JaRuntimeWiringSupport.applyContextTimeout(
+                properties.toRuntimeSettings(), contextProperties.getIfAvailable());
         ModelRef primaryModel = ModelRouteResolver.resolvePrimary(properties.getModel());
         OkHttpTransportOptions transportOptions = properties.getHttp().toTransportOptions();
         TokenEstimator estimator = tokenEstimator.getIfAvailable(DefaultTokenEstimator::new);
@@ -305,15 +255,14 @@ public class JaAutoConfiguration {
         // Resolve the default summary provider lazily so custom strategy or generator beans avoid extra lookup.
         CompactionStrategy strategy = compactionStrategy.getIfAvailable(() -> {
             SummaryGenerator generator = summaryGenerator.getIfAvailable(
-                    () -> defaultSummaryGenerator(properties, providerRegistry, primaryModel, policy));
+                    () -> JaRuntimeWiringSupport.defaultSummaryGenerator(
+                            properties.getCompaction(), providerRegistry, primaryModel, policy));
             return new DefaultCompactionStrategy(estimator, generator);
         });
-        JaProperties.AttachmentProperties attachments = properties.getAttachments();
         Clock effectiveClock = clock.getIfAvailable(Clock::systemUTC);
         AgentStore resolvedStore = agentStore.getIfAvailable(() -> new InMemoryAgentStore(effectiveClock));
-        boolean autoRecovery = properties.getAutoRecovery() != null
-                ? properties.getAutoRecovery()
-                : JDBC_STORE_CLASS.equals(resolvedStore.getClass().getName());
+        boolean autoRecovery =
+                JaRuntimeWiringSupport.resolveAutoRecovery(properties.getAutoRecovery(), resolvedStore);
         AgentRuntime.Builder builder = AgentRuntime.builder()
                 .settings(settings)
                 .model(primaryModel)
@@ -329,20 +278,17 @@ public class JaAutoConfiguration {
                 .costPolicy(properties.getBudget().getCostPolicy())
                 .tokenEstimator(estimator)
                 .compaction(policy, strategy)
-                .approvalPolicy(approvalPolicy.getIfAvailable(() -> defaultApprovalPolicy(properties)))
-                .subRunPolicy(subRunPolicy.getIfAvailable(() -> defaultSubRunPolicy(properties)))
+                .approvalPolicy(approvalPolicy.getIfAvailable(
+                        () -> JaRuntimeWiringSupport.defaultApprovalPolicy(properties.getApproval())))
+                .subRunPolicy(subRunPolicy.getIfAvailable(
+                        () -> JaRuntimeWiringSupport.defaultSubRunPolicy(properties.getSubrun())))
                 .enableSubtaskTool(properties.getSubrun().isEnableSubtaskTool())
                 .autoRecovery(autoRecovery)
                 .recoveryInterval(properties.getRecoveryInterval())
                 .journalPollInterval(properties.getSse().getJournalPollInterval())
                 .maxSubscriptionLifetime(properties.getSse().getMaxTimeout())
                 .maxCachedSessions(properties.getMaxCachedSessions())
-                .attachmentLimits(new AttachmentLimits(
-                        attachments.getMaxFileBytes(),
-                        attachments.getMaxRequestBytes(),
-                        attachments.getMaxAttachmentsPerMessage(),
-                        attachments.getMaxAttachmentsPerRequest(),
-                        AttachmentLimits.defaults().allowedMimeTypes()));
+                .attachmentLimits(JaRuntimeWiringSupport.attachmentLimits(properties.getAttachments()));
 
         if (resolvedLiveChannel != null) {
             builder.liveEventChannel(resolvedLiveChannel);
@@ -360,7 +306,7 @@ public class JaAutoConfiguration {
             builder.operationalMetrics(resolvedMetrics);
         }
         profiles.orderedStream().forEach(builder::profile);
-        if (hasText(properties.getDefaultProfile())) {
+        if (JaRuntimeWiringSupport.hasText(properties.getDefaultProfile())) {
             builder.defaultProfile(properties.getDefaultProfile());
         }
         agentTools.orderedStream().forEach(builder::tool);
@@ -370,7 +316,11 @@ public class JaAutoConfiguration {
         inputGuardrails.orderedStream().forEach(builder::inputGuardrail);
         outputGuardrails.orderedStream().forEach(builder::outputGuardrail);
         builder.maxOutputGuardRetries(properties.getGuardrail().getMaxOutputGuardRetries());
-        configureToolOutputOffload(properties, toolOutputStore, toolOutputProjector, builder);
+        JaRuntimeWiringSupport.configureToolOutputOffload(
+                properties.getToolOutput().getOffload(),
+                toolOutputStore.getIfAvailable(),
+                toolOutputProjector.getIfAvailable(),
+                builder);
         toolSearchOptions.ifAvailable(builder::toolSearch);
         contextContributors.orderedStream().forEach(builder::contextContributor);
         extensions.orderedStream().forEach(builder::extension);
@@ -395,92 +345,6 @@ public class JaAutoConfiguration {
         return runtime.eventDelivery();
     }
 
-    /** Builds the default approval policy from bound properties using strict metadata projection. */
-    private static ApprovalPolicy defaultApprovalPolicy(JaProperties properties) {
-        JaProperties.ApprovalProperties approval = properties.getApproval();
-        return new ApprovalPolicy(
-                approval.getTimeout(),
-                DefaultApprovalArgumentProjector.strictDefault(),
-                approval.getPolicyRevision(),
-                Map.of(),
-                approval.getRequiredTools());
-    }
-
-    /** Builds the default sub-run policy from bound properties. */
-    private static SubRunPolicy defaultSubRunPolicy(JaProperties properties) {
-        JaProperties.SubrunProperties subrun = properties.getSubrun();
-        return new SubRunPolicy(
-                subrun.getMaxDepth(),
-                subrun.getMaxConcurrentChildren(),
-                subrun.isInheritAttachments(),
-                subrun.getAllowedTools(), true);
-    }
-
-    /**
-     * Builds the default summary generator from {@code summary.mode}, keeping mock routes offline
-     * when {@link JaProperties.CompactionProperties.SummaryMode#AUTO} is selected.
-     */
-    private static SummaryGenerator defaultSummaryGenerator(
-            JaProperties properties,
-            ProviderRegistry providerRegistry,
-            ModelRef primaryModel,
-            ContextPolicy policy) {
-        JaProperties.CompactionProperties.SummaryProperties summary =
-                properties.getCompaction().getSummary();
-        JaProperties.CompactionProperties.SummaryMode mode = summary.getMode();
-        if (mode == null || mode == JaProperties.CompactionProperties.SummaryMode.DETERMINISTIC) {
-            return SummaryGenerator.deterministic();
-        }
-        ModelRef summaryModel = ModelRouteResolver.resolveSummary(summary, primaryModel);
-        if (mode == JaProperties.CompactionProperties.SummaryMode.AUTO
-                && ModelApi.MOCK.equals(summaryModel.api())) {
-            return SummaryGenerator.deterministic();
-        }
-        ModelProvider provider = providerRegistry.resolve(summaryModel);
-        return new ModelSummaryGenerator(
-                provider,
-                summaryModel,
-                ThinkingLevel.OFF,
-                SummaryGenerator.deterministic(),
-                policy.maxSummaryCalls());
-    }
-
-    /**
-     * Fails fast when {@code ja.agent.redis.enabled=true} requires {@code ja-redis} classes for
-     * either live events or distributed admission that are not overridden by custom beans.
-     */
-    private static void validateRedisAvailability(
-            JaRedisProperties redis,
-            LiveEventChannel liveEventChannel,
-            ExecutionAdmission executionAdmission,
-            ConfigurableApplicationContext applicationContext) {
-        boolean needsRedisLiveEvents = liveEventChannel == null
-                && redis.isEnabled()
-                && redis.isLiveEventsEnabled();
-        boolean needsRedisAdmission = executionAdmission == null
-                && redis.isEnabled()
-                && redis.isAdmissionEnabled();
-        if (!needsRedisLiveEvents && !needsRedisAdmission) {
-            return;
-        }
-        ClassLoader loader = applicationContext.getClassLoader() != null
-                ? applicationContext.getClassLoader()
-                : ClassUtils.getDefaultClassLoader();
-        boolean available = ClassUtils.isPresent(REDIS_LIVE_EVENT_CHANNEL_CLASS, loader)
-                && ClassUtils.isPresent(REDIS_EXECUTION_ADMISSION_CLASS, loader)
-                && ClassUtils.isPresent(JEDIS_POOL_CLASS, loader);
-        if (!available) {
-            throw new IllegalStateException(
-                    "ja.agent.redis.enabled=true requires ja-redis on the classpath "
-                            + "(or custom LiveEventChannel/ExecutionAdmission beans)");
-        }
-    }
-
-    /** Returns whether an optional configuration override carries non-whitespace text. */
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
-    }
-
     /**
      * Binds live MCP session and Docker sandbox container counts when those optional extension
      * modules are present on the classpath and registered as Spring beans.
@@ -493,13 +357,13 @@ public class JaAutoConfiguration {
         bindOptionalBeanGauge(
                 context,
                 loader,
-                MCP_EXTENSION_CLASS,
+                JaRuntimeWiringSupport.MCP_EXTENSION_CLASS,
                 "activeSessionCount",
                 metrics::bindActiveMcpSessions);
         bindOptionalBeanGauge(
                 context,
                 loader,
-                DOCKER_SANDBOX_PROVIDER_CLASS,
+                JaRuntimeWiringSupport.DOCKER_SANDBOX_PROVIDER_CLASS,
                 "activeContainerCount",
                 metrics::bindActiveSandboxContainers);
     }
@@ -517,89 +381,9 @@ public class JaAutoConfiguration {
         try {
             Class<?> type = ClassUtils.forName(className, loader);
             Collection<?> beans = context.getBeansOfType(type).values();
-            bindResourceGauge(beans, methodName, binder);
+            JaRuntimeWiringSupport.bindResourceGauge(beans, methodName, binder);
         } catch (ClassNotFoundException | LinkageError | RuntimeException failure) {
             LOGGER.debug("Skipping optional {} gauge discovery for {}", methodName, className, failure);
-        }
-    }
-
-    /** Binds a summing {@link IntSupplier} across discovered beans exposing {@code methodName}. */
-    private static void bindResourceGauge(
-            Collection<?> beans, String methodName, Consumer<IntSupplier> binder) {
-        if (beans.isEmpty()) {
-            return;
-        }
-        List<MethodCountSource> sources = new ArrayList<>(beans.size());
-        for (Object bean : beans) {
-            if (bean == null) {
-                continue;
-            }
-            try {
-                Method method = bean.getClass().getMethod(methodName);
-                sources.add(new MethodCountSource(bean, method));
-            } catch (NoSuchMethodException | RuntimeException failure) {
-                LOGGER.debug("Skipping {} gauge binding on {}", methodName, bean.getClass().getName(), failure);
-            }
-        }
-        if (sources.isEmpty()) {
-            return;
-        }
-        binder.accept(() -> sumCounts(sources, methodName));
-    }
-
-    /** Reads and saturating-sums non-negative live counts while isolating reflection failures. */
-    private static int sumCounts(List<MethodCountSource> sources, String methodName) {
-        long total = 0L;
-        for (MethodCountSource source : sources) {
-            try {
-                Object value = source.method().invoke(source.target());
-                if (value instanceof Number number) {
-                    total += Math.max(0L, number.longValue());
-                }
-            } catch (ReflectiveOperationException | RuntimeException failure) {
-                LOGGER.debug(
-                        "Failed to read {} from {}",
-                        methodName,
-                        source.target().getClass().getName(),
-                        failure);
-            }
-        }
-        return total >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) total;
-    }
-
-    /** Pairs an optional resource bean with its cached zero-argument count accessor. */
-    private record MethodCountSource(Object target, Method method) {
-    }
-
-    /** Wires optional tool-output offloading store and projector while preserving custom overrides. */
-    private static void configureToolOutputOffload(
-            JaProperties properties,
-            ObjectProvider<ToolOutputStore> toolOutputStoreProvider,
-            ObjectProvider<ToolOutputProjector> toolOutputProjectorProvider,
-            AgentRuntime.Builder builder) {
-        JaToolOutputProperties.OffloadProperties offload = properties.getToolOutput().getOffload();
-        ToolOutputStore resolvedStore = toolOutputStoreProvider.getIfAvailable();
-        if (resolvedStore != null) {
-            builder.toolOutputStore(resolvedStore);
-        }
-        ToolOutputProjector customProjector = toolOutputProjectorProvider.getIfAvailable();
-        if (offload.isEnabled()) {
-            builder.toolOutputOffloadEnabled(true);
-            if (customProjector != null) {
-                builder.toolOutputProjector(customProjector);
-            } else if (resolvedStore != null) {
-                builder.toolOutputProjector(new OffloadingToolOutputProjector(
-                        resolvedStore,
-                        offload.getMaxBytes(),
-                        offload.getMaxLines(),
-                        offload.getPreviewLines(),
-                        offload.getPreviewLines(),
-                        offload.getPreviewBytes(),
-                        offload.getPreviewBytes(),
-                        new DefaultToolOutputProjector(offload.getMaxBytes(), offload.getMaxLines())));
-            }
-        } else if (customProjector != null) {
-            builder.toolOutputProjector(customProjector);
         }
     }
 
@@ -714,15 +498,9 @@ public class JaAutoConfiguration {
                 JaProperties properties,
                 ObjectProvider<AttachmentBlobStore> blobStoreProvider,
                 ObjectProvider<Clock> clockProvider) {
-            AttachmentBlobStore blobStore = blobStoreProvider.getIfAvailable();
-            if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {
-                return new BlobToolOutputStore(blobStore);
-            }
-            JaToolOutputProperties.OffloadProperties offload =
-                    properties.getToolOutput().getOffload();
-            return new InMemoryToolOutputStore(
-                    offload.getMaxEntries(),
-                    offload.getMaxTotalBytes(),
+            return JaRuntimeWiringSupport.createDefaultToolOutputStore(
+                    properties.getToolOutput().getOffload(),
+                    blobStoreProvider.getIfAvailable(),
                     clockProvider.getIfAvailable(Clock::systemUTC));
         }
     }

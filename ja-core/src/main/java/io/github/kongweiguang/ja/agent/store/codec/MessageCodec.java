@@ -202,7 +202,7 @@ public final class MessageCodec {
         Map<String, String> sections = new LinkedHashMap<>();
         requireObject(object.get("sections"), "sections")
                 .fields()
-                .forEach((name, value) -> sections.put(name, nullableStringValue(value)));
+                .forEach((name, value) -> sections.put(name, nullableStringValue(value, "section " + name)));
         return new SystemMessage(
                 requiredString(object, "content"),
                 sections,
@@ -211,111 +211,144 @@ public final class MessageCodec {
 
     /** Encodes all content blocks in their original order, optionally externalizing attachments. */
     private static JsonArray contentToJson(List<ContentBlock> content, AttachmentWriter writer) {
-        List<JsonValue> values = new ArrayList<>();
+        List<JsonValue> values = new ArrayList<>(content.size());
         for (ContentBlock block : content) {
-            if (block instanceof TextContent text) {
-                values.add(JsonObject.builder()
-                        .put("type", "text")
-                        .put("text", text.text())
-                        .put("textSignature", nullable(text.textSignature()))
-                        .build());
-            } else if (block instanceof ThinkingContent thinking) {
-                values.add(JsonObject.builder()
-                        .put("type", "thinking")
-                        .put("thinking", thinking.thinking())
-                        .put("thinkingSignature", nullable(thinking.thinkingSignature()))
-                        .put("redacted", thinking.redacted())
-                        .build());
-            } else if (block instanceof AttachmentContent attachment) {
-                if (writer != null) {
-                    AttachmentRef reference = writer.write(attachment);
-                    if (reference == null) {
-                        throw JaException.protocolError("AttachmentWriter returned null reference");
-                    }
-                    values.add(attachmentRefToJson(reference));
-                } else if (attachment instanceof ImageContent image) {
-                    values.add(JsonObject.builder()
-                            .put("type", "image")
-                            .put("base64Data", image.base64Data())
-                            .put("mimeType", image.mimeType())
-                            .build());
-                } else if (attachment instanceof DocumentContent document) {
-                    values.add(JsonObject.builder()
-                            .put("type", "document")
-                            .put("base64Data", document.base64Data())
-                            .put("mimeType", document.mimeType())
-                            .put("fileName", document.fileName())
-                            .build());
-                } else {
-                    throw JaException.protocolError(
-                            "Unsupported attachment type: " + attachment.getClass().getName());
+            if (writer != null && block instanceof AttachmentContent attachment) {
+                AttachmentRef reference = writer.write(attachment);
+                if (reference == null) {
+                    throw JaException.protocolError("AttachmentWriter returned null reference");
                 }
-            } else if (block instanceof ToolCall call) {
-                JsonObject.Builder callObject = JsonObject.builder()
-                        .put("type", "tool-call")
-                        .put("id", call.id())
-                        .put("name", call.name())
-                        .put("arguments", call.arguments())
-                        .put("argumentsError", nullable(call.argumentsError()));
-                if (call.thoughtSignature() != null) {
-                    callObject.put("thoughtSignature", call.thoughtSignature());
-                }
-                values.add(callObject.build());
+                values.add(attachmentRefToJson(reference));
             } else {
-                throw JaException.protocolError("Unsupported content type: " + block.getClass().getName());
+                values.add(contentBlockToJson(block));
             }
         }
         return JsonArray.of(values);
     }
 
+    /**
+     * Encodes one inline {@link ContentBlock} using the canonical provider-neutral vocabulary.
+     *
+     * <p>Shared by {@link MessageCodec}, {@link StoreRecordCodec}, and wire-redaction adapters so
+     * every content block variant has a single canonical JSON shape.
+     *
+     * @param block non-null content block
+     * @return canonical JSON object
+     */
+    public static JsonObject contentBlockToJson(ContentBlock block) {
+        Objects.requireNonNull(block, "block");
+        if (block instanceof TextContent text) {
+            return JsonObject.builder()
+                    .put("type", "text")
+                    .put("text", text.text())
+                    .put("textSignature", nullable(text.textSignature()))
+                    .build();
+        }
+        if (block instanceof ThinkingContent thinking) {
+            return JsonObject.builder()
+                    .put("type", "thinking")
+                    .put("thinking", thinking.thinking())
+                    .put("thinkingSignature", nullable(thinking.thinkingSignature()))
+                    .put("redacted", thinking.redacted())
+                    .build();
+        }
+        if (block instanceof ImageContent image) {
+            return JsonObject.builder()
+                    .put("type", "image")
+                    .put("base64Data", image.base64Data())
+                    .put("mimeType", image.mimeType())
+                    .build();
+        }
+        if (block instanceof DocumentContent document) {
+            return JsonObject.builder()
+                    .put("type", "document")
+                    .put("base64Data", document.base64Data())
+                    .put("mimeType", document.mimeType())
+                    .put("fileName", document.fileName())
+                    .build();
+        }
+        if (block instanceof ToolCall call) {
+            JsonObject.Builder callObject = JsonObject.builder()
+                    .put("type", "tool-call")
+                    .put("id", call.id())
+                    .put("name", call.name())
+                    .put("arguments", call.arguments())
+                    .put("argumentsError", nullable(call.argumentsError()));
+            if (call.thoughtSignature() != null) {
+                callObject.put("thoughtSignature", call.thoughtSignature());
+            }
+            return callObject.build();
+        }
+        throw JaException.protocolError("Unsupported content type: " + block.getClass().getName());
+    }
+
+    /**
+     * Decodes one inline {@link ContentBlock} without resolving external attachment references.
+     *
+     * @param value persisted content block JSON
+     * @return decoded content block
+     */
+    public static ContentBlock contentBlockFromJson(JsonValue value) {
+        return contentBlockFromJson(requireObject(value, "content block"), null, false);
+    }
+
     /** Decodes content blocks at the persistence trust boundary, resolving or omitting external refs. */
     private static List<ContentBlock> contentFromJson(
             JsonArray array, AttachmentResolver resolver, boolean omitExternalAttachments) {
-        List<ContentBlock> content = new ArrayList<>();
+        List<ContentBlock> content = new ArrayList<>(array.values().size());
         for (JsonValue value : array.values()) {
-            JsonObject object = requireObject(value, "content block");
-            String type = requiredString(object, "type");
-            switch (type) {
-                case "text" -> content.add(new TextContent(
-                        requiredString(object, "text"), nullableString(object, "textSignature")));
-                case "thinking" -> content.add(new ThinkingContent(
-                        requiredString(object, "thinking"),
-                        nullableString(object, "thinkingSignature"),
-                        requiredBoolean(object, "redacted")));
-                case "image" -> content.add(new ImageContent(
-                        requiredString(object, "base64Data"), requiredString(object, "mimeType")));
-                case "document" -> content.add(new DocumentContent(
-                        requiredString(object, "base64Data"),
-                        requiredString(object, "mimeType"),
-                        requiredString(object, "fileName")));
-                case "attachment" -> {
-                    AttachmentRef reference = attachmentRefFromJson(object);
-                    if (omitExternalAttachments) {
-                        continue;
-                    }
-                    if (resolver == null) {
-                        throw JaException.protocolError(
-                                "AttachmentResolver is required to materialize attachment reference: "
-                                        + reference.attachmentId());
-                    }
-                    AttachmentContent resolved = resolver.resolve(reference);
-                    if (resolved == null) {
-                        throw JaException.protocolError(
-                                "AttachmentResolver returned null for attachment reference: "
-                                        + reference.attachmentId());
-                    }
-                    content.add(resolved);
-                }
-                case "tool-call" -> content.add(new ToolCall(
-                        requiredString(object, "id"),
-                        requiredString(object, "name"),
-                        requireObject(object.get("arguments"), "arguments"),
-                        nullableString(object, "argumentsError"),
-                        nullableString(object, "thoughtSignature")));
-                default -> throw JaException.protocolError("Unknown persisted content type: " + type);
+            ContentBlock decoded = contentBlockFromJson(
+                    requireObject(value, "content block"), resolver, omitExternalAttachments);
+            if (decoded != null) {
+                content.add(decoded);
             }
         }
         return List.copyOf(content);
+    }
+
+    /** Decodes one content block object, returning {@code null} only when an external ref is omitted. */
+    private static ContentBlock contentBlockFromJson(
+            JsonObject object, AttachmentResolver resolver, boolean omitExternalAttachments) {
+        String type = requiredString(object, "type");
+        return switch (type) {
+            case "text" -> new TextContent(
+                    requiredString(object, "text"), nullableString(object, "textSignature"));
+            case "thinking" -> new ThinkingContent(
+                    requiredString(object, "thinking"),
+                    nullableString(object, "thinkingSignature"),
+                    requiredBoolean(object, "redacted"));
+            case "image" -> new ImageContent(
+                    requiredString(object, "base64Data"), requiredString(object, "mimeType"));
+            case "document" -> new DocumentContent(
+                    requiredString(object, "base64Data"),
+                    requiredString(object, "mimeType"),
+                    requiredString(object, "fileName"));
+            case "attachment" -> {
+                AttachmentRef reference = attachmentRefFromJson(object);
+                if (omitExternalAttachments) {
+                    yield null;
+                }
+                if (resolver == null) {
+                    throw JaException.protocolError(
+                            "AttachmentResolver is required to materialize attachment reference: "
+                                    + reference.attachmentId());
+                }
+                AttachmentContent resolved = resolver.resolve(reference);
+                if (resolved == null) {
+                    throw JaException.protocolError(
+                            "AttachmentResolver returned null for attachment reference: "
+                                    + reference.attachmentId());
+                }
+                yield resolved;
+            }
+            case "tool-call" -> new ToolCall(
+                    requiredString(object, "id"),
+                    requiredString(object, "name"),
+                    requireObject(object.get("arguments"), "arguments"),
+                    nullableString(object, "argumentsError"),
+                    nullableString(object, "thoughtSignature"));
+            default -> throw JaException.protocolError("Unknown persisted content type: " + type);
+        };
     }
 
     /**
@@ -350,7 +383,7 @@ public final class MessageCodec {
     }
 
     /** Encodes one durable attachment reference into canonical persisted JSON. */
-    private static JsonObject attachmentRefToJson(AttachmentRef reference) {
+    static JsonObject attachmentRefToJson(AttachmentRef reference) {
         Objects.requireNonNull(reference, "reference");
         return JsonObject.builder()
                 .put("type", "attachment")
@@ -364,7 +397,7 @@ public final class MessageCodec {
     }
 
     /** Decodes and validates one durable attachment reference without resolving binary content. */
-    private static AttachmentRef attachmentRefFromJson(JsonObject object) {
+    static AttachmentRef attachmentRefFromJson(JsonObject object) {
         try {
             String modalityName = requiredString(object, "modality");
             MediaModality modality;
@@ -413,12 +446,12 @@ public final class MessageCodec {
     }
 
     /** Converts a nullable Java string to a JSON string or explicit JSON null. */
-    private static JsonValue nullable(String value) {
+    static JsonValue nullable(String value) {
         return value == null ? JsonNull.INSTANCE : new JsonString(value);
     }
 
     /** Reads a required string or throws a persistence-format error. */
-    private static String requiredString(JsonObject object, String name) {
+    static String requiredString(JsonObject object, String name) {
         if (!(object.get(name) instanceof JsonString string)) {
             throw JaException.protocolError("Expected string field: " + name);
         }
@@ -426,23 +459,23 @@ public final class MessageCodec {
     }
 
     /** Reads a nullable string while rejecting other JSON types. */
-    private static String nullableString(JsonObject object, String name) {
-        return nullableStringValue(object.get(name));
+    static String nullableString(JsonObject object, String name) {
+        return nullableStringValue(object.get(name), name);
     }
 
     /** Reads a nullable string value while rejecting other JSON types. */
-    private static String nullableStringValue(JsonValue value) {
+    static String nullableStringValue(JsonValue value, String name) {
         if (value == null || value instanceof JsonNull) {
             return null;
         }
         if (value instanceof JsonString string) {
             return string.value();
         }
-        throw JaException.protocolError("Expected nullable string field");
+        throw JaException.protocolError("Expected nullable string field: " + name);
     }
 
     /** Reads a required object value. */
-    private static JsonObject requireObject(JsonValue value, String name) {
+    static JsonObject requireObject(JsonValue value, String name) {
         if (!(value instanceof JsonObject object)) {
             throw JaException.protocolError("Expected object field: " + name);
         }
@@ -450,7 +483,7 @@ public final class MessageCodec {
     }
 
     /** Reads a required array value. */
-    private static JsonArray requiredArray(JsonObject object, String name) {
+    static JsonArray requiredArray(JsonObject object, String name) {
         if (!(object.get(name) instanceof JsonArray array)) {
             throw JaException.protocolError("Expected array field: " + name);
         }
@@ -458,7 +491,7 @@ public final class MessageCodec {
     }
 
     /** Reads a required boolean value. */
-    private static boolean requiredBoolean(JsonObject object, String name) {
+    static boolean requiredBoolean(JsonObject object, String name) {
         if (!(object.get(name) instanceof JsonBoolean bool)) {
             throw JaException.protocolError("Expected boolean field: " + name);
         }
@@ -466,10 +499,14 @@ public final class MessageCodec {
     }
 
     /** Reads an exact long value without silently truncating decimals. */
-    private static long requiredLong(JsonObject object, String name) {
+    static long requiredLong(JsonObject object, String name) {
         if (!(object.get(name) instanceof JsonNumber number)) {
             throw JaException.protocolError("Expected numeric field: " + name);
         }
-        return number.value().longValueExact();
+        try {
+            return number.value().longValueExact();
+        } catch (ArithmeticException error) {
+            throw JaException.protocolError("Numeric field is not an exact long: " + name, error);
+        }
     }
 }

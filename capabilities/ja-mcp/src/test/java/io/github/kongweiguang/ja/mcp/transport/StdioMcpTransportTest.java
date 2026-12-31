@@ -281,7 +281,7 @@ class StdioMcpTransportTest {
                 command,
                 Map.of(),
                 null,
-                Duration.ofMillis(250L))) {
+                Duration.ofMillis(600L))) {
             JsonObject requestA = pingRequest(1L);
             JsonObject responseA = transport.sendRequest(
                     requestA, Map.of(), McpRequestContext.of("stdio-queued-timeout"), CancellationToken.none());

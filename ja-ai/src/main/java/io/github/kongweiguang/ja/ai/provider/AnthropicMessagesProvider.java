@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.ai.provider;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
@@ -9,7 +12,6 @@ import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
-import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -25,7 +27,6 @@ import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.SystemMessage;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ThinkingContent;
-import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.ToolChoice;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
@@ -37,8 +38,8 @@ import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpTransport;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.spi.SseEvent;
-import io.github.kongweiguang.ja.ai.http.ContextOverflowClassifier;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,6 +54,7 @@ import okhttp3.OkHttpClient;
  */
 public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
     private static final String ANTHROPIC_VERSION = "2023-06-01";
+    private static final JsonFactory RAW_JSON_FACTORY = new JsonFactory();
 
     /** Creates a provider with the default Jackson codec. */
     public AnthropicMessagesProvider(
@@ -99,7 +101,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
     protected HttpRequestSpec buildRequest(CompletionRequest request, String credential) {
         CompatibilityProfile compatibility = request.model().compatibility();
         boolean forcedToolChoice = isForcedToolChoice(request.toolChoice());
-        int thinkingBudget = forcedToolChoice ? 0 : thinkingBudget(request.thinkingLevel());
+        int thinkingBudget = forcedToolChoice
+                ? 0
+                : ProviderRequestSupport.thinkingBudget(request.thinkingLevel());
         int maxTokens = request.maxTokens() == null
                 ? Math.max(1_024, thinkingBudget + 1_024)
                 : request.maxTokens();
@@ -185,13 +189,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
         ProviderRequestSupport.applyExtraBody(body, compatibility, codec());
 
-        Map<String, String> headers = new LinkedHashMap<>();
-        if (!request.model().isAnonymous() && credential != null && !credential.isBlank()) {
-            headers.put("x-api-key", credential);
-        }
+        Map<String, String> headers =
+                ProviderRequestSupport.sseHeaders(request, credential, "x-api-key", "");
         headers.put("anthropic-version", ANTHROPIC_VERSION);
-        headers.put("Content-Type", "application/json");
-        headers.put("Accept", "text/event-stream");
         return HttpRequestSpec.post(
                 request.model().endpoint(), assembleHeaders(request, headers), codec().toJson(body.build()));
     }
@@ -256,7 +256,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                     .build();
         }
         if (message instanceof ToolResultMessage result) {
-            rejectToolResultAttachments(result.content());
+            ProviderRequestSupport.rejectToolResultAttachments(result.content(), "Anthropic");
             return JsonObject.builder()
                     .put("role", "user")
                     .put("content", new JsonArray(List.of(JsonObject.builder()
@@ -449,17 +449,6 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         return toolChoice instanceof ToolChoice.Required || toolChoice instanceof ToolChoice.Named;
     }
 
-    /** Rejects tool-result attachments because this provider maps tool results as plain text. */
-    private static void rejectToolResultAttachments(List<ContentBlock> content) {
-        for (ContentBlock block : content) {
-            if (block instanceof AttachmentContent attachment) {
-                throw JaException.unsupportedMedia(
-                        "Anthropic tool results support text content only; unsupported attachment modality "
-                                + attachment.modality() + " with MIME type " + attachment.mimeType());
-            }
-        }
-    }
-
     /** Encodes PDFs as base64 documents and text files as Anthropic native text documents. */
     private static JsonObject documentBlock(DocumentContent document) {
         if ("application/pdf".equals(document.mimeType())) {
@@ -512,17 +501,6 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
             }
         }
         return new JsonArray(values);
-    }
-
-    /** Maps normalized reasoning effort to Anthropic budget tokens. */
-    private static int thinkingBudget(ThinkingLevel level) {
-        return switch (level) {
-            case OFF -> 0;
-            case MINIMAL -> 1_024;
-            case LOW -> 2_048;
-            case MEDIUM -> 4_096;
-            case HIGH -> 8_192;
-        };
     }
 
     /** Indexed SSE parser for Anthropic content blocks and cumulative message usage. */
@@ -590,18 +568,12 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                         "Anthropic stream reached message_stop without a non-empty stop_reason");
             }
             blockOrder.forEach(this::finishBlock);
-            long total = totalTokens != 0 ? totalTokens : Math.addExact(inputTokens, outputTokens);
-            Usage usage = new Usage(
-                    inputTokens,
-                    outputTokens,
-                    cacheReadTokens,
-                    cacheWriteTokens,
-                    reasoningTokens,
-                    total);
-            StopReason finalReason = stopReason == StopReason.STOP && hasToolCalls()
-                    ? StopReason.TOOL_USE
-                    : stopReason;
-            return accumulator.complete(finalReason, usage, responseId);
+            Usage usage = ProviderRequestSupport.finalizeUsage(
+                    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens);
+            return accumulator.complete(
+                    ProviderRequestSupport.finalStopReason(stopReason, hasToolCalls()),
+                    usage,
+                    responseId);
         }
 
         /** Invalidates every unfinished tool call before an error snapshot becomes visible. */
@@ -691,10 +663,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                         throw JaException.protocolError(
                                 "Anthropic tool_use input must be a JSON object");
                     }
-                    String rawBlock = extractRawObjectField(rawEvent, "content_block");
-                    String rawInput = rawBlock == null
-                            ? null
-                            : extractRawObjectField(rawBlock, "input");
+                    String rawInput = extractNestedRawObjectField(rawEvent, "content_block", "input");
                     if (rawInput == null) {
                         throw JaException.protocolError(
                                 "Anthropic tool_use input could not be isolated for strict parsing");
@@ -856,24 +825,15 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
 
         /** Updates only fields present in a cumulative usage object, preserving message_start values. */
         private void readUsage(JsonObject usage) {
-            if (present(usage, "input_tokens")) {
-                inputTokens = ProviderRequestSupport.longValue(usage, "input_tokens");
-            }
-            if (present(usage, "output_tokens")) {
-                outputTokens = ProviderRequestSupport.longValue(usage, "output_tokens");
-            }
-            if (present(usage, "cache_read_input_tokens")) {
-                cacheReadTokens = ProviderRequestSupport.longValue(usage, "cache_read_input_tokens");
-            }
-            if (present(usage, "cache_creation_input_tokens")) {
-                cacheWriteTokens = ProviderRequestSupport.longValue(usage, "cache_creation_input_tokens");
-            }
-            if (present(usage, "reasoning_tokens")) {
-                reasoningTokens = ProviderRequestSupport.longValue(usage, "reasoning_tokens");
-            }
-            if (present(usage, "total_tokens")) {
-                totalTokens = ProviderRequestSupport.longValue(usage, "total_tokens");
-            }
+            inputTokens = ProviderRequestSupport.longOrDefault(usage, "input_tokens", inputTokens);
+            outputTokens = ProviderRequestSupport.longOrDefault(usage, "output_tokens", outputTokens);
+            cacheReadTokens = ProviderRequestSupport.longOrDefault(
+                    usage, "cache_read_input_tokens", cacheReadTokens);
+            cacheWriteTokens = ProviderRequestSupport.longOrDefault(
+                    usage, "cache_creation_input_tokens", cacheWriteTokens);
+            reasoningTokens = ProviderRequestSupport.longOrDefault(
+                    usage, "reasoning_tokens", reasoningTokens);
+            totalTokens = ProviderRequestSupport.longOrDefault(usage, "total_tokens", totalTokens);
             accumulator.updateUsage(new Usage(
                     inputTokens,
                     outputTokens,
@@ -881,12 +841,6 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                     cacheWriteTokens,
                     reasoningTokens,
                     totalTokens));
-        }
-
-        /** Returns whether a usage field is present and not JSON null. */
-        private static boolean present(JsonObject object, String key) {
-            JsonValue value = object.get(key);
-            return value != null && !(value instanceof JsonNull);
         }
 
         /** Returns whether any tool block has started. */
@@ -922,10 +876,8 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
             if ("rate_limit_error".equals(type)) {
                 return JaException.rateLimited(message, null, null);
             }
-            return ContextOverflowClassifier.classify(null, code, type, message, null)
-                    .map(classified -> JaException.of(
-                            classified.errorCode(), false, null, null, message, null))
-                    .orElseGet(() -> JaException.providerError(message, false, null, null));
+            return ProviderRequestSupport.classifyOverflowOrProviderError(
+                    code, type, message, message);
         }
     }
 
@@ -937,177 +889,88 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
     }
 
     /**
-     * Finds a raw JSON member value inside an already validated object without reserializing it.
+     * Slices the exact raw JSON object text of a nested field using Jackson's streaming tokenizer.
      *
-     * <p>Anthropic content_block_start carries tool_use.input inside the same event envelope as
-     * status metadata. Parsing the envelope into a tree first would collapse duplicate input keys,
-     * so this scanner slices the exact raw value for strict parsing while the later tree parse only
-     * supplies metadata such as block type, id, and name.
+     * <p>Slicing before tree parsing preserves duplicate keys inside {@code content_block.input}
+     * so {@link JsonCodec#parseStrictObject(String)} can reject them without re-serializing the
+     * surrounding event envelope.
      */
-    private static String extractRawObjectField(String json, String fieldName) {
-        int objectStart = skipJsonWhitespace(json, 0);
-        if (objectStart >= json.length() || json.charAt(objectStart) != '{') {
-            throw JaException.protocolError("Anthropic event root must be a JSON object");
+    private static String extractNestedRawObjectField(
+            String json, String outerField, String innerField) {
+        try (JsonParser parser = RAW_JSON_FACTORY.createParser(json)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw JaException.protocolError("Anthropic event root must be a JSON object");
+            }
+            String found = null;
+            JsonToken token;
+            while ((token = parser.nextToken()) != null && token != JsonToken.END_OBJECT) {
+                if (token != JsonToken.FIELD_NAME) {
+                    throw JaException.protocolError("Anthropic event object field is malformed");
+                }
+                String key = parser.currentName();
+                JsonToken valueToken = requireNextToken(parser);
+                if (outerField.equals(key) && valueToken == JsonToken.START_OBJECT) {
+                    found = readRawObjectField(parser, json, innerField);
+                } else {
+                    if (outerField.equals(key)) {
+                        found = null;
+                    }
+                    parser.skipChildren();
+                }
+            }
+            if (token != JsonToken.END_OBJECT) {
+                throw JaException.protocolError("Anthropic event object is unterminated");
+            }
+            return found;
+        } catch (IOException | ArithmeticException error) {
+            throw JaException.protocolError("Anthropic event JSON is malformed", error);
         }
-        int index = skipJsonWhitespace(json, objectStart + 1);
-        if (index < json.length() && json.charAt(index) == '}') {
-            return null;
-        }
+    }
+
+    /** Scans the currently open object and returns the raw slice of its last matching object field. */
+    private static String readRawObjectField(JsonParser parser, String json, String fieldName)
+            throws IOException {
         String found = null;
-        while (index < json.length()) {
-            if (json.charAt(index) != '"') {
+        JsonToken token;
+        while ((token = parser.nextToken()) != null && token != JsonToken.END_OBJECT) {
+            if (token != JsonToken.FIELD_NAME) {
                 throw JaException.protocolError("Anthropic event object field is malformed");
             }
-            int keyEnd = findJsonStringEnd(json, index);
-            String key = decodeJsonString(json, index, keyEnd);
-            index = skipJsonWhitespace(json, keyEnd);
-            if (index >= json.length() || json.charAt(index) != ':') {
-                throw JaException.protocolError("Anthropic event object is missing a separator");
-            }
-            int valueStart = skipJsonWhitespace(json, index + 1);
-            int valueEnd = findJsonValueEnd(json, valueStart);
+            String key = parser.currentName();
+            JsonToken valueToken = requireNextToken(parser);
             if (fieldName.equals(key)) {
-                found = json.substring(valueStart, valueEnd);
+                if (valueToken == JsonToken.START_OBJECT) {
+                    int start = Math.toIntExact(parser.currentTokenLocation().getCharOffset());
+                    parser.skipChildren();
+                    if (parser.currentToken() != JsonToken.END_OBJECT) {
+                        throw JaException.protocolError("Anthropic event value is unterminated");
+                    }
+                    int end = Math.toIntExact(parser.currentTokenLocation().getCharOffset() + 1L);
+                    if (start < 0 || end > json.length() || start > end) {
+                        throw JaException.protocolError("Anthropic event JSON offset is invalid");
+                    }
+                    found = json.substring(start, end);
+                } else {
+                    found = null;
+                    parser.skipChildren();
+                }
+            } else {
+                parser.skipChildren();
             }
-            index = skipJsonWhitespace(json, valueEnd);
-            if (index >= json.length()) {
-                break;
-            }
-            char next = json.charAt(index);
-            if (next == ',') {
-                index = skipJsonWhitespace(json, index + 1);
-                continue;
-            }
-            if (next == '}') {
-                break;
-            }
-            throw JaException.protocolError("Anthropic event object is malformed");
+        }
+        if (token != JsonToken.END_OBJECT) {
+            throw JaException.protocolError("Anthropic event object is unterminated");
         }
         return found;
     }
 
-    /** Returns the exclusive end offset of a JSON string token beginning at its quote. */
-    private static int findJsonStringEnd(String json, int quoteStart) {
-        int index = quoteStart + 1;
-        while (index < json.length()) {
-            char current = json.charAt(index);
-            if (current == '\\') {
-                index += 2;
-                continue;
-            }
-            if (current == '"') {
-                return index + 1;
-            }
-            index++;
-        }
-        throw JaException.protocolError("Anthropic event contains an unterminated string");
-    }
-
-    /** Returns the exclusive end offset of any JSON value beginning at the supplied offset. */
-    private static int findJsonValueEnd(String json, int valueStart) {
-        if (valueStart >= json.length()) {
+    /** Advances to the field value token or reports a truncated event object. */
+    private static JsonToken requireNextToken(JsonParser parser) throws IOException {
+        JsonToken valueToken = parser.nextToken();
+        if (valueToken == null) {
             throw JaException.protocolError("Anthropic event value is missing");
         }
-        char first = json.charAt(valueStart);
-        if (first == '"') {
-            return findJsonStringEnd(json, valueStart);
-        }
-        if (first == '{' || first == '[') {
-            int depth = 0;
-            int index = valueStart;
-            while (index < json.length()) {
-                char current = json.charAt(index);
-                if (current == '"') {
-                    index = findJsonStringEnd(json, index);
-                    continue;
-                }
-                if (current == '{' || current == '[') {
-                    depth++;
-                } else if (current == '}' || current == ']') {
-                    depth--;
-                    if (depth == 0) {
-                        return index + 1;
-                    }
-                }
-                index++;
-            }
-            throw JaException.protocolError("Anthropic event value is unterminated");
-        }
-        int index = valueStart;
-        while (index < json.length()) {
-            char current = json.charAt(index);
-            if (current == ',' || current == '}' || current == ']'
-                    || Character.isWhitespace(current)) {
-                break;
-            }
-            index++;
-        }
-        if (index == valueStart) {
-            throw JaException.protocolError("Anthropic event value is malformed");
-        }
-        return index;
-    }
-
-    /** Decodes a JSON string token for exact field-name comparison. */
-    private static String decodeJsonString(String json, int quoteStart, int quoteEnd) {
-        StringBuilder decoded = new StringBuilder(quoteEnd - quoteStart);
-        int index = quoteStart + 1;
-        while (index < quoteEnd - 1) {
-            char current = json.charAt(index);
-            if (current != '\\') {
-                decoded.append(current);
-                index++;
-                continue;
-            }
-            if (index + 1 >= quoteEnd - 1) {
-                throw JaException.protocolError("Anthropic event string escape is malformed");
-            }
-            char escaped = json.charAt(index + 1);
-            switch (escaped) {
-                case '"' -> decoded.append('"');
-                case '\\' -> decoded.append('\\');
-                case '/' -> decoded.append('/');
-                case 'b' -> decoded.append('\b');
-                case 'f' -> decoded.append('\f');
-                case 'n' -> decoded.append('\n');
-                case 'r' -> decoded.append('\r');
-                case 't' -> decoded.append('\t');
-                case 'u' -> {
-                    if (index + 5 >= quoteEnd) {
-                        throw JaException.protocolError("Anthropic event unicode escape is malformed");
-                    }
-                    int code = parseHex4(json, index + 2);
-                    decoded.append((char) code);
-                    index += 4;
-                }
-                default -> throw JaException.protocolError(
-                        "Anthropic event string escape is invalid");
-            }
-            index += 2;
-        }
-        return decoded.toString();
-    }
-
-    /** Parses four hexadecimal digits for a JSON unicode escape. */
-    private static int parseHex4(String json, int start) {
-        int value = 0;
-        for (int offset = 0; offset < 4; offset++) {
-            int digit = Character.digit(json.charAt(start + offset), 16);
-            if (digit < 0) {
-                throw JaException.protocolError("Anthropic event unicode escape is invalid");
-            }
-            value = (value << 4) | digit;
-        }
-        return value;
-    }
-
-    /** Skips JSON whitespace starting at the supplied offset. */
-    private static int skipJsonWhitespace(String json, int start) {
-        int index = start;
-        while (index < json.length() && Character.isWhitespace(json.charAt(index))) {
-            index++;
-        }
-        return index;
+        return valueToken;
     }
 
     /** Mutable assembly state for one provider-indexed content block. */

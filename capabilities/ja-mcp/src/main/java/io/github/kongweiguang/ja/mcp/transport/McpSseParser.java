@@ -2,6 +2,8 @@
 package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -53,6 +55,23 @@ final class McpSseParser {
     /** Dispatches a final event when a finite stream ends without a trailing blank line. */
     Event finish() {
         return dispatch();
+    }
+
+    /** Splits and parses an entire buffered SSE body into complete events in stream order. */
+    static List<Event> parseAll(String body) {
+        McpSseParser parser = new McpSseParser();
+        List<Event> events = new ArrayList<>();
+        for (String line : (body == null ? "" : body).split("\\r\\n|\\r|\\n", -1)) {
+            Event event = parser.accept(line);
+            if (event != null) {
+                events.add(event);
+            }
+        }
+        Event tail = parser.finish();
+        if (tail != null) {
+            events.add(tail);
+        }
+        return events;
     }
 
     /** Returns the current complete event and resets all per-event state. */

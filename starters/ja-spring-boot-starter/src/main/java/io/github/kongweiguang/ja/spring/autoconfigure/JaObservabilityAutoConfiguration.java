@@ -2,9 +2,9 @@
 package io.github.kongweiguang.ja.spring.autoconfigure;
 
 import io.github.kongweiguang.ja.observability.JaObservability;
-import io.github.kongweiguang.ja.observability.JaObservabilityOptions;
 import io.github.kongweiguang.ja.observability.ObservabilityMiddleware;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaObservabilitySupport;
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
@@ -53,17 +53,10 @@ public class JaObservabilityAutoConfiguration {
             ObjectProvider<ObservationRegistry> observationRegistry,
             JaProperties properties) {
         JaProperties.ObservabilityProperties observability = properties.getObservability();
-        JaObservabilityOptions options = JaObservabilityOptions.builder()
-                .metricsEnabled(observability.isMetricsEnabled())
-                .tracingEnabled(observability.isTracingEnabled())
-                .histogramEnabled(observability.isHistogramEnabled())
-                .allowedProviders(observability.getAllowedProviders())
-                .allowedModels(observability.getAllowedModels())
-                .allowedToolNames(observability.getAllowedToolNames())
-                .build();
         ObservationRegistry registry =
                 observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
-        return JaObservability.create(meterRegistry, registry, options);
+        return JaObservability.create(
+                meterRegistry, registry, JaObservabilitySupport.buildOptions(observability));
     }
 
     /**

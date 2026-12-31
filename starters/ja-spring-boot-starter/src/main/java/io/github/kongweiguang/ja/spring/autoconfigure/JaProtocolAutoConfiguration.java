@@ -1,10 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.spring.autoconfigure;
 
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
-import io.github.kongweiguang.ja.protocol.ProtocolAdapters;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
 import io.github.kongweiguang.ja.protocol.ProtocolResponseOptions;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
@@ -12,6 +10,7 @@ import io.github.kongweiguang.ja.spring.properties.JaProtocolProperties;
 import io.github.kongweiguang.ja.spring.web.AgentSseBridge;
 import io.github.kongweiguang.ja.spring.web.JaWebAutoConfiguration;
 import io.github.kongweiguang.ja.spring.web.ProtocolSseBridge;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaProtocolSupport;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
@@ -48,30 +47,21 @@ public class JaProtocolAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(ProtocolMediaPolicy.class)
     public ProtocolMediaPolicy protocolMediaPolicy(JaProtocolProperties properties) {
-        return new ProtocolMediaPolicy(
-                properties.isAllowRemoteMediaUrls(),
-                properties.getMaxInlineBytes());
+        return JaProtocolSupport.buildMediaPolicy(properties);
     }
 
     /** Registers default per-stream protocol rendering options from {@code ja.agent.protocol.*}. */
     @Bean
     @ConditionalOnMissingBean(ProtocolStreamOptions.class)
     public ProtocolStreamOptions protocolStreamOptions(JaProtocolProperties properties) {
-        return ProtocolStreamOptions.builder()
-                .includeReasoning(properties.isIncludeReasoning())
-                .includeUsage(properties.isIncludeUsage())
-                .emitToolResultsAsText(properties.isEmitToolResultsAsText())
-                .build();
+        return JaProtocolSupport.buildStreamOptions(properties);
     }
 
     /** Registers default non-streaming response options from {@code ja.agent.protocol.*}. */
     @Bean
     @ConditionalOnMissingBean(ProtocolResponseOptions.class)
     public ProtocolResponseOptions protocolResponseOptions(JaProtocolProperties properties) {
-        return ProtocolResponseOptions.builder()
-                .includeReasoning(properties.isIncludeReasoning())
-                .includeUsage(properties.isIncludeUsage())
-                .build();
+        return JaProtocolSupport.buildResponseOptions(properties);
     }
 
     /**
@@ -84,10 +74,8 @@ public class JaProtocolAutoConfiguration {
     public ProtocolAdapterRegistry protocolAdapterRegistry(
             ProtocolMediaPolicy mediaPolicy,
             ObjectProvider<ProtocolAdapter> customAdapters) {
-        ProtocolAdapterRegistry.Builder builder =
-                ProtocolAdapters.defaults(new JacksonJsonCodec(), mediaPolicy).toBuilder();
-        customAdapters.orderedStream().forEach(builder::register);
-        return builder.build();
+        return JaProtocolSupport.buildAdapterRegistry(
+                mediaPolicy, customAdapters.orderedStream().toList());
     }
 
     /**

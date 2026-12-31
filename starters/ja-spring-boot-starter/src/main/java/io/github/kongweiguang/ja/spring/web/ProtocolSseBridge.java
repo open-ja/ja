@@ -9,8 +9,8 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
+import io.github.kongweiguang.ja.starter.common.web.ProtocolSseBridgeSupport;
 import java.time.Duration;
-import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 import org.springframework.http.HttpHeaders;
@@ -19,11 +19,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * Thin Spring MVC bridge composing {@link AgentSseBridge} with {@link ProtocolAdapterRegistry}
  * and default {@link ProtocolStreamOptions}.
- *
- * <p>Keeps protocol framing, SSE delivery, and HTTP routing strictly decoupled: host controllers
- * retain full control over routes and authentication while delegating streaming translation and
- * protocol-required HTTP response headers (such as {@code x-vercel-ai-ui-message-stream: v1}) to
- * this helper.
  *
  * @author kongweiguang
  */
@@ -61,23 +56,15 @@ public final class ProtocolSseBridge {
         return defaultStreamOptions;
     }
 
-    /**
-     * Bridges {@code runKey} using an explicit {@link ProtocolAdapter} and optional stream options.
-     *
-     * <p>When {@code options} is {@code null}, {@link #defaultStreamOptions()} is passed to the
-     * adapter so starter-configured defaults apply consistently.
-     */
+    /** Bridges {@code runKey} using an explicit {@link ProtocolAdapter} and optional stream options. */
     public SseEmitter bridge(
             RunKey runKey,
             DeliveryCursor cursor,
             Duration timeout,
             ProtocolAdapter adapter,
             ProtocolStreamOptions options) {
-        Objects.requireNonNull(adapter, "adapter");
-        ProtocolStreamOptions effectiveOptions = options == null ? defaultStreamOptions : options;
-        WireEventTranslator translator = Objects.requireNonNull(
-                adapter.streamTranslator(effectiveOptions),
-                "adapter.streamTranslator(options) must not return null");
+        WireEventTranslator translator =
+                ProtocolSseBridgeSupport.resolveTranslator(adapter, options, defaultStreamOptions);
         return sseBridge.get().bridge(runKey, cursor, timeout, translator);
     }
 
@@ -87,10 +74,7 @@ public final class ProtocolSseBridge {
         return bridge(runKey, cursor, timeout, adapter, defaultStreamOptions);
     }
 
-    /**
-     * Bridges {@code runKey} using an explicit {@link ProtocolAdapter} and a {@code Last-Event-ID}
-     * reconnection cursor.
-     */
+    /** Bridges {@code runKey} using an explicit {@link ProtocolAdapter} and a {@code Last-Event-ID} cursor. */
     public SseEmitter bridge(
             RunKey runKey,
             String lastEventId,
@@ -100,18 +84,19 @@ public final class ProtocolSseBridge {
         return bridge(runKey, EventDelivery.parseCursor(lastEventId), timeout, adapter, options);
     }
 
-    /**
-     * Bridges {@code runKey} by resolving {@code protocolId} from {@link #registry()} and parsing
-     * {@code lastEventId} via {@link EventDelivery#parseCursor(String)}.
-     */
+    /** Bridges {@code runKey} by {@code protocolId} and {@code lastEventId}. */
     public SseEmitter bridge(
             RunKey runKey,
             String lastEventId,
             Duration timeout,
             String protocolId,
             ProtocolStreamOptions options) {
-        ProtocolAdapter adapter = registry.require(protocolId);
-        return bridge(runKey, EventDelivery.parseCursor(lastEventId), timeout, adapter, options);
+        return bridge(
+                runKey,
+                EventDelivery.parseCursor(lastEventId),
+                timeout,
+                registry.require(protocolId),
+                options);
     }
 
     /** Bridges {@code runKey} by {@code protocolId} using {@link #defaultStreamOptions()}. */
@@ -127,8 +112,7 @@ public final class ProtocolSseBridge {
             Duration timeout,
             String protocolId,
             ProtocolStreamOptions options) {
-        ProtocolAdapter adapter = registry.require(protocolId);
-        return bridge(runKey, cursor, timeout, adapter, options);
+        return bridge(runKey, cursor, timeout, registry.require(protocolId), options);
     }
 
     /** Bridges an {@link AgentRun} by {@code protocolId} using {@code lastEventId} and options. */
@@ -142,25 +126,10 @@ public final class ProtocolSseBridge {
         return bridge(run.runKey(), lastEventId, timeout, protocolId, options);
     }
 
-    /**
-     * Builds Spring {@link HttpHeaders} containing {@code Content-Type} and every protocol-specific
-     * response header declared by {@code adapter} for streaming or non-streaming responses.
-     */
+    /** Builds Spring {@link HttpHeaders} containing {@code Content-Type} and protocol headers. */
     public HttpHeaders responseHeaders(ProtocolAdapter adapter, boolean streaming) {
-        Objects.requireNonNull(adapter, "adapter");
         HttpHeaders headers = new HttpHeaders();
-        String contentType = adapter.contentType(streaming);
-        if (contentType != null && !contentType.isBlank()) {
-            headers.set(HttpHeaders.CONTENT_TYPE, contentType);
-        }
-        Map<String, String> protocolHeaders = adapter.responseHeaders(streaming);
-        if (protocolHeaders != null) {
-            protocolHeaders.forEach((name, value) -> {
-                if (name != null && !name.isBlank() && value != null) {
-                    headers.set(name, value);
-                }
-            });
-        }
+        ProtocolSseBridgeSupport.responseHeaders(adapter, streaming).forEach(headers::set);
         return headers;
     }
 

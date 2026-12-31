@@ -68,7 +68,7 @@ public abstract class AbstractStreamingProvider implements ModelProvider {
             HttpTransport transport,
             CredentialResolver credentialResolver,
             RetryPolicy retryPolicy) {
-        this(transport, new JacksonJsonCodec(), credentialResolver, retryPolicy);
+        this(transport, JacksonJsonCodec.shared(), credentialResolver, retryPolicy);
     }
 
     /** Builds one fresh upstream request for an attempt. */

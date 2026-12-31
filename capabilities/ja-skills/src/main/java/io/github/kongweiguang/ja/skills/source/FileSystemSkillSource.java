@@ -101,7 +101,7 @@ public final class FileSystemSkillSource implements SkillSource {
         Discovery discovery = new Discovery();
         Path realRoot = resolveRoot(diagnostics);
         if (realRoot != null) {
-            scanDirectory(realRoot, realRoot, true, discovery, diagnostics);
+            scanResolvedDirectory(realRoot, realRoot, true, discovery, diagnostics);
         }
         snapshot = new Snapshot(realRoot, Map.copyOf(discovery.paths), true);
         return discovery.descriptors.values().stream()
@@ -123,7 +123,7 @@ public final class FileSystemSkillSource implements SkillSource {
             if (current.realRoot() == null) {
                 throw new IOException("Skill root is unavailable");
             }
-            SkillDocument document = parseConfinedFile(current.realRoot(), path);
+            SkillDocument document = parseConfinedFile(current.realRoot(), path, true);
             if (!document.descriptor().name().equals(validName)) {
                 throw new SkillValidationException(
                         "Skill file name changed from '" + validName + "' to '"
@@ -168,29 +168,62 @@ public final class FileSystemSkillSource implements SkillSource {
             Discovery discovery,
             List<SkillDiagnostic> diagnostics) {
         Path realDirectory = resolveWithinRoot(directory, realRoot, diagnostics);
-        if (realDirectory == null || !discovery.visitedDirectories.add(realDirectory)) {
+        if (realDirectory != null) {
+            scanResolvedDirectory(realDirectory, realRoot, includeRootFiles, discovery, diagnostics);
+        }
+    }
+
+    /** Classifies directory children with one attribute read per entry so syscalls stay minimal. */
+    private void scanResolvedDirectory(
+            Path realDirectory,
+            Path realRoot,
+            boolean includeRootFiles,
+            Discovery discovery,
+            List<SkillDiagnostic> diagnostics) {
+        if (!discovery.visitedDirectories.add(realDirectory)) {
             return;
         }
         List<Path> entries = listEntries(realDirectory, diagnostics);
         if (entries == null) {
             return;
         }
-        Optional<Path> declaredSkill = entries.stream()
-                .filter(path -> path.getFileName().toString().equals(SKILL_FILE_NAME))
-                .filter(Files::isRegularFile)
-                .findFirst();
-        if (declaredSkill.isPresent()) {
-            scanFile(declaredSkill.get(), realRoot, discovery, diagnostics);
+        Path declaredSkill = null;
+        List<Path> markdownFiles = includeRootFiles ? new ArrayList<>() : List.of();
+        List<Path> subdirectories = new ArrayList<>();
+        for (Path entry : entries) {
+            Path fileNamePath = entry.getFileName();
+            if (fileNamePath == null) {
+                continue;
+            }
+            String filename = fileNamePath.toString();
+            boolean isSkillFile = SKILL_FILE_NAME.equals(filename);
+            if (!isSkillFile && filename.startsWith(".")) {
+                continue;
+            }
+            BasicFileAttributes attributes = readAttributesQuietly(entry);
+            if (attributes == null) {
+                continue;
+            }
+            if (isSkillFile && attributes.isRegularFile()) {
+                declaredSkill = entry;
+                break;
+            }
+            if (includeRootFiles && filename.endsWith(".md") && attributes.isRegularFile()) {
+                markdownFiles.add(entry);
+            } else if (attributes.isDirectory()) {
+                subdirectories.add(entry);
+            }
+        }
+        if (declaredSkill != null) {
+            scanFile(declaredSkill, realRoot, discovery, diagnostics);
             return;
         }
-        if (includeRootFiles) {
-            entries.stream()
-                    .filter(this::isVisibleMarkdownFile)
-                    .forEach(path -> scanFile(path, realRoot, discovery, diagnostics));
+        for (Path file : markdownFiles) {
+            scanFile(file, realRoot, discovery, diagnostics);
         }
-        entries.stream()
-                .filter(this::isVisibleDirectory)
-                .forEach(path -> scanDirectory(path, realRoot, false, discovery, diagnostics));
+        for (Path subdir : subdirectories) {
+            scanDirectory(subdir, realRoot, false, discovery, diagnostics);
+        }
     }
 
     /** Reads and sorts direct children so collision winners do not depend on filesystem iteration order. */
@@ -211,12 +244,12 @@ public final class FileSystemSkillSource implements SkillSource {
     private void scanFile(
             Path file, Path realRoot, Discovery discovery, List<SkillDiagnostic> diagnostics) {
         Path realFile = resolveWithinRoot(file, realRoot, diagnostics);
-        if (realFile == null || !Files.isRegularFile(realFile) || !discovery.visitedFiles.add(realFile)) {
+        if (realFile == null || !discovery.visitedFiles.add(realFile)) {
             return;
         }
         Path location = realFile;
         try {
-            SkillDocument document = parseConfinedFile(realRoot, realFile);
+            SkillDocument document = parseConfinedFile(realRoot, realFile, false);
             SkillDescriptor descriptor = document.descriptor();
             SkillDescriptor existing = discovery.descriptors.putIfAbsent(descriptor.name(), descriptor);
             if (existing == null) {
@@ -242,13 +275,14 @@ public final class FileSystemSkillSource implements SkillSource {
      * Reads one confined skill file after no-follow inspection, then rechecks root ownership after open and read.
      * Checking file identity when the filesystem exposes a file key catches same-root replacement races as well.
      */
-    private SkillDocument parseConfinedFile(Path realRoot, Path candidate) throws IOException {
-        Path confined = resolveConfinedFile(realRoot, candidate);
-        BasicFileAttributes attributes = readAttributesNoFollow(confined, "Cannot inspect skill file");
-        Object fileKey = attributes.fileKey();
-        try (InputStream input = openConfinedStream(realRoot, confined, fileKey)) {
-            SkillDocument document = parser.parse(sourceId, confined.toString(), input);
-            verifyBoundary(realRoot, confined, fileKey, "after read");
+    private SkillDocument parseConfinedFile(
+            Path realRoot, Path candidate, boolean verifyCanonical) throws IOException {
+        ConfinedFile confined = resolveConfinedFileAttributes(realRoot, candidate, verifyCanonical);
+        Path realPath = confined.realPath();
+        Object fileKey = confined.attributes().fileKey();
+        try (InputStream input = openConfinedStream(realRoot, realPath, fileKey)) {
+            SkillDocument document = parser.parse(sourceId, realPath.toString(), input);
+            verifyBoundary(realRoot, realPath, fileKey, "after read");
             return document;
         }
     }
@@ -258,10 +292,20 @@ public final class FileSystemSkillSource implements SkillSource {
      * Permission and I/O failures are wrapped with the affected path so diagnostics stay actionable.
      */
     static Path resolveConfinedFile(Path realRoot, Path candidate) throws IOException {
+        return resolveConfinedFileAttributes(realRoot, candidate, true).realPath();
+    }
+
+    /**
+     * Inspects NOFOLLOW attributes once and optionally re-checks root directory status and
+     * canonical path confinement (skipped only when the caller just resolved both immediately
+     * prior to opening; post-open and post-read boundary checks still run in full).
+     */
+    private static ConfinedFile resolveConfinedFileAttributes(
+            Path realRoot, Path candidate, boolean verifyCanonical) throws IOException {
         if (realRoot == null) {
             throw new IOException("Skill root is unavailable");
         }
-        if (!Files.isDirectory(realRoot)) {
+        if (verifyCanonical && !Files.isDirectory(realRoot)) {
             throw new IOException("Skill root is not a directory: " + realRoot);
         }
         if (candidate == null) {
@@ -275,11 +319,13 @@ public final class FileSystemSkillSource implements SkillSource {
         if (!attributes.isRegularFile()) {
             throw new IOException("Skill path is not a regular file: " + normalized);
         }
-        Path realPath = resolveRealPath(normalized, "Cannot resolve skill path");
-        if (!realPath.startsWith(realRoot)) {
+        Path realPath = verifyCanonical
+                ? resolveRealPath(normalized, "Cannot resolve skill path")
+                : normalized;
+        if (verifyCanonical && !realPath.startsWith(realRoot)) {
             throw new IOException("Path outside skill root: " + realPath);
         }
-        return realPath;
+        return new ConfinedFile(realPath, attributes);
     }
 
     /** Opens a no-follow read channel, then verifies the opened path still belongs to the root. */
@@ -397,21 +443,23 @@ public final class FileSystemSkillSource implements SkillSource {
         }
     }
 
-    /** Returns whether a path is a visible root-level Markdown candidate. */
-    private boolean isVisibleMarkdownFile(Path path) {
-        String filename = path.getFileName().toString();
-        return !filename.startsWith(".") && filename.endsWith(".md") && Files.isRegularFile(path);
-    }
-
-    /** Returns whether a path is a visible directory candidate, following safe symlinks during later resolution. */
-    private boolean isVisibleDirectory(Path path) {
-        return !path.getFileName().toString().startsWith(".") && Files.isDirectory(path);
+    /** Reads basic attributes once during directory classification, skipping inaccessible entries. */
+    private static BasicFileAttributes readAttributesQuietly(Path path) {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class);
+        } catch (IOException | SecurityException error) {
+            return null;
+        }
     }
 
     /** Returns a concise non-null error detail suitable for diagnostics. */
-    private static String safeMessage(Throwable error) {
+    static String safeMessage(Throwable error) {
         String message = error.getMessage();
         return error.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);
+    }
+
+    /** Canonical path paired with its NOFOLLOW attributes from one inspection syscall. */
+    private record ConfinedFile(Path realPath, BasicFileAttributes attributes) {
     }
 
     /** Atomic root and path mapping generation published after each complete scan. */

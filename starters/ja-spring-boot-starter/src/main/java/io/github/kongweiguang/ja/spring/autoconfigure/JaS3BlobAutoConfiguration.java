@@ -5,8 +5,7 @@ import io.github.kongweiguang.ja.blob.s3.S3AttachmentBlobStore;
 import io.github.kongweiguang.ja.blob.s3.S3BlobStoreOptions;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.spring.properties.JaProperties;
-import io.github.kongweiguang.ja.spring.properties.JaS3BlobProperties;
-import java.net.URI;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaS3BlobSupport;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
@@ -50,20 +49,8 @@ public class JaS3BlobAutoConfiguration {
     public AttachmentBlobStore s3AttachmentBlobStore(
             JaProperties properties,
             ObjectProvider<S3Client> s3ClientProvider) {
-        JaS3BlobProperties s3 = properties.getBlob().getS3();
-        S3BlobStoreOptions.Builder builder = S3BlobStoreOptions.builder(s3.getBucket())
-                .prefix(s3.getPrefix())
-                .region(s3.getRegion())
-                .forcePathStyle(s3.isForcePathStyle())
-                .accessKeyId(s3.getAccessKeyId())
-                .secretAccessKey(s3.getSecretAccessKey())
-                .requestTimeout(s3.getRequestTimeout())
-                .maxObjectBytes(s3.getMaxObjectBytes());
-        String endpointOverride = s3.getEndpointOverride();
-        if (endpointOverride != null && !endpointOverride.isBlank()) {
-            builder.endpointOverride(URI.create(endpointOverride.trim()));
-        }
-        S3BlobStoreOptions options = builder.build();
+        S3BlobStoreOptions options =
+                JaS3BlobSupport.buildOptions(properties.getBlob().getS3(), false);
         S3Client client = s3ClientProvider.getIfAvailable();
         return client != null
                 ? new S3AttachmentBlobStore(client, options)

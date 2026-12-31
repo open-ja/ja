@@ -4,6 +4,7 @@ package io.github.kongweiguang.ja.spring.autoconfigure;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.agent.tool.Tools;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaToolScannerSupport;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -171,13 +172,7 @@ public final class JaToolBeanScanner implements BeanPostProcessor, Ordered {
 
     /** Checks the same public-method boundary used by the core reflective registrar. */
     private static boolean hasJaToolMethods(Class<?> type) {
-        Class<?> userType = ClassUtils.getUserClass(type);
-        for (java.lang.reflect.Method method : userType.getMethods()) {
-            if (method.getAnnotation(JaTool.class) != null) {
-                return true;
-            }
-        }
-        return false;
+        return JaToolScannerSupport.hasJaToolMethods(ClassUtils.getUserClass(type));
     }
 
     /** Avoids resolving Spring and Starter infrastructure while looking for application tools. */
