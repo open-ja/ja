@@ -128,6 +128,8 @@ public final class JaDomainJackson {
 
     private static final int DEFAULT_MAX_STRING_LENGTH = 100_000_000;
     private static final ObjectMapper MAPPER = createMapper();
+    private static final ObjectReader STRICT_TREE_READER =
+            MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private JaDomainJackson() {
     }
@@ -140,6 +142,39 @@ public final class JaDomainJackson {
     /** Converts a domain value to a Jackson {@link JsonNode} using the shared domain mapper. */
     public static JsonNode valueToTree(Object value) {
         return MAPPER.valueToTree(value);
+    }
+
+    /**
+     * Parses one JSON object line directly into an {@link ObjectNode} while rejecting glued or
+     * trailing tokens so crash-corrupted JSONL tails cannot silently pass replay.
+     */
+    public static ObjectNode readObjectNode(String json) {
+        Objects.requireNonNull(json, "json");
+        try {
+            JsonNode node = STRICT_TREE_READER.readTree(json);
+            if (!(node instanceof ObjectNode objectNode)) {
+                throw JaException.protocolError("Expected a JSON object root");
+            }
+            return objectNode;
+        } catch (JaException error) {
+            throw error;
+        } catch (JacksonException | RuntimeException error) {
+            throw protocolFailure("Invalid JSON object", error);
+        }
+    }
+
+    /** Decodes a Jackson {@link JsonNode} directly into {@code type} without intermediate map copies. */
+    public static <T> T fromJsonNode(JsonNode node, Class<T> type) {
+        Objects.requireNonNull(type, "type");
+        return fromJsonNode(node, type, null, false);
+    }
+
+    /** Decodes and validates an {@link AttachmentRef} directly from a Jackson {@link JsonNode}. */
+    public static AttachmentRef attachmentRefFromNode(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            throw JaException.protocolError("Expected object field: attachmentRef");
+        }
+        return decodeAttachmentRefNode(node);
     }
 
     /** Serializes a domain value directly to a compact JSON string. */

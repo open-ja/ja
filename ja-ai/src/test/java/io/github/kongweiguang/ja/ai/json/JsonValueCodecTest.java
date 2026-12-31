@@ -247,6 +247,11 @@ class JsonValueCodecTest {
         String largePayload = "a".repeat(21_000_000);
         Map<String, Object> parsedLarge = codec.parseObject("{\"data\":\"" + largePayload + "\"}");
         assertEquals(21_000_000, JsonMaps.getString(parsedLarge, "data").length());
+
+        assertEquals(JaErrorCode.PROTOCOL_ERROR, assertThrows(
+                JaException.class, () -> codec.parse("{\"a\":1}{\"b\":2}")).errorCode());
+        assertEquals(JaErrorCode.PROTOCOL_ERROR, assertThrows(
+                JaException.class, () -> codec.parseObject("{\"a\":1} trailing")).errorCode());
     }
 
     /** DTO fixture for generic codec verification. */

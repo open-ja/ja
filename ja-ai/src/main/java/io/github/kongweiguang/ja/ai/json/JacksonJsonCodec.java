@@ -2,7 +2,6 @@
 package io.github.kongweiguang.ja.ai.json;
 
 import com.fasterxml.jackson.core.JacksonException;
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
@@ -12,8 +11,6 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.io.IOException;
-import java.io.Writer;
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -38,8 +35,6 @@ public final class JacksonJsonCodec implements JsonCodec {
     private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
     private static final ThreadLocal<StringBuilder> DIRECT_BUFFER =
             ThreadLocal.withInitial(() -> new StringBuilder(DEFAULT_BUFFER_CHARS));
-    private static final ThreadLocal<StringBuilderWriter> WRITER_BUFFER =
-            ThreadLocal.withInitial(() -> new StringBuilderWriter(DEFAULT_BUFFER_CHARS));
     private static final JacksonJsonCodec SHARED = new JacksonJsonCodec();
 
     private final ObjectMapper objectMapper;
@@ -112,10 +107,13 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /** Serializes a JSON-compatible value directly via {@link StringBuilder} or Jackson generator. */
+    /**
+     * Serializes a value directly through the fast RFC 8259 {@link StringBuilder} path for default
+     * pure-JSON graphs, or delegates directly to Jackson for custom mappers and domain objects.
+     */
     @Override
     public String toJson(Object value) {
-        if (value != null && !isPureJsonValue(value)) {
+        if (!defaultFormatting || (value != null && !isPureJsonValue(value))) {
             try {
                 return objectMapper.writeValueAsString(value);
             } catch (JacksonException error) {
@@ -123,42 +121,17 @@ public final class JacksonJsonCodec implements JsonCodec {
             }
         }
         boolean virtual = Thread.currentThread().isVirtual();
-        if (defaultFormatting) {
-            StringBuilder buffer = virtual ? new StringBuilder(DEFAULT_BUFFER_CHARS) : DIRECT_BUFFER.get();
-            if (!virtual) {
-                buffer.setLength(0);
-            }
-            try {
-                appendValue(buffer, value);
-                return buffer.toString();
-            } finally {
-                if (!virtual) {
-                    if (buffer.capacity() > MAX_RETAINED_BUFFER_CHARS) {
-                        DIRECT_BUFFER.remove();
-                    } else {
-                        buffer.setLength(0);
-                    }
-                }
-            }
-        }
-        StringBuilderWriter writer = virtual
-                ? new StringBuilderWriter(DEFAULT_BUFFER_CHARS) : WRITER_BUFFER.get();
-        StringBuilder buffer = writer.buffer;
+        StringBuilder buffer = virtual ? new StringBuilder(DEFAULT_BUFFER_CHARS) : DIRECT_BUFFER.get();
         if (!virtual) {
             buffer.setLength(0);
         }
         try {
-            try (JsonGenerator generator = objectMapper.createGenerator(writer)) {
-                objectMapper.getSerializationConfig().initialize(generator);
-                writeValue(generator, value);
-            } catch (IOException error) {
-                throw JaException.internalError("Failed to serialize JSON value", error);
-            }
+            appendValue(buffer, value);
             return buffer.toString();
         } finally {
             if (!virtual) {
                 if (buffer.capacity() > MAX_RETAINED_BUFFER_CHARS) {
-                    WRITER_BUFFER.remove();
+                    DIRECT_BUFFER.remove();
                 } else {
                     buffer.setLength(0);
                 }
@@ -267,6 +240,8 @@ public final class JacksonJsonCodec implements JsonCodec {
         ObjectMapper mapper = new ObjectMapper();
         mapper.registerModule(new JavaTimeModule());
         mapper.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        // Reject glued/trailing garbage by default while custom mappers keep caller flags.
+        mapper.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         mapper.setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
         mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
                 .maxStringLength(DEFAULT_MAX_STRING_LENGTH)
@@ -333,38 +308,6 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    private void writeValue(JsonGenerator generator, Object value) throws IOException {
-        if (value == null) {
-            generator.writeNull();
-        } else if (value instanceof Boolean b) {
-            generator.writeBoolean(b);
-        } else if (value instanceof BigDecimal d) {
-            generator.writeNumber(d);
-        } else if (value instanceof Integer || value instanceof Long
-                || value instanceof Short || value instanceof Byte) {
-            generator.writeNumber(((Number) value).longValue());
-        } else if (value instanceof Number n) {
-            generator.writeNumber(JsonMaps.toBigDecimal(n));
-        } else if (value instanceof String s) {
-            generator.writeString(s);
-        } else if (value instanceof Collection<?> c) {
-            generator.writeStartArray();
-            for (Object item : c) {
-                writeValue(generator, item);
-            }
-            generator.writeEndArray();
-        } else if (value instanceof Map<?, ?> m) {
-            generator.writeStartObject();
-            for (Map.Entry<?, ?> entry : m.entrySet()) {
-                generator.writeFieldName(String.valueOf(entry.getKey()));
-                writeValue(generator, entry.getValue());
-            }
-            generator.writeEndObject();
-        } else {
-            objectMapper.writeValue(generator, value);
-        }
-    }
-
     private Object readValue(JsonParser parser) throws IOException {
         JsonToken token = parser.currentToken();
         if (token == null) {
@@ -428,42 +371,6 @@ public final class JacksonJsonCodec implements JsonCodec {
                 items = new ArrayList<>(4);
             }
             items.add(readValue(parser));
-        }
-    }
-
-    private static final class StringBuilderWriter extends Writer {
-        private final StringBuilder buffer;
-
-        private StringBuilderWriter(int initialCapacity) {
-            this.buffer = new StringBuilder(initialCapacity);
-        }
-
-        @Override
-        public void write(int c) {
-            buffer.append((char) c);
-        }
-
-        @Override
-        public void write(char[] cbuf, int off, int len) {
-            buffer.append(cbuf, off, len);
-        }
-
-        @Override
-        public void write(String str) {
-            buffer.append(str);
-        }
-
-        @Override
-        public void write(String str, int off, int len) {
-            buffer.append(str, off, off + len);
-        }
-
-        @Override
-        public void flush() {
-        }
-
-        @Override
-        public void close() {
         }
     }
 }

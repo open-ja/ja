@@ -169,6 +169,36 @@ class JdbcAgentSchemaV1Test {
                 """));
     }
 
+    /** Database-authoritative clock aligns with UTC across H2 compatibility modes; explicit clock wins. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ";MODE=PostgreSQL", ";MODE=MySQL"})
+    void defaultConstructorUsesUtcDatabaseClockAndExplicitClockIsHonored(String mode) {
+        JdbcDataSource dataSource = JdbcTestSupport.dataSource(mode);
+        JdbcAgentSchema.install(dataSource);
+        JdbcAgentStore dbClockStore = new JdbcAgentStore(dataSource);
+
+        long before = System.currentTimeMillis();
+        var created = dbClockStore.create(
+                new io.github.kongweiguang.ja.agent.session.SessionKey("t1", "u1", "s-clock"),
+                "clock",
+                Map.of());
+        long after = System.currentTimeMillis();
+        long createdMs = created.createdAt().toEpochMilli();
+        assertTrue(createdMs >= before - 5_000L && createdMs <= after + 5_000L,
+                "Expected UTC DB clock timestamp near [" + before + ", " + after + "], got " + createdMs);
+
+        java.time.Instant fixed = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        JdbcAgentStore fixedStore = new JdbcAgentStore(
+                dataSource,
+                new io.github.kongweiguang.ja.ai.json.JacksonJsonCodec(),
+                java.time.Clock.fixed(fixed, java.time.ZoneOffset.UTC));
+        var fixedCreated = fixedStore.create(
+                new io.github.kongweiguang.ja.agent.session.SessionKey("t1", "u1", "s-fixed"),
+                "fixed",
+                Map.of());
+        assertEquals(fixed, fixedCreated.createdAt());
+    }
+
     private static void execute(JdbcDataSource dataSource, String sql) throws SQLException {
         try (Connection connection = dataSource.getConnection();
                 Statement statement = connection.createStatement()) {

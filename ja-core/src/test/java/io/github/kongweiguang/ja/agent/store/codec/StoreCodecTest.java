@@ -606,6 +606,36 @@ class StoreCodecTest {
                 io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
                 assertThrows(JaException.class, () -> SessionStoreJson.optionalBoolean(
                         Map.of("clear", "yes"), "clear")).errorCode());
+        assertEquals(
+                io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
+                assertThrows(JaException.class, () -> SessionStoreJson.parseLineNode(
+                        "{\"kind\":\"session\"}{\"kind\":\"snapshot\"}")).errorCode());
+
+        SessionKey key = new SessionKey("t-replay", "u-replay", "s-replay");
+        io.github.kongweiguang.ja.agent.store.memory.SessionState created =
+                io.github.kongweiguang.ja.agent.store.memory.SessionState.create(
+                        key, "replay", Map.of("k", "v"), java.time.Clock.fixed(T0, java.time.ZoneOffset.UTC));
+        io.github.kongweiguang.ja.agent.store.RunCommand cmd =
+                new io.github.kongweiguang.ja.agent.store.RunCommand(
+                        "cmd-1",
+                        RunKey.of(key, "run-1"),
+                        io.github.kongweiguang.ja.agent.store.RunCommandKind.STEER,
+                        "op-cmd-1",
+                        UserMessage.text("focus"),
+                        "operator",
+                        "adjust",
+                        T0,
+                        null);
+        List<String> lines = List.of(
+                SessionStoreJson.sessionLine(created.snapshot()),
+                SessionStoreJson.runCommandLine(cmd));
+        io.github.kongweiguang.ja.agent.store.memory.SessionState replayed =
+                SessionStoreJson.replayLines(lines, "test", java.time.Clock.fixed(T0, java.time.ZoneOffset.UTC));
+        assertEquals(created.snapshot(), replayed.snapshot());
+        assertEquals(1, replayed.pollPendingCommands(
+                RunKey.of(key, "run-1"),
+                io.github.kongweiguang.ja.agent.store.RunCommandKind.STEER,
+                10).size());
     }
 
     /** Returns the first object element of a nested JSON array field. */

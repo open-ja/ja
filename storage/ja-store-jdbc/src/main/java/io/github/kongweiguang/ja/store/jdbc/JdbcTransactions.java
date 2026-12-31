@@ -4,7 +4,10 @@ package io.github.kongweiguang.ja.store.jdbc;
 import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -25,7 +28,61 @@ import javax.sql.DataSource;
  * @author kongweiguang
  */
 final class JdbcTransactions {
+    static final long DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS = 30_000L;
+    private static final String POSTGRES_TIME_SQL =
+            "SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
+    private static final String MYSQL_TIME_SQL =
+            "SELECT CAST(FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS SIGNED)";
+    private static final String H2_TIME_SQL =
+            "SELECT CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP(3)) * 1000 AS BIGINT)";
+    private static final String POSTGRES_INIT_WRITABLE_SQL =
+            "SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT), "
+                    + "CASE WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0' "
+                    + "OR current_setting('idle_in_transaction_session_timeout')::interval > ?::interval "
+                    + "THEN set_config('idle_in_transaction_session_timeout', ?, true) END";
+
     private JdbcTransactions() {
+    }
+
+    /** Queries the database server's authoritative UTC epoch milliseconds for {@code dialect}. */
+    static long queryDatabaseEpochMillis(Connection connection, JdbcDialect dialect)
+            throws SQLException {
+        String sql = switch (Objects.requireNonNull(dialect, "dialect")) {
+            case POSTGRESQL -> POSTGRES_TIME_SQL;
+            case MYSQL -> MYSQL_TIME_SQL;
+            case H2 -> H2_TIME_SQL;
+            default -> throw new IllegalStateException("Unexpected JDBC dialect: " + dialect);
+        };
+        try (Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(sql)) {
+            if (!rows.next()) {
+                throw new SQLException("Database clock query returned no rows");
+            }
+            return rows.getLong(1);
+        }
+    }
+
+    /**
+     * Initializes a writable PostgreSQL transaction in one round-trip: returns
+     * {@code clock_timestamp()} epoch millis and tightens transaction-local
+     * {@code idle_in_transaction_session_timeout} when unset or looser than {@code idleTimeoutMs}.
+     */
+    static long initWritablePostgresSession(Connection connection, long idleTimeoutMs)
+            throws SQLException {
+        if (idleTimeoutMs <= 0L) {
+            return queryDatabaseEpochMillis(connection, JdbcDialect.POSTGRESQL);
+        }
+        String timeoutLiteral = idleTimeoutMs + "ms";
+        try (PreparedStatement statement = connection.prepareStatement(POSTGRES_INIT_WRITABLE_SQL)) {
+            statement.setString(1, timeoutLiteral);
+            statement.setString(2, timeoutLiteral);
+            try (ResultSet rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    throw new SQLException("PostgreSQL session init query returned no rows");
+                }
+                return rows.getLong(1);
+            }
+        }
     }
 
     /** Runs one unit of work with rollback, preserved auto-commit state, and sanitized error wrapping. */

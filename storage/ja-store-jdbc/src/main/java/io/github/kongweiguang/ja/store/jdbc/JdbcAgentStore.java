@@ -63,30 +63,70 @@ import javax.sql.DataSource;
 public final class JdbcAgentStore implements AgentStore {
     private final StateMachineAgentStore delegate;
 
-    /** Creates a JDBC store using default Jackson codec, UTC clock, and inline BLOB attachments. */
+    /** Creates a JDBC store using default Jackson codec, database-authoritative UTC clock, and inline BLOB attachments. */
     public JdbcAgentStore(DataSource dataSource) {
-        this(dataSource, new JacksonJsonCodec(), Clock.systemUTC(), null, false);
+        this(
+                dataSource,
+                new JacksonJsonCodec(),
+                null,
+                null,
+                false,
+                JdbcTransactions.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS);
     }
 
-    /** Creates a JDBC store using default Jackson codec, UTC clock, and required external blob store. */
+    /** Creates a JDBC store using default Jackson codec, database-authoritative UTC clock, and required external blob store. */
     public JdbcAgentStore(DataSource dataSource, AttachmentBlobStore blobStore) {
-        this(dataSource, new JacksonJsonCodec(), Clock.systemUTC(), blobStore, true);
+        this(
+                dataSource,
+                new JacksonJsonCodec(),
+                null,
+                blobStore,
+                true,
+                JdbcTransactions.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS);
     }
 
-    /** Creates a JDBC store using caller-configured codec, UTC clock, and inline BLOB attachments. */
+    /** Creates a JDBC store using caller-configured codec, database-authoritative UTC clock, and inline BLOB attachments. */
     public JdbcAgentStore(DataSource dataSource, JsonCodec jsonCodec) {
-        this(dataSource, jsonCodec, Clock.systemUTC(), null, false);
+        this(
+                dataSource,
+                jsonCodec,
+                null,
+                null,
+                false,
+                JdbcTransactions.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS);
     }
 
     /** Creates a JDBC store using caller-supplied data source, codec, clock, and inline BLOB attachments. */
     public JdbcAgentStore(DataSource dataSource, JsonCodec jsonCodec, Clock clock) {
-        this(dataSource, jsonCodec, clock, null, false);
+        this(
+                dataSource,
+                jsonCodec,
+                Objects.requireNonNull(clock, "clock"),
+                null,
+                false,
+                JdbcTransactions.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS);
     }
 
     /** Creates a JDBC store using caller-supplied data source, JSON codec, clock, and required blob store. */
     public JdbcAgentStore(
             DataSource dataSource, JsonCodec jsonCodec, Clock clock, AttachmentBlobStore blobStore) {
-        this(dataSource, jsonCodec, clock, blobStore, true);
+        this(
+                dataSource,
+                jsonCodec,
+                Objects.requireNonNull(clock, "clock"),
+                blobStore,
+                true,
+                JdbcTransactions.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS);
+    }
+
+    /** Package-private constructor allowing integration tests to configure a custom idle-tx timeout. */
+    JdbcAgentStore(
+            DataSource dataSource,
+            JsonCodec jsonCodec,
+            Clock clock,
+            AttachmentBlobStore blobStore,
+            long idleTransactionTimeoutMs) {
+        this(dataSource, jsonCodec, clock, blobStore, blobStore != null, idleTransactionTimeoutMs);
     }
 
     private JdbcAgentStore(
@@ -94,15 +134,15 @@ public final class JdbcAgentStore implements AgentStore {
             JsonCodec jsonCodec,
             Clock clock,
             AttachmentBlobStore blobStore,
-            boolean requireBlobStore) {
+            boolean requireBlobStore,
+            long idleTransactionTimeoutMs) {
         DataSource requiredDataSource = Objects.requireNonNull(dataSource, "dataSource");
         JsonCodec requiredCodec = Objects.requireNonNull(jsonCodec, "jsonCodec");
-        Clock requiredClock = Objects.requireNonNull(clock, "clock");
         AttachmentBlobStore effectiveBlobStore = requireBlobStore
                 ? Objects.requireNonNull(blobStore, "blobStore")
                 : blobStore;
         this.delegate = new StateMachineAgentStore(new JdbcSessionWalRepository(
-                requiredDataSource, requiredCodec, requiredClock, effectiveBlobStore));
+                requiredDataSource, requiredCodec, clock, effectiveBlobStore, idleTransactionTimeoutMs));
     }
 
     @Override

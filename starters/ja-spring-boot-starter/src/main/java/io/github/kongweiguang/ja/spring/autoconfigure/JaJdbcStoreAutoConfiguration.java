@@ -79,12 +79,16 @@ public class JaJdbcStoreAutoConfiguration {
         } else {
             JdbcAgentSchema.verify(dataSource);
         }
-        Clock effectiveClock = clockProvider.getIfAvailable(Clock::systemUTC);
+        Clock customClock = clockProvider.getIfAvailable();
         AttachmentBlobStore customBlobStore = blobStoreProvider.getIfAvailable();
         if (customBlobStore != null && !(customBlobStore instanceof InMemoryAttachmentBlobStore)) {
-            return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock, customBlobStore);
+            return customClock != null
+                    ? new JdbcAgentStore(dataSource, new JacksonJsonCodec(), customClock, customBlobStore)
+                    : new JdbcAgentStore(dataSource, customBlobStore);
         }
-        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), effectiveClock);
+        return customClock != null
+                ? new JdbcAgentStore(dataSource, new JacksonJsonCodec(), customClock)
+                : new JdbcAgentStore(dataSource);
     }
 
     /**

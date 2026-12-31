@@ -77,18 +77,60 @@ public final class LocalAtomicFiles {
         return normalized.toRealPath();
     }
 
+    /** IO-throwing supplier used with {@link #runUninterruptibly(IoSupplier)}. */
+    @FunctionalInterface
+    public interface IoSupplier<T> {
+        /** Runs the I/O action and returns its result. */
+        T get() throws IOException;
+    }
+
+    /** IO-throwing void action used with {@link #runUninterruptibly(IoRunnable)}. */
+    @FunctionalInterface
+    public interface IoRunnable {
+        /** Runs the I/O action. */
+        void run() throws IOException;
+    }
+
+    /**
+     * Runs an I/O action with {@link Thread#interrupted()} temporarily cleared so NIO
+     * {@link FileChannel} calls cannot throw {@link java.nio.channels.ClosedByInterruptException}
+     * during durability or lock operations, then restores the interrupt flag on exit.
+     */
+    public static <T> T runUninterruptibly(IoSupplier<T> action) throws IOException {
+        Objects.requireNonNull(action, "action");
+        boolean interrupted = Thread.interrupted();
+        try {
+            return action.get();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** Runs a void I/O action while temporarily clearing and restoring thread interruption. */
+    public static void runUninterruptibly(IoRunnable action) throws IOException {
+        Objects.requireNonNull(action, "action");
+        runUninterruptibly(() -> {
+            action.run();
+            return null;
+        });
+    }
+
     /** Writes {@code content} completely into {@code target} and forces both data and metadata. */
     public static void writeBytesDurably(Path target, byte[] content) throws IOException {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(content, "content");
-        try (FileChannel channel = FileChannel.open(
-                target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            ByteBuffer buffer = ByteBuffer.wrap(content);
-            while (buffer.hasRemaining()) {
-                channel.write(buffer);
+        runUninterruptibly(() -> {
+            try (FileChannel channel = FileChannel.open(
+                    target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                ByteBuffer buffer = ByteBuffer.wrap(content);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true);
             }
-            channel.force(true);
-        }
+        });
     }
 
     /**
@@ -256,12 +298,59 @@ public final class LocalAtomicFiles {
         Objects.requireNonNull(action, "action");
         jvmLock.lock();
         try {
-            try (FileChannel channel = FileChannel.open(
+            FileChannel channel = null;
+            FileLock fileLock = null;
+            try {
+                // Only protect lock acquisition/teardown; leave caller action interrupt-visible.
+                Object[] acquired = runUninterruptibly(() -> {
+                    FileChannel opened = FileChannel.open(
                             lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                    FileLock ignored = channel.lock()) {
+                    try {
+                        return new Object[] {opened, opened.lock()};
+                    } catch (IOException | RuntimeException | Error lockError) {
+                        opened.close();
+                        throw lockError;
+                    }
+                });
+                channel = (FileChannel) acquired[0];
+                fileLock = (FileLock) acquired[1];
                 return action.get();
             } catch (IOException error) {
                 throw errorMapper.apply(error);
+            } finally {
+                FileLock lockToRelease = fileLock;
+                FileChannel channelToClose = channel;
+                if (lockToRelease != null || channelToClose != null) {
+                    try {
+                        runUninterruptibly(() -> {
+                            IOException firstError = null;
+                            try {
+                                if (lockToRelease != null) {
+                                    lockToRelease.release();
+                                }
+                            } catch (IOException releaseError) {
+                                firstError = releaseError;
+                            } finally {
+                                if (channelToClose != null) {
+                                    try {
+                                        channelToClose.close();
+                                    } catch (IOException closeError) {
+                                        if (firstError == null) {
+                                            firstError = closeError;
+                                        } else {
+                                            firstError.addSuppressed(closeError);
+                                        }
+                                    }
+                                }
+                            }
+                            if (firstError != null) {
+                                throw firstError;
+                            }
+                        });
+                    } catch (IOException closeError) {
+                        LOGGER.warn("Failed to release lock file {}", lockPath, closeError);
+                    }
+                }
             }
         } finally {
             jvmLock.unlock();
@@ -273,22 +362,24 @@ public final class LocalAtomicFiles {
         if (directory == null) {
             return;
         }
-        FileChannel channel;
-        try {
-            channel = FileChannel.open(directory, StandardOpenOption.READ);
-        } catch (UnsupportedOperationException error) {
-            LOGGER.debug("Directory sync unsupported for {}: {}", directory, error.toString());
-            return;
-        } catch (AccessDeniedException error) {
-            if (isWindowsPlatform()) {
-                LOGGER.debug("Directory sync denied on Windows for {}: {}", directory, error.toString());
+        runUninterruptibly(() -> {
+            FileChannel channel;
+            try {
+                channel = FileChannel.open(directory, StandardOpenOption.READ);
+            } catch (UnsupportedOperationException error) {
+                LOGGER.debug("Directory sync unsupported for {}: {}", directory, error.toString());
                 return;
+            } catch (AccessDeniedException error) {
+                if (isWindowsPlatform()) {
+                    LOGGER.debug("Directory sync denied on Windows for {}: {}", directory, error.toString());
+                    return;
+                }
+                throw error;
             }
-            throw error;
-        }
-        try (channel) {
-            channel.force(true);
-        }
+            try (channel) {
+                channel.force(true);
+            }
+        });
     }
 
     private static boolean isWindowsPlatform() {

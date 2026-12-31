@@ -447,6 +447,92 @@ class JsonlRestartAndTailCorruptionTest {
         }
     }
 
+    /** Verifies a glued trailing JSONL line is detected as corrupt and healed on the next write. */
+    @Test
+    void gluedTrailingLineSelfHealsOnNextWrite(@TempDir Path directory) throws IOException {
+        Path root = directory.resolve("glued");
+        JsonlAgentStore store = new JsonlAgentStore(root);
+        SessionKey key = new SessionKey("tenant-a", "user-1", "tail-glued");
+        store.create(key, "before-glue", Map.of());
+        SessionSnapshot v1 = store.updateMetadata(key, 0L, "v1", Map.of());
+
+        Path logFile = singleSessionFile(root);
+        List<String> lines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+        assertTrue(lines.size() >= 2);
+        lines.set(lines.size() - 1, lines.getLast() + "{\"kind\":\"snapshot\",\"extra\":true}");
+        Files.writeString(logFile, String.join("\n", lines) + "\n", StandardCharsets.UTF_8);
+
+        JsonlAgentStore reopened = new JsonlAgentStore(root);
+        SessionSnapshot recovered = reopened.find(key).orElseThrow();
+        assertEquals("before-glue", recovered.title());
+        assertEquals(0L, recovered.version());
+        assertTrue(v1.version() == 1L);
+
+        SessionSnapshot healed = reopened.updateMetadata(key, 0L, "after-glue-heal", Map.of());
+        assertEquals(1L, healed.version());
+        assertEquals("after-glue-heal", new JsonlAgentStore(root).find(key).orElseThrow().title());
+        List<String> healedLines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+        for (String line : healedLines) {
+            assertFalse(line.contains("\"extra\":true"), "glued tail should have been removed: " + line);
+        }
+    }
+
+    /** Verifies local file stores tolerate interrupted threads while preserving the interrupt flag. */
+    @Test
+    void interruptedThreadsCompleteLocalPersistenceAndPreserveInterruptFlag(@TempDir Path directory) {
+        for (JsonlAgentStore.LockMode lockMode : JsonlAgentStore.LockMode.values()) {
+            Path root = directory.resolve("interrupt-" + lockMode.name());
+            JsonlAgentStore store = new JsonlAgentStore(
+                    root,
+                    java.time.Clock.systemUTC(),
+                    JsonlAgentStore.DurabilityMode.STRICT_FSYNC,
+                    lockMode);
+            LocalFileAttachmentBlobStore blobStore = new LocalFileAttachmentBlobStore(root.resolve("blobs"));
+            LocalFileToolOutputStore toolOutputStore = new LocalFileToolOutputStore(root.resolve("outputs"));
+            SessionKey key = new SessionKey("tenant-a", "user-1", "int-" + lockMode.name());
+            RunKey runKey = RunKey.of(key, "run-int");
+            ExecutionFence fence = JsonlTestFixtures.fence("owner-1", 1L, Instant.now().plusSeconds(60));
+            SessionEntry entry = JsonlTestFixtures.userEntry("e1", key, null, 1L, "hi", T0);
+            StoredRun initialRun = new StoredRun(
+                    runKey, RunState.RUNNING, ExecutionPhase.PREPARE_TURN, 0L, fence, "e1", null,
+                    JsonlTestFixtures.profileSnapshot(key), RunAccounting.ZERO, null, null, null, null, 0,
+                    null, null, null, T0, T0, null);
+            byte[] payload = "blob-bytes".getBytes(StandardCharsets.UTF_8);
+            io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef ref =
+                    new io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef(
+                            "att-int",
+                            io.github.kongweiguang.ja.ai.model.MediaModality.TEXT_DOCUMENT,
+                            "text/plain",
+                            "note.txt",
+                            payload.length,
+                            io.github.kongweiguang.ja.store.local.internal.LocalPathHasher.sha256Hex(payload));
+
+            Thread.currentThread().interrupt();
+            try {
+                store.create(key, "int-title", Map.of());
+                CommitResult started = store.start(new StartRunCommand(
+                        key, 0L, null, EntryBatch.single(entry), initialRun,
+                        JsonlTestFixtures.checkpoint(runKey, 0L, ExecutionPhase.PREPARE_TURN, "e1", null),
+                        "op-int", "fp-int", fence, List.of()));
+                store.commit(new RunCommit.AdvancePhase(
+                        runKey, started.run().revision(), "e1", fence,
+                        ExecutionPhase.CALL_MODEL, RunState.RUNNING,
+                        JsonlTestFixtures.checkpoint(runKey, 1L, ExecutionPhase.CALL_MODEL, "e1", null),
+                        List.of(), List.of()));
+                assertTrue(store.find(key).isPresent());
+                String blobKey = blobStore.put(key, ref, payload);
+                assertTrue(blobStore.get(key, blobKey).isPresent());
+                assertEquals("line1\nline2", toolOutputStore.readLines(
+                        key, toolOutputStore.save(key, "run-int", "tc-1", "shell", "line1\nline2").outputId(),
+                        1, 10).orElseThrow().content());
+                assertTrue(Thread.currentThread().isInterrupted(),
+                        "Expected interrupt flag to be preserved for " + lockMode);
+            } finally {
+                Thread.interrupted();
+            }
+        }
+    }
+
     /** Finds the single SHA-256 session JSONL file inside the store directory. */
     private static Path singleSessionFile(Path root) throws IOException {
         try (Stream<Path> files = Files.list(root)) {

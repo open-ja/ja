@@ -83,11 +83,17 @@ public final class JaJdbcStoreAutoConfiguration {
             JdbcAgentSchema.verify(dataSource);
         }
         if (registerToolOutputStore && context.getBean(ToolOutputStore.class) == null) {
-            context.wrapAndPut(ToolOutputStore.class, new JdbcToolOutputStore(dataSource, clock));
+            context.wrapAndPut(
+                    ToolOutputStore.class,
+                    new JdbcToolOutputStore(dataSource, clock != null ? clock : Clock.systemUTC()));
         }
         if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {
-            return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock, blobStore);
+            return clock != null
+                    ? new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock, blobStore)
+                    : new JdbcAgentStore(dataSource, blobStore);
         }
-        return new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock);
+        return clock != null
+                ? new JdbcAgentStore(dataSource, new JacksonJsonCodec(), clock)
+                : new JdbcAgentStore(dataSource);
     }
 }

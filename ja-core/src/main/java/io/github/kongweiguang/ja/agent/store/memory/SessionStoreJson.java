@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.store.memory;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
@@ -52,6 +53,14 @@ public final class SessionStoreJson {
     /** Parses one JSONL line at the filesystem trust boundary. */
     public static Map<String, Object> parseLine(String line) {
         return CODEC.parseObject(Objects.requireNonNull(line, "line"));
+    }
+
+    /**
+     * Parses one JSONL line directly into a Jackson {@link ObjectNode} (rejecting trailing tokens)
+     * so replay bypasses intermediate {@code Map} and {@code toExactNode} allocations.
+     */
+    public static ObjectNode parseLineNode(String line) {
+        return JaDomainJackson.readObjectNode(Objects.requireNonNull(line, "line"));
     }
 
     /** Builds a {@code session} header creation line. */
@@ -339,32 +348,7 @@ public final class SessionStoreJson {
         throw JaException.protocolError("Expected nullable boolean field: " + name);
     }
 
-    /** Decodes an optional {@code entries} array from a log record. */
-    public static List<SessionEntry> optionalEntries(Map<String, Object> object) {
-        return optionalList(object, "entries", StoreRecordCodec::sessionEntryFromJson);
-    }
-
-    /** Decodes an optional {@code attachments} metadata array from a log record. */
-    public static List<AttachmentRef> optionalAttachments(Map<String, Object> object) {
-        return optionalList(object, "attachments", StoreRecordCodec::attachmentRefFromJson);
-    }
-
-    /** Decodes an optional {@code intents} array from a log record. */
-    public static List<ToolIntent> optionalIntents(Map<String, Object> object) {
-        return optionalList(object, "intents", StoreRecordCodec::toolIntentFromJson);
-    }
-
-    /** Decodes an optional {@code suspensions} array from a log record. */
-    public static List<SuspensionBatch> optionalSuspensions(Map<String, Object> object) {
-        return optionalList(object, "suspensions", StoreRecordCodec::suspensionBatchFromJson);
-    }
-
-    /** Decodes an optional {@code journalEvents} array from a log record. */
-    public static List<JournalEvent> optionalJournalEvents(Map<String, Object> object) {
-        return optionalList(object, "journalEvents", StoreRecordCodec::journalEventFromJson);
-    }
-
-    /** Replays a sequence of validated JSONL lines directly through Jackson into a fresh {@link SessionState}. */
+    /** Replays a sequence of validated JSONL lines directly via Jackson trees into a fresh {@link SessionState}. */
     public static SessionState replayLines(List<String> lines, String source, Clock clock) {
         Objects.requireNonNull(lines, "lines");
         Objects.requireNonNull(source, "source");
@@ -374,80 +358,106 @@ public final class SessionStoreJson {
             if (line == null || line.isBlank()) {
                 continue;
             }
-            state = replayLine(state, parseLine(line), source, clock);
+            state = replayLine(state, parseLineNode(line), source, clock);
         }
         return state;
     }
 
-    /** Replays one already-parsed JSONL record into {@code state}. */
+    /** Replays one already-parsed JSONL {@link ObjectNode} directly into {@code state}. */
     public static SessionState replayLine(
-            SessionState state, Map<String, Object> object, String source, Clock clock) {
+            SessionState state, ObjectNode object, String source, Clock clock) {
         Objects.requireNonNull(object, "object");
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(clock, "clock");
-        String kind = requiredString(object, "kind");
+        String kind = nodeRequiredString(object, "kind");
         if ("session".equals(kind)) {
             if (state != null) {
                 throw JaException.protocolError("Duplicate session header in " + source);
             }
             return new SessionState(
-                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")), clock);
+                    JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class), clock);
         }
         if (state == null) {
             throw JaException.protocolError("Missing session header in " + source);
         }
         switch (kind) {
-            case "snapshot" ->
-                    state.replaySnapshot(StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")));
+            case "snapshot" -> state.replaySnapshot(
+                    JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class));
             case "entries" -> state.replayEntries(
-                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
-                    optionalEntries(object),
-                    optionalAttachments(object));
+                    JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class),
+                    nodeOptionalList(object, "entries", n -> JaDomainJackson.fromJsonNode(n, SessionEntry.class)),
+                    nodeOptionalList(object, "attachments", JaDomainJackson::attachmentRefFromNode));
             case "run-start" -> state.replayRunStart(
-                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
-                    optionalEntries(object),
-                    optionalAttachments(object),
-                    requiredString(object, "operationKey"),
-                    requiredString(object, "requestFingerprint"),
-                    StoreRecordCodec.runFromJson(object.get("run")),
-                    StoreRecordCodec.runCheckpointFromJson(object.get("checkpoint")),
-                    optionalJournalEvents(object));
-            case "run-claim" -> state.replayRunLease(StoreRecordCodec.runFromJson(object.get("run")));
+                    JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class),
+                    nodeOptionalList(object, "entries", n -> JaDomainJackson.fromJsonNode(n, SessionEntry.class)),
+                    nodeOptionalList(object, "attachments", JaDomainJackson::attachmentRefFromNode),
+                    nodeRequiredString(object, "operationKey"),
+                    nodeRequiredString(object, "requestFingerprint"),
+                    JaDomainJackson.fromJsonNode(object.get("run"), StoredRun.class),
+                    JaDomainJackson.fromJsonNode(object.get("checkpoint"), RunCheckpoint.class),
+                    nodeOptionalList(object, "journalEvents", n -> JaDomainJackson.fromJsonNode(n, JournalEvent.class)));
+            case "run-claim" -> state.replayRunLease(
+                    JaDomainJackson.fromJsonNode(object.get("run"), StoredRun.class));
             case "run-renew" -> replayRunRenew(state, object, source);
             case "run-commit" -> replayRunCommit(state, object);
-            case "suspension-submit", "suspension-cancel" ->
-                    state.replaySuspensionSubmit(StoreRecordCodec.suspensionBatchFromJson(object.get("suspension")));
+            case "suspension-submit", "suspension-cancel" -> state.replaySuspensionSubmit(
+                    JaDomainJackson.fromJsonNode(object.get("suspension"), SuspensionBatch.class));
             case "run-cancel" -> state.replayRunCancel(
-                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
-                    StoreRecordCodec.runFromJson(object.get("run")),
-                    optionalBoolean(object, "clearCheckpoint"),
-                    optionalSuspensions(object),
-                    optionalJournalEvents(object));
-            case "run-command" -> state.replayRunCommand(decodeRunCommand(object));
+                    JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class),
+                    JaDomainJackson.fromJsonNode(object.get("run"), StoredRun.class),
+                    nodeOptionalBoolean(object, "clearCheckpoint"),
+                    nodeOptionalList(object, "suspensions", n -> JaDomainJackson.fromJsonNode(n, SuspensionBatch.class)),
+                    nodeOptionalList(object, "journalEvents", n -> JaDomainJackson.fromJsonNode(n, JournalEvent.class)));
+            case "run-command" -> state.replayRunCommand(decodeRunCommandNode(object));
             case "run-command-consumed" -> state.replayCommandsConsumed(
-                    requiredString(object, "runId"),
-                    requiredStringList(object, "commandIds"),
-                    Instant.ofEpochMilli(requiredLong(object, "consumedAtMs")));
+                    nodeRequiredString(object, "runId"),
+                    nodeRequiredStringList(object, "commandIds"),
+                    Instant.ofEpochMilli(nodeRequiredLong(object, "consumedAtMs")));
             default -> throw JaException.protocolError("Unknown JSONL record kind: " + kind);
         }
         return state;
     }
 
-    private static void replayRunRenew(SessionState current, Map<String, Object> object, String source) {
-        Object fullRun = object.get("run");
-        if (fullRun != null) {
-            current.replayRunLease(StoreRecordCodec.runFromJson(fullRun));
+    private static RunCommand decodeRunCommandNode(ObjectNode object) {
+        RunKey runKey = JaDomainJackson.fromJsonNode(object.get("runKey"), RunKey.class);
+        RunCommandKind kind = RunCommandKind.valueOf(nodeRequiredString(object, "commandKind"));
+        JsonNode payloadNode = object.get("payload");
+        UserMessage payload = null;
+        if (payloadNode != null && !payloadNode.isNull()) {
+            Message decoded = JaDomainJackson.fromJsonNode(payloadNode, Message.class);
+            if (!(decoded instanceof UserMessage user)) {
+                throw JaException.protocolError("run-command payload must be a UserMessage");
+            }
+            payload = user;
+        }
+        Long consumedAtMs = nodeOptionalLong(object, "consumedAtMs");
+        return new RunCommand(
+                nodeRequiredString(object, "commandId"),
+                runKey,
+                kind,
+                nodeRequiredString(object, "operationKey"),
+                payload,
+                nodeOptionalString(object, "actor"),
+                nodeOptionalString(object, "reason"),
+                Instant.ofEpochMilli(nodeRequiredLong(object, "createdAtMs")),
+                consumedAtMs == null ? null : Instant.ofEpochMilli(consumedAtMs));
+    }
+
+    private static void replayRunRenew(SessionState current, ObjectNode object, String source) {
+        JsonNode fullRun = object.get("run");
+        if (fullRun != null && !fullRun.isNull()) {
+            current.replayRunLease(JaDomainJackson.fromJsonNode(fullRun, StoredRun.class));
             return;
         }
-        String runId = requiredString(object, "runId");
+        String runId = nodeRequiredString(object, "runId");
         StoredRun existing = current.findRun(runId)
                 .orElseThrow(() -> JaException.protocolError(
                         "Unknown run '" + runId + "' in run-renew record of " + source));
-        Object fenceValue = object.get("fence");
-        ExecutionFence fence = fenceValue == null
+        JsonNode fenceNode = object.get("fence");
+        ExecutionFence fence = (fenceNode == null || fenceNode.isNull())
                 ? null
-                : StoreRecordCodec.executionFenceFromJson(fenceValue);
-        Instant updatedAt = Instant.parse(requiredString(object, "updatedAt"));
+                : JaDomainJackson.fromJsonNode(fenceNode, ExecutionFence.class);
+        Instant updatedAt = Instant.parse(nodeRequiredString(object, "updatedAt"));
         current.replayRunLease(new StoredRun(
                 existing.key(), existing.state(), existing.phase(), existing.revision(), fence,
                 existing.firstEntryId(), existing.finalEntryId(), existing.profile(),
@@ -458,27 +468,27 @@ public final class SessionStoreJson {
                 updatedAt, existing.completedAt(), existing.cancellation()));
     }
 
-    private static void replayRunCommit(SessionState current, Map<String, Object> object) {
-        Object checkpointValue = object.get("checkpoint");
-        RunCheckpoint checkpoint = checkpointValue == null
+    private static void replayRunCommit(SessionState current, ObjectNode object) {
+        JsonNode checkpointNode = object.get("checkpoint");
+        RunCheckpoint checkpoint = (checkpointNode == null || checkpointNode.isNull())
                 ? null
-                : StoreRecordCodec.runCheckpointFromJson(checkpointValue);
-        StoredRun loggedRun = StoreRecordCodec.runFromJson(object.get("run"));
+                : JaDomainJackson.fromJsonNode(checkpointNode, RunCheckpoint.class);
+        StoredRun loggedRun = JaDomainJackson.fromJsonNode(object.get("run"), StoredRun.class);
         current.replayRunCommit(
-                StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
-                optionalEntries(object),
-                optionalAttachments(object),
+                JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class),
+                nodeOptionalList(object, "entries", n -> JaDomainJackson.fromJsonNode(n, SessionEntry.class)),
+                nodeOptionalList(object, "attachments", JaDomainJackson::attachmentRefFromNode),
                 loggedRun,
                 checkpoint,
-                optionalBoolean(object, "clearCheckpoint"),
-                optionalIntents(object),
-                optionalSuspensions(object),
-                optionalJournalEvents(object),
-                optionalString(object, "resolutionOperationKey"),
-                optionalString(object, "resolutionFingerprint"));
-        List<String> consumedCommandIds = optionalStringList(object, "consumedCommandIds");
+                nodeOptionalBoolean(object, "clearCheckpoint"),
+                nodeOptionalList(object, "intents", n -> JaDomainJackson.fromJsonNode(n, ToolIntent.class)),
+                nodeOptionalList(object, "suspensions", n -> JaDomainJackson.fromJsonNode(n, SuspensionBatch.class)),
+                nodeOptionalList(object, "journalEvents", n -> JaDomainJackson.fromJsonNode(n, JournalEvent.class)),
+                nodeOptionalString(object, "resolutionOperationKey"),
+                nodeOptionalString(object, "resolutionFingerprint"));
+        List<String> consumedCommandIds = nodeOptionalStringList(object, "consumedCommandIds");
         if (!consumedCommandIds.isEmpty()) {
-            long consumedAtMs = requiredLong(object, "consumedAtMs");
+            long consumedAtMs = nodeRequiredLong(object, "consumedAtMs");
             current.replayCommandsConsumed(
                     loggedRun.runId(), consumedCommandIds, Instant.ofEpochMilli(consumedAtMs));
         }
@@ -533,17 +543,86 @@ public final class SessionStoreJson {
         return JaDomainJackson.toJsonString(node);
     }
 
-    private static <T> List<T> optionalList(
-            Map<String, Object> object, String field, Function<Object, T> decoder) {
-        Object value = object.get(field);
-        if (value == null) {
+    private static String nodeRequiredString(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        if (value == null || !value.isTextual()) {
+            throw JaException.protocolError("Expected string field: " + name);
+        }
+        return value.textValue();
+    }
+
+    private static String nodeOptionalString(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isTextual()) {
+            throw JaException.protocolError("Expected nullable string field: " + name);
+        }
+        return value.textValue();
+    }
+
+    private static long nodeRequiredLong(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToLong()) {
+            throw JaException.protocolError("Expected exact long field: " + name);
+        }
+        return value.longValue();
+    }
+
+    private static Long nodeOptionalLong(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+            throw JaException.protocolError("Expected exact nullable long field: " + name);
+        }
+        return value.longValue();
+    }
+
+    private static boolean nodeOptionalBoolean(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        if (value == null || value.isNull()) {
+            return false;
+        }
+        if (!value.isBoolean()) {
+            throw JaException.protocolError("Expected nullable boolean field: " + name);
+        }
+        return value.booleanValue();
+    }
+
+    private static List<String> nodeRequiredStringList(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        if (value == null || !value.isArray()) {
+            throw JaException.protocolError("Expected array field: " + name);
+        }
+        List<String> result = new ArrayList<>(value.size());
+        for (JsonNode item : value) {
+            if (!item.isTextual()) {
+                throw JaException.protocolError("Expected string element in array: " + name);
+            }
+            result.add(item.textValue());
+        }
+        return List.copyOf(result);
+    }
+
+    private static List<String> nodeOptionalStringList(ObjectNode object, String name) {
+        JsonNode value = object.get(name);
+        return (value == null || value.isNull()) ? List.of() : nodeRequiredStringList(object, name);
+    }
+
+    private static <T> List<T> nodeOptionalList(
+            ObjectNode object, String field, Function<JsonNode, T> decoder) {
+        JsonNode value = object.get(field);
+        if (value == null || value.isNull()) {
             return List.of();
         }
-        if (!(value instanceof List<?> list)) {
+        if (!value.isArray()) {
             throw JaException.protocolError(field + " must be an array");
         }
-        List<T> result = new ArrayList<>(list.size());
-        for (Object item : list) {
+        List<T> result = new ArrayList<>(value.size());
+        for (JsonNode item : value) {
             result.add(decoder.apply(item));
         }
         return List.copyOf(result);

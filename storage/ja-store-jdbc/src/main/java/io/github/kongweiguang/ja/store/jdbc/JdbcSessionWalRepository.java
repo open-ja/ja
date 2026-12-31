@@ -24,6 +24,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -126,6 +128,7 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
     private final JsonCodec jsonCodec;
     private final Clock clock;
     private final AttachmentBlobStore blobStore;
+    private final long idleTransactionTimeoutMs;
 
     /** Creates a repository backed by {@code dataSource} and optional {@code blobStore}. */
     JdbcSessionWalRepository(
@@ -133,10 +136,26 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
             JsonCodec jsonCodec,
             Clock clock,
             AttachmentBlobStore blobStore) {
+        this(
+                dataSource,
+                jsonCodec,
+                clock,
+                blobStore,
+                JdbcTransactions.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS);
+    }
+
+    /** Creates a repository with an explicit clock (or DB authoritative clock when {@code null}). */
+    JdbcSessionWalRepository(
+            DataSource dataSource,
+            JsonCodec jsonCodec,
+            Clock clock,
+            AttachmentBlobStore blobStore,
+            long idleTransactionTimeoutMs) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.jsonCodec = Objects.requireNonNull(jsonCodec, "jsonCodec");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        this.clock = clock != null ? clock : new DatabaseClock(ZoneOffset.UTC);
         this.blobStore = blobStore;
+        this.idleTransactionTimeoutMs = idleTransactionTimeoutMs;
     }
 
     /** Builds the {@code ja_session_index} row-lock query for the requested lock flags. */
@@ -327,7 +346,11 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
         boolean committed = false;
         try {
             T result = JdbcTransactions.execute(dataSource, action, connection -> {
-                TxContext tx = new TxContext(connection, JdbcDialect.detect(connection), true);
+                JdbcDialect dialect = JdbcDialect.detect(connection);
+                Long initialDbNowMs = dialect == JdbcDialect.POSTGRESQL
+                        ? JdbcTransactions.initWritablePostgresSession(connection, idleTransactionTimeoutMs)
+                        : null;
+                TxContext tx = new TxContext(connection, dialect, true, initialDbNowMs);
                 holder[0] = tx;
                 ACTIVE_TX.set(tx);
                 try {
@@ -818,13 +841,66 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
         private final Connection connection;
         private final JdbcDialect dialect;
         private final boolean writable;
+        private Long dbNowMs;
         private final List<WrittenBlob> writtenBlobs = new ArrayList<>();
         private final List<SessionKey> deletedSessions = new ArrayList<>();
 
         private TxContext(Connection connection, JdbcDialect dialect, boolean writable) {
+            this(connection, dialect, writable, null);
+        }
+
+        private TxContext(
+                Connection connection, JdbcDialect dialect, boolean writable, Long dbNowMs) {
             this.connection = connection;
             this.dialect = dialect;
             this.writable = writable;
+            this.dbNowMs = dbNowMs;
+        }
+
+        private Instant databaseInstant() {
+            if (dbNowMs == null) {
+                try {
+                    dbNowMs = JdbcTransactions.queryDatabaseEpochMillis(connection, dialect);
+                } catch (SQLException error) {
+                    throw JdbcTransactions.storage("read database clock", error);
+                }
+            }
+            return Instant.ofEpochMilli(dbNowMs);
+        }
+    }
+
+    /**
+     * Database-authoritative {@link Clock} avoiding cross-node JVM clock skew.
+     *
+     * <p>Reuses the active transaction's cached epoch millis (already fetched during PostgreSQL
+     * writable session initialization with zero extra round-trips).
+     */
+    private final class DatabaseClock extends Clock {
+        private final ZoneId zone;
+
+        private DatabaseClock(ZoneId zone) {
+            this.zone = Objects.requireNonNull(zone, "zone");
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this.zone.equals(zone) ? this : new DatabaseClock(zone);
+        }
+
+        @Override
+        public Instant instant() {
+            TxContext current = ACTIVE_TX.get();
+            if (current != null) {
+                return current.databaseInstant();
+            }
+            return JdbcTransactions.read(dataSource, "read database clock", connection ->
+                    Instant.ofEpochMilli(JdbcTransactions.queryDatabaseEpochMillis(
+                            connection, JdbcDialect.detect(connection))));
         }
     }
 

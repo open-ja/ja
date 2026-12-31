@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.store.local;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
@@ -16,6 +17,7 @@ import io.github.kongweiguang.ja.store.local.JsonlAgentStore.LockMode;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore.PostAppendSyncer;
 import io.github.kongweiguang.ja.store.local.internal.LocalAtomicFiles;
 import io.github.kongweiguang.ja.store.local.internal.LocalPathHasher;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -351,30 +353,38 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             return new Log(hit.state, hit.lines, hit.requiresRewrite);
         }
         try {
-            byte[] raw = Files.readAllBytes(path);
-            boolean missingTrailingNewline = raw.length > 0 && raw[raw.length - 1] != '\n';
-            List<String> nonBlank = readNonBlankLines(new String(raw, StandardCharsets.UTF_8));
-            List<String> validLines = new ArrayList<>(nonBlank.size());
-            SessionState state = null;
-            boolean tailCorrupted = false;
+            TailInfo tailInfo = readTailInfo(path, attrs.size());
             String source = path.toString();
-            for (int index = 0; index < nonBlank.size(); index++) {
-                String line = nonBlank.get(index);
-                Map<String, Object> object;
-                try {
-                    object = SessionStoreJson.parseLine(line);
-                } catch (JaException parseError) {
-                    if (index == nonBlank.size() - 1 && state != null) {
-                        LOGGER.warn("Truncating corrupt trailing JSONL line {} in {}", index + 1, path);
-                        tailCorrupted = true;
-                        break;
+            List<String> validLines = new ArrayList<>();
+            boolean[] tailCorrupted = new boolean[1];
+            SessionState state = LocalAtomicFiles.runUninterruptibly(() -> {
+                SessionState replayed = null;
+                try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                    String pending = nextNonBlankLine(reader);
+                    int lineIndex = 0;
+                    while (pending != null) {
+                        String current = pending;
+                        String next = nextNonBlankLine(reader);
+                        lineIndex++;
+                        ObjectNode object;
+                        try {
+                            object = SessionStoreJson.parseLineNode(current);
+                        } catch (JaException parseError) {
+                            if (next == null && replayed != null) {
+                                LOGGER.warn("Truncating corrupt trailing JSONL line {} in {}", lineIndex, path);
+                                tailCorrupted[0] = true;
+                                break;
+                            }
+                            throw parseError;
+                        }
+                        replayed = SessionStoreJson.replayLine(replayed, object, source, clock);
+                        validLines.add(current);
+                        pending = next;
                     }
-                    throw parseError;
                 }
-                state = SessionStoreJson.replayLine(state, object, source, clock);
-                validLines.add(line);
-            }
-            boolean requiresRewrite = tailCorrupted || missingTrailingNewline;
+                return replayed;
+            });
+            boolean requiresRewrite = tailCorrupted[0] || tailInfo.missingTrailingNewline();
             if (state != null) {
                 logCache.put(
                         path,
@@ -384,7 +394,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
                                 attrs.size(),
                                 attrs.lastModifiedTime(),
                                 attrs.fileKey(),
-                                tailOf(raw),
+                                tailInfo.tail(),
                                 requiresRewrite));
             } else {
                 logCache.remove(path);
@@ -402,6 +412,44 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
         }
     }
 
+    /** Reads at most the trailing 64 KiB from EOF to compute newline status and tail snapshot. */
+    private static TailInfo readTailInfo(Path path, long fileSize) throws IOException {
+        if (fileSize <= 0L) {
+            return new TailInfo(false, TailSnapshot.UNKNOWN);
+        }
+        int window = (int) Math.min(fileSize, MAX_TAIL_CHECK_BYTES);
+        long startOffset = fileSize - window;
+        byte[] bytes = new byte[window];
+        LocalAtomicFiles.runUninterruptibly(() -> {
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                channel.position(startOffset);
+                while (buffer.hasRemaining()) {
+                    int read = channel.read(buffer);
+                    if (read < 0) {
+                        break;
+                    }
+                }
+            }
+        });
+        boolean missingTrailingNewline = bytes[bytes.length - 1] != '\n';
+        TailSnapshot tail = tailOf(bytes, startOffset > 0L);
+        return new TailInfo(missingTrailingNewline, tail);
+    }
+
+    /** Returns the next non-blank line from {@code reader}, or {@code null} at EOF. */
+    private static String nextNonBlankLine(BufferedReader reader) throws IOException {
+        String line;
+        while ((line = reader.readLine()) != null) {
+            for (int index = 0; index < line.length(); index++) {
+                if (!Character.isWhitespace(line.charAt(index))) {
+                    return line;
+                }
+            }
+        }
+        return null;
+    }
+
     /** Returns whether {@code lastModifiedTime} falls inside the NTFS coarse-timestamp window. */
     private static boolean isRacyMtime(FileTime lastModifiedTime) {
         return Math.abs(System.currentTimeMillis() - lastModifiedTime.toMillis())
@@ -410,6 +458,10 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
 
     /** Captures the trailing non-blank line bytes (including line terminators) for racy-mtime checks. */
     private static TailSnapshot tailOf(byte[] raw) {
+        return tailOf(raw, false);
+    }
+
+    private static TailSnapshot tailOf(byte[] raw, boolean truncatedPrefix) {
         int end = raw.length;
         while (end > 0 && (raw[end - 1] == '\n' || raw[end - 1] == '\r')) {
             end--;
@@ -419,7 +471,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             start--;
         }
         int length = raw.length - start;
-        if (length == 0 || length > MAX_TAIL_CHECK_BYTES) {
+        if (length == 0 || length > MAX_TAIL_CHECK_BYTES || (truncatedPrefix && start == 0)) {
             return TailSnapshot.UNKNOWN;
         }
         return new TailSnapshot(new String(raw, start, length, StandardCharsets.UTF_8), length);
@@ -435,50 +487,27 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
         }
         long offset = fileSize - expected.byteLength();
         ByteBuffer buffer = ByteBuffer.allocate(expected.byteLength());
-        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
-            channel.position(offset);
-            while (buffer.hasRemaining()) {
-                int read = channel.read(buffer);
-                if (read < 0) {
-                    return false;
+        try {
+            boolean complete = LocalAtomicFiles.runUninterruptibly(() -> {
+                try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                    channel.position(offset);
+                    while (buffer.hasRemaining()) {
+                        int read = channel.read(buffer);
+                        if (read < 0) {
+                            return false;
+                        }
+                    }
+                    return true;
                 }
+            });
+            if (!complete) {
+                return false;
             }
         } catch (IOException error) {
             return false;
         }
         String actual = new String(buffer.array(), StandardCharsets.UTF_8);
         return expected.text().equals(actual);
-    }
-
-    private static List<String> readNonBlankLines(String text) {
-        List<String> nonBlank = new ArrayList<>();
-        int length = text.length();
-        int start = 0;
-        for (int index = 0; index < length; index++) {
-            char ch = text.charAt(index);
-            if (ch == '\n' || ch == '\r') {
-                if (index > start) {
-                    addIfNotBlank(nonBlank, text, start, index);
-                }
-                if (ch == '\r' && index + 1 < length && text.charAt(index + 1) == '\n') {
-                    index++;
-                }
-                start = index + 1;
-            }
-        }
-        if (start < length) {
-            addIfNotBlank(nonBlank, text, start, length);
-        }
-        return nonBlank;
-    }
-
-    private static void addIfNotBlank(List<String> target, String text, int start, int end) {
-        for (int index = start; index < end; index++) {
-            if (!Character.isWhitespace(text.charAt(index))) {
-                target.add(text.substring(start, end));
-                return;
-            }
-        }
     }
 
     private SessionState readVerifiedState(Path path) {
@@ -696,34 +725,35 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             return;
         }
         byte[] bytes = encodeLines(newLines);
-        boolean fullLineWritten = false;
-        long preSize = -1L;
-        long postSize = -1L;
+        boolean[] fullLineWritten = new boolean[1];
+        long[] preSize = {-1L};
         try {
-            try (FileChannel channel = FileChannel.open(
-                    path,
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.WRITE,
-                    StandardOpenOption.APPEND)) {
-                preSize = channel.size();
-                ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                try {
-                    while (buffer.hasRemaining()) {
-                        channel.write(buffer);
+            LocalAtomicFiles.runUninterruptibly(() -> {
+                try (FileChannel channel = FileChannel.open(
+                        path,
+                        StandardOpenOption.CREATE,
+                        StandardOpenOption.WRITE,
+                        StandardOpenOption.APPEND)) {
+                    preSize[0] = channel.size();
+                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                    try {
+                        while (buffer.hasRemaining()) {
+                            channel.write(buffer);
+                        }
+                        fullLineWritten[0] = true;
+                    } catch (IOException writeError) {
+                        truncateBestEffort(channel, preSize[0], path);
+                        throw writeError;
                     }
-                    fullLineWritten = true;
-                } catch (IOException writeError) {
-                    truncateBestEffort(channel, preSize, path);
-                    throw writeError;
+                    if (durabilityMode == DurabilityMode.STRICT_FSYNC) {
+                        channel.force(false);
+                    }
+                    if (postAppendSyncer != null) {
+                        postAppendSyncer.afterFullLineWrite(path, channel);
+                    }
                 }
-                if (durabilityMode == DurabilityMode.STRICT_FSYNC) {
-                    channel.force(false);
-                }
-                if (postAppendSyncer != null) {
-                    postAppendSyncer.afterFullLineWrite(path, channel);
-                }
-                postSize = preSize + bytes.length;
-            }
+            });
+            long postSize = preSize[0] + bytes.length;
             List<String> mutableLines = existingLines instanceof ArrayList<String> mutable
                     ? mutable
                     : new ArrayList<>(existingLines);
@@ -732,7 +762,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             logCache.put(path, updated);
         } catch (IOException error) {
             logCache.remove(path);
-            IOException wrapped = fullLineWritten
+            IOException wrapped = fullLineWritten[0]
                     ? new LocalAtomicFiles.PostRenameDurabilityException(path, error)
                     : error;
             throw new SessionStorageException("Cannot append session file: " + path, wrapped);
@@ -808,13 +838,15 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             LocalAtomicFiles.writeBytesDurably(target, content);
             return;
         }
-        try (FileChannel channel = FileChannel.open(
-                target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            ByteBuffer buffer = ByteBuffer.wrap(content);
-            while (buffer.hasRemaining()) {
-                channel.write(buffer);
+        LocalAtomicFiles.runUninterruptibly(() -> {
+            try (FileChannel channel = FileChannel.open(
+                    target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                ByteBuffer buffer = ByteBuffer.wrap(content);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
             }
-        }
+        });
     }
 
     private void moveAtomically(Path temporary, Path path) throws IOException {
@@ -900,6 +932,9 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
         private static Log empty() {
             return new Log(null, new ArrayList<>(), false);
         }
+    }
+
+    private record TailInfo(boolean missingTrailingNewline, TailSnapshot tail) {
     }
 
     private record TailSnapshot(String text, int byteLength) {

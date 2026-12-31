@@ -174,7 +174,6 @@ public final class JaAutoConfiguration {
         }
 
         Clock storeClock = context.getBean(Clock.class);
-        Clock effectiveClock = storeClock != null ? storeClock : Clock.systemUTC();
         AttachmentBlobStore blobStore = context.getBean(AttachmentBlobStore.class);
         AgentStore agentStore = context.getBean(AgentStore.class);
 
@@ -182,7 +181,7 @@ public final class JaAutoConfiguration {
             agentStore = resolveDefaultAgentStore(
                     context,
                     storageProperties,
-                    effectiveClock,
+                    storeClock,
                     blobStore,
                     ownedCloseables,
                     properties.getToolOutput().getOffload().isEnabled());
@@ -285,7 +284,7 @@ public final class JaAutoConfiguration {
             return JaLocalStoreAutoConfiguration.registerBundle(
                     context,
                     storageProperties,
-                    clock,
+                    clock != null ? clock : Clock.systemUTC(),
                     existingBlobStore,
                     ownedCloseables,
                     registerToolOutputStore);
@@ -304,7 +303,7 @@ public final class JaAutoConfiguration {
                 return JaLocalStoreAutoConfiguration.registerBundle(
                         context,
                         storageProperties,
-                        clock,
+                        clock != null ? clock : Clock.systemUTC(),
                         existingBlobStore,
                         ownedCloseables,
                         registerToolOutputStore);
@@ -312,7 +311,7 @@ public final class JaAutoConfiguration {
         }
 
         LOGGER.warn(JaRuntimeWiringSupport.EPHEMERAL_AGENT_STORE_WARNING);
-        return new InMemoryAgentStore(clock);
+        return new InMemoryAgentStore(clock != null ? clock : Clock.systemUTC());
     }
 
     /** Identifies JDBC stores by class name so {@code JaAutoConfiguration} stays free of JDBC linkage. */
