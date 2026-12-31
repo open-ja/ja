@@ -123,7 +123,7 @@ class JaHealthIndicatorTest {
                             .containsEntry("autoRecovery", true)
                             .containsEntry("store", "UP")
                             .containsEntry("schema", "OK")
-                            .containsEntry("schemaVersion", 1);
+                            .containsEntry("schemaVersion", 2);
                 });
     }
 

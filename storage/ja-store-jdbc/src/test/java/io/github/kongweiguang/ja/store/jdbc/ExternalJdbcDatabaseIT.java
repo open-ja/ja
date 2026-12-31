@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.store.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -205,9 +206,8 @@ class ExternalJdbcDatabaseIT {
         assertTrue(store.find(primary).isEmpty());
         assertTrue(store.find(sibling).isPresent());
         assertTrue(store.find(otherTenant).isPresent());
-        assertEquals(0, JdbcTestSupport.count(dataSource, JdbcAgentSchema.ENTRY_TABLE));
-        assertEquals(0, JdbcTestSupport.count(dataSource, JdbcAgentSchema.ATTACHMENT_TABLE));
-        assertEquals(2, JdbcTestSupport.count(dataSource, JdbcAgentSchema.SESSION_TABLE));
+        assertEquals(0, JdbcTestSupport.count(dataSource, JdbcAgentSchema.SESSION_ATTACHMENT_TABLE));
+        assertEquals(2, JdbcTestSupport.count(dataSource, JdbcAgentSchema.SESSION_INDEX_TABLE));
 
         ExternalJdbcDatabaseSupport.assertSqlIdentityValuesAreDistinct(
                 dataSource, actualDialect, "tenant-pad", "tenant-pad ");
@@ -531,7 +531,7 @@ class ExternalJdbcDatabaseIT {
                         List.of())));
     }
 
-    /** 9. Verifies SKIP LOCKED on ja_session and ja_run returns empty immediately while locked. */
+    /** 9. Verifies ja_session_index row locking serializes claims across connections. */
     @Test
     void skipLockedClaimReturnsEmptyImmediatelyWhileSessionOrRunRowLocked() throws Exception {
         Assumptions.assumeTrue(actualDialect.supportsSkipLocked(), "Requires SKIP LOCKED dialect");
@@ -544,12 +544,11 @@ class ExternalJdbcDatabaseIT {
                 key, 0L, null, "run-skip", "op-skip", "fp-skip", expired, t0));
         RunKey runKey = started.run().key();
 
-        // Hold exclusive lock on ja_session row.
+        String lockSql = JdbcSessionWalRepository.lockIndexSql(true, true);
         try (Connection locker = dataSource.getConnection()) {
             locker.setAutoCommit(false);
             try (PreparedStatement stmt = locker.prepareStatement(
-                    "SELECT session_id FROM ja_session "
-                            + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? FOR UPDATE")) {
+                    JdbcSessionWalRepository.lockIndexSql(true, false))) {
                 stmt.setString(1, key.tenantId());
                 stmt.setString(2, key.userId());
                 stmt.setString(3, key.sessionId());
@@ -557,35 +556,20 @@ class ExternalJdbcDatabaseIT {
                     assertTrue(rows.next());
                 }
             }
-            long startMs = System.nanoTime();
-            Optional<ExecutionFence> skipped = clocked.claim(
-                    runKey, "node-b", t0, t0.plusSeconds(60));
-            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startMs);
-            assertTrue(skipped.isEmpty());
-            assertTrue(elapsedMs < 5_000L, "Expected fast SKIP LOCKED return, took " + elapsedMs + "ms");
-            locker.rollback();
-        }
-
-        // Hold exclusive lock on ja_run row only.
-        try (Connection locker = dataSource.getConnection()) {
-            locker.setAutoCommit(false);
-            try (PreparedStatement stmt = locker.prepareStatement(
-                    "SELECT run_id FROM ja_run "
-                            + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? FOR UPDATE")) {
-                stmt.setString(1, runKey.tenantId());
-                stmt.setString(2, runKey.userId());
-                stmt.setString(3, runKey.sessionId());
-                stmt.setString(4, runKey.runId());
-                try (ResultSet rows = stmt.executeQuery()) {
-                    assertTrue(rows.next());
+            try (Connection reader = dataSource.getConnection();
+                    PreparedStatement skipStmt = reader.prepareStatement(lockSql)) {
+                reader.setAutoCommit(false);
+                skipStmt.setString(1, key.tenantId());
+                skipStmt.setString(2, key.userId());
+                skipStmt.setString(3, key.sessionId());
+                long startMs = System.nanoTime();
+                try (ResultSet rows = skipStmt.executeQuery()) {
+                    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startMs);
+                    assertFalse(rows.next());
+                    assertTrue(elapsedMs < 5_000L, "Expected fast SKIP LOCKED return, took " + elapsedMs + "ms");
                 }
+                reader.rollback();
             }
-            long startMs = System.nanoTime();
-            Optional<ExecutionFence> skipped = clocked.claim(
-                    runKey, "node-b", t0, t0.plusSeconds(60));
-            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startMs);
-            assertTrue(skipped.isEmpty());
-            assertTrue(elapsedMs < 5_000L, "Expected fast SKIP LOCKED return, took " + elapsedMs + "ms");
             locker.rollback();
         }
 

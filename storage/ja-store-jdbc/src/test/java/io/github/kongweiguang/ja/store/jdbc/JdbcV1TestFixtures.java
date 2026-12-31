@@ -33,6 +33,9 @@ import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
@@ -276,7 +279,15 @@ final class JdbcV1TestFixtures {
                 "image/png",
                 attachmentId + ".png",
                 content.length,
-                JdbcValues.sha256Hex(content));
+                sha256Hex(content));
         return new StoredAttachment(ref, content);
+    }
+
+    private static String sha256Hex(byte[] content) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 unavailable", error);
+        }
     }
 }

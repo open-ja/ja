@@ -52,9 +52,11 @@ final class ExternalJdbcDatabaseSupport {
                             "Trailing-space identity must remain distinct in SQL");
                 }
             }
-            String insert = "INSERT INTO ja_session "
-                    + "(tenant_id, user_id, session_id, version, metadata_json, "
-                    + "created_at_ms, updated_at_ms) VALUES (?, ?, ?, 0, '{}', 0, 0)";
+            String insert = "INSERT INTO ja_session_index "
+                    + "(tenant_id, user_id, session_id, title, created_at, updated_at, archived_at, "
+                    + "active_runs, waiting_runs, unknown_outcome_runs, has_pending_work, "
+                    + "has_open_suspension, parent_session_ids_json, cost_json, next_seq) "
+                    + "VALUES (?, ?, ?, NULL, 0, 0, NULL, 0, 0, 0, 0, 0, '[]', '{}', 0)";
             try (PreparedStatement statement = connection.prepareStatement(insert)) {
                 statement.setString(1, unpadded);
                 statement.setString(2, "identity-user");
@@ -64,7 +66,7 @@ final class ExternalJdbcDatabaseSupport {
                 assertEquals(1, statement.executeUpdate());
             }
             try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT COUNT(*) FROM ja_session WHERE user_id = ? AND session_id = ?")) {
+                    "SELECT COUNT(*) FROM ja_session_index WHERE user_id = ? AND session_id = ?")) {
                 statement.setString(1, "identity-user");
                 statement.setString(2, "identity-exact");
                 try (ResultSet row = statement.executeQuery()) {
@@ -78,11 +80,11 @@ final class ExternalJdbcDatabaseSupport {
     /** Confirms MySQL installed the {@code NO PAD} {@code utf8mb4_0900_bin} collation. */
     static void assertMysqlNoPadCollation(DataSource dataSource) throws SQLException {
         String sql = "SELECT TABLE_COLLATION FROM information_schema.TABLES "
-                + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ja_session'";
+                + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ja_session_index'";
         try (Connection connection = dataSource.getConnection();
                 Statement statement = connection.createStatement();
                 ResultSet row = statement.executeQuery(sql)) {
-            assertTrue(row.next(), "ja_session must be visible in information_schema");
+            assertTrue(row.next(), "ja_session_index must be visible in information_schema");
             assertEquals("utf8mb4_0900_bin", row.getString(1));
         }
     }

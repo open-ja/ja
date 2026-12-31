@@ -22,7 +22,6 @@ import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
-import io.github.kongweiguang.ja.store.jdbc.session.JdbcAttachmentDao;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
@@ -59,8 +58,8 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies external {@link AttachmentBlobStore} integration in {@link JdbcAgentStore},
- * {@link JdbcAttachmentDao}, {@link JdbcAgentSchema}, and {@link BlobToolOutputStore}.
+ * Verifies external {@link AttachmentBlobStore} and inline BLOB integration in
+ * {@link JdbcAgentStore}, {@link JdbcAgentSchema}, and {@link BlobToolOutputStore}.
  *
  * @author kongweiguang
  */
@@ -86,7 +85,7 @@ class JdbcAttachmentBlobStoreTest {
 
         try (Connection connection = ds.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
-                        "SELECT * FROM ja_attachment "
+                        "SELECT * FROM ja_session_attachment "
                                 + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
                                 + "AND attachment_id = ?")) {
             statement.setString(1, key.tenantId());
@@ -99,8 +98,9 @@ class JdbcAttachmentBlobStoreTest {
                     assertFalse("content_data".equalsIgnoreCase(meta.getColumnName(column)));
                 }
                 assertTrue(row.next());
-                assertNotNull(row.getString("storage_key"));
-                assertFalse(row.getString("storage_key").isBlank());
+                assertNotNull(row.getString("blob_ref"));
+                assertFalse(row.getString("blob_ref").isBlank());
+                assertTrue(row.getBytes("payload_bytes") == null);
             }
         }
 
@@ -168,8 +168,8 @@ class JdbcAttachmentBlobStoreTest {
 
         SessionKey key = new SessionKey("t1", "u1", "s-rollback");
         store.create(key, "rollback", Map.of());
-        // Force ja_checkpoint insert to fail AFTER ja_attachment uploaded and inserted its blob.
-        execute(ds, "ALTER TABLE ja_checkpoint ADD CONSTRAINT chk_fail_test CHECK (revision < 0)");
+        // Force ja_session_wal insert to fail AFTER ja_session_attachment uploaded and inserted its blob.
+        execute(ds, "ALTER TABLE ja_session_wal ADD CONSTRAINT chk_fail_test CHECK (seq < 1)");
 
         byte[] bytes = JdbcV1TestFixtures.bytes(2048, 21);
         StoredAttachment attachment = JdbcV1TestFixtures.imageAttachment("att-orphan", bytes);
@@ -179,7 +179,7 @@ class JdbcAttachmentBlobStoreTest {
                 SessionStorageException.class,
                 () -> startWithEntry(store, key, 0L, null, "r-1", "op-1", entry, List.of(attachment)));
 
-        assertEquals(0, JdbcTestSupport.count(ds, JdbcAgentSchema.ATTACHMENT_TABLE));
+        assertEquals(0, JdbcTestSupport.count(ds, JdbcAgentSchema.SESSION_ATTACHMENT_TABLE));
         assertEquals(0, blobStore.objectCount());
         assertEquals(1, blobStore.deletedKeys.size());
     }
@@ -211,7 +211,7 @@ class JdbcAttachmentBlobStoreTest {
                 runKey, 0L, entry1.id(), fence,
                 ExecutionPhase.PREPARE_TURN, RunState.RUNNING, cp, List.of(), List.of()));
 
-        execute(ds, "ALTER TABLE ja_checkpoint ADD CONSTRAINT chk_fail_dup CHECK (revision < 2)");
+        execute(ds, "ALTER TABLE ja_session_wal ADD CONSTRAINT chk_fail_dup CHECK (seq < 3)");
 
         byte[] bytes2 = JdbcV1TestFixtures.bytes(256, 8);
         StoredAttachment newlyAdded = JdbcV1TestFixtures.imageAttachment("att-new", bytes2);
@@ -271,7 +271,7 @@ class JdbcAttachmentBlobStoreTest {
         finishRun(store, started, new ExecutionFence("owner-1", 1L, T0.plusSeconds(60)));
         store.purge(key);
 
-        assertEquals(0, JdbcTestSupport.count(ds, JdbcAgentSchema.ATTACHMENT_TABLE));
+        assertEquals(0, JdbcTestSupport.count(ds, JdbcAgentSchema.SESSION_ATTACHMENT_TABLE));
         assertEquals(List.of(key), blobStore.deletedSessions);
         assertEquals(0, blobStore.objectCount());
     }
@@ -329,7 +329,6 @@ class JdbcAttachmentBlobStoreTest {
         JdbcDataSource ds = JdbcTestSupport.dataSource("");
         JdbcAgentSchema.install(ds);
 
-        assertThrows(NullPointerException.class, () -> new JdbcAttachmentDao(null));
         assertThrows(NullPointerException.class, () -> new JdbcAgentStore(ds, (AttachmentBlobStore) null));
         assertThrows(
                 NullPointerException.class,
@@ -378,12 +377,13 @@ class JdbcAttachmentBlobStoreTest {
         assertArrayEquals(bytes, reopened.findAttachment(key, "att-reopen").orElseThrow().content());
 
         assertThrows(SQLException.class, () -> execute(ds, """
-                INSERT INTO ja_attachment (
-                    tenant_id, user_id, session_id, attachment_id, entry_id, block_index,
-                    modality, mime_type, file_name, size_bytes, sha256, storage_key, created_at_ms
+                INSERT INTO ja_session_attachment (
+                    tenant_id, user_id, session_id, attachment_id,
+                    modality, mime_type, file_name, size_bytes, sha256,
+                    blob_ref, payload_bytes, created_at
                 ) VALUES (
-                    't1', 'u1', 's-reopen', 'att-null', 'e-reopen', 99,
-                    'IMAGE', 'image/png', 'x.png', 1, '00', NULL, 0
+                    't1', 'u1', 's-reopen', 'att-null',
+                    'IMAGE', 'image/png', 'x.png', 1, '00', NULL, NULL, 0
                 )
                 """));
     }

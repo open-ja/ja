@@ -10,16 +10,7 @@ import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionStorageException;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.store.jdbc.execution.JdbcRunDao;
-import io.github.kongweiguang.ja.store.jdbc.session.JdbcSessionDao;
-import java.lang.reflect.Proxy;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -31,8 +22,8 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies {@code SKIP LOCKED} dialect gating, {@link JdbcRunDao#lockRunSkipLocked} SQL generation,
- * and concurrent H2 claim mutual exclusion.
+ * Verifies {@code SKIP LOCKED} dialect gating, {@link JdbcSessionWalRepository#lockIndexSql} SQL
+ * generation, and concurrent H2 claim mutual exclusion.
  *
  * @author kongweiguang
  */
@@ -51,43 +42,14 @@ class JdbcSkipLockedDialectTest {
     }
 
     @Test
-    void lockRunSkipLockedGeneratesExpectedLockClause() throws Exception {
-        List<String> capturedSql = new ArrayList<>();
-        Connection connection = capturingConnection(capturedSql);
-        JdbcRunDao dao = new JdbcRunDao(new JdbcCodec(new JacksonJsonCodec()));
-        RunKey runKey = new RunKey(new SessionKey("t1", "u1", "s1"), "r1");
-
-        assertTrue(dao.lockRunSkipLocked(connection, runKey, false, false).isEmpty());
-        assertTrue(dao.lockRunSkipLocked(connection, runKey, false, true).isEmpty());
-        assertTrue(dao.lockRunSkipLocked(connection, runKey, true, false).isEmpty());
-        assertTrue(dao.lockRunSkipLocked(connection, runKey, true, true).isEmpty());
-
-        assertEquals(4, capturedSql.size());
-        assertFalse(capturedSql.get(0).contains("FOR UPDATE"));
-        assertFalse(capturedSql.get(1).contains("FOR UPDATE"));
-        assertTrue(capturedSql.get(2).endsWith("FOR UPDATE"));
-        assertFalse(capturedSql.get(2).contains("SKIP LOCKED"));
-        assertTrue(capturedSql.get(3).endsWith("FOR UPDATE SKIP LOCKED"));
-    }
-
-    @Test
-    void sessionLockGeneratesExpectedSkipLockedClause() throws Exception {
-        List<String> capturedSql = new ArrayList<>();
-        Connection connection = capturingConnection(capturedSql);
-        JdbcSessionDao dao = new JdbcSessionDao(new JdbcCodec(new JacksonJsonCodec()));
-        SessionKey sessionKey = new SessionKey("t1", "u1", "s1");
-
-        assertTrue(dao.lock(connection, sessionKey, false, false).isEmpty());
-        assertTrue(dao.lock(connection, sessionKey, false, true).isEmpty());
-        assertTrue(dao.lock(connection, sessionKey, true, false).isEmpty());
-        assertTrue(dao.lock(connection, sessionKey, true, true).isEmpty());
-
-        assertEquals(4, capturedSql.size());
-        assertFalse(capturedSql.get(0).contains("FOR UPDATE"));
-        assertFalse(capturedSql.get(1).contains("FOR UPDATE"));
-        assertTrue(capturedSql.get(2).endsWith("FOR UPDATE"));
-        assertFalse(capturedSql.get(2).contains("SKIP LOCKED"));
-        assertTrue(capturedSql.get(3).endsWith("FOR UPDATE SKIP LOCKED"));
+    void lockIndexSqlGeneratesExpectedLockClause() {
+        assertFalse(JdbcSessionWalRepository.lockIndexSql(false, false).contains("FOR UPDATE"));
+        assertFalse(JdbcSessionWalRepository.lockIndexSql(false, true).contains("FOR UPDATE"));
+        String forUpdate = JdbcSessionWalRepository.lockIndexSql(true, false);
+        assertTrue(forUpdate.endsWith("FOR UPDATE"));
+        assertFalse(forUpdate.contains("SKIP LOCKED"));
+        String skipLocked = JdbcSessionWalRepository.lockIndexSql(true, true);
+        assertTrue(skipLocked.endsWith("FOR UPDATE SKIP LOCKED"));
     }
 
     @Test
@@ -130,54 +92,5 @@ class JdbcSkipLockedDialectTest {
             pool.shutdownNow();
             pool.awaitTermination(2L, TimeUnit.SECONDS);
         }
-    }
-
-    /** Creates a minimal JDBC connection proxy capturing every prepared SQL statement. */
-    private static Connection capturingConnection(List<String> capturedSql) {
-        ResultSet emptyRows = (ResultSet) Proxy.newProxyInstance(
-                ResultSet.class.getClassLoader(),
-                new Class<?>[] {ResultSet.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "next" -> false;
-                    case "close" -> null;
-                    default -> defaultReturn(method.getReturnType());
-                });
-        PreparedStatement statement = (PreparedStatement) Proxy.newProxyInstance(
-                PreparedStatement.class.getClassLoader(),
-                new Class<?>[] {PreparedStatement.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "executeQuery" -> emptyRows;
-                    case "setString", "close" -> null;
-                    default -> defaultReturn(method.getReturnType());
-                });
-        return (Connection) Proxy.newProxyInstance(
-                Connection.class.getClassLoader(),
-                new Class<?>[] {Connection.class},
-                (proxy, method, args) -> {
-                    if ("prepareStatement".equals(method.getName()) && args != null && args.length >= 1) {
-                        capturedSql.add((String) args[0]);
-                        return statement;
-                    }
-                    if ("close".equals(method.getName())) {
-                        return null;
-                    }
-                    return defaultReturn(method.getReturnType());
-                });
-    }
-
-    private static Object defaultReturn(Class<?> type) {
-        if (!type.isPrimitive() || type == Void.TYPE) {
-            return null;
-        }
-        if (type == Boolean.TYPE) {
-            return false;
-        }
-        if (type == Integer.TYPE) {
-            return 0;
-        }
-        if (type == Long.TYPE) {
-            return 0L;
-        }
-        return null;
     }
 }

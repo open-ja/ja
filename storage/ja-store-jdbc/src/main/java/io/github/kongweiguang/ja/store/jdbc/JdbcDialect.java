@@ -61,6 +61,16 @@ public enum JdbcDialect {
         };
     }
 
+    /** Returns the unbounded binary column type for inline attachment payloads. */
+    String largeBinaryType() {
+        return switch (this) {
+            case H2 -> "BINARY LARGE OBJECT";
+            case POSTGRESQL -> "BYTEA";
+            case MYSQL -> "LONGBLOB";
+            default -> throw new IllegalStateException("Unexpected JDBC dialect: " + this);
+        };
+    }
+
     /**
      * Returns whether this dialect supports {@code CREATE INDEX IF NOT EXISTS} directly.
      *

@@ -25,9 +25,9 @@ import org.springframework.boot.actuate.health.HealthIndicator;
  */
 public class JaHealthIndicator implements HealthIndicator {
     private static final int VALIDATION_TIMEOUT_SECONDS = 2;
-    private static final int EXPECTED_SCHEMA_VERSION = 1;
+    private static final int EXPECTED_SCHEMA_VERSION = 2;
     private static final String SCHEMA_VERSION_QUERY =
-            "SELECT schema_version FROM ja_schema_version WHERE component = 'agent-store'";
+            "SELECT schema_version FROM ja_schema_meta";
 
     private final Supplier<AgentRuntime> runtimeSupplier;
     private final String storeType;
@@ -41,7 +41,7 @@ public class JaHealthIndicator implements HealthIndicator {
 
     /**
      * Creates a health indicator with an optional JDBC {@link DataSource} probed via a lightweight
-     * connection validity check and single-row {@code ja_schema_version} lookup.
+     * connection validity check and single-row {@code ja_schema_meta} lookup.
      */
     public JaHealthIndicator(
             AgentRuntime runtime, String storeType, boolean autoRecovery, DataSource dataSource) {
@@ -108,7 +108,7 @@ public class JaHealthIndicator implements HealthIndicator {
         return builder.build();
     }
 
-    /** Checks database reachability and {@code agent-store} schema version with minimal overhead. */
+    /** Checks database reachability and {@code ja_schema_meta} schema version with minimal overhead. */
     private void probeJdbc(Health.Builder builder, RuntimeState state) {
         try (Connection connection = dataSource.getConnection()) {
             if (!connection.isValid(VALIDATION_TIMEOUT_SECONDS)) {
@@ -126,6 +126,11 @@ public class JaHealthIndicator implements HealthIndicator {
                     return;
                 }
                 int version = rows.getInt(1);
+                if (rows.next()) {
+                    builder.down()
+                            .withDetail("schema", "MISMATCH");
+                    return;
+                }
                 builder.withDetail("schemaVersion", version);
                 if (version != EXPECTED_SCHEMA_VERSION) {
                     builder.down()

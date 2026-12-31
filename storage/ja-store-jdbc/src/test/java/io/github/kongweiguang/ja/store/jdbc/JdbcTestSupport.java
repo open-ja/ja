@@ -16,7 +16,7 @@ import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
 
 /**
- * Shared deterministic H2 fixtures for the clean-slate Ja 1.0 JDBC adapter tests.
+ * Shared deterministic H2 fixtures for the clean-slate Ja 1.0 4-table WAL JDBC adapter tests.
  *
  * @author kongweiguang
  */
@@ -35,7 +35,7 @@ final class JdbcTestSupport {
         return dataSource;
     }
 
-    /** Installs the 10-table schema and constructs a default {@link JdbcAgentStore}. */
+    /** Installs the 4-table WAL schema and constructs a default {@link JdbcAgentStore}. */
     static JdbcAgentStore store(DataSource dataSource) {
         JdbcAgentSchema.install(dataSource);
         return new JdbcAgentStore(dataSource);
@@ -58,12 +58,12 @@ final class JdbcTestSupport {
                 Instant.ofEpochMilli(1_700_000_000_000L + revision));
     }
 
-    /** Sets a deterministic {@code updated_at_ms} value for pagination ordering assertions. */
+    /** Sets a deterministic {@code updated_at} value for pagination ordering assertions. */
     static void setUpdatedAt(DataSource dataSource, SessionKey key, long updatedAtMs)
             throws SQLException {
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
-                        "UPDATE ja_session SET updated_at_ms = ? "
+                        "UPDATE ja_session_index SET updated_at = ? "
                                 + "WHERE tenant_id = ? AND user_id = ? AND session_id = ?")) {
             statement.setLong(1, updatedAtMs);
             statement.setString(2, key.tenantId());
@@ -75,7 +75,7 @@ final class JdbcTestSupport {
         }
     }
 
-    /** Counts rows in one of the 10 Ja 1.0 schema tables. */
+    /** Counts rows in one of the 4 Ja 1.0 WAL schema tables. */
     static int count(DataSource dataSource, String table) throws SQLException {
         if (!KNOWN_TABLES.contains(table)) {
             throw new IllegalArgumentException("Unknown test table: " + table);

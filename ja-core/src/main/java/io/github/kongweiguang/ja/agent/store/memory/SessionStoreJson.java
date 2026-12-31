@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.agent.store.memory;
 
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
+import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
@@ -25,6 +26,7 @@ import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -66,6 +68,17 @@ public final class SessionStoreJson {
     /** Builds a {@code snapshot} header mutation line (branch, metadata update, or archive). */
     public static String snapshotLine(SessionSnapshot snapshot) {
         return headerLine("snapshot", snapshot);
+    }
+
+    /** Builds an {@code entries} batch line persisting seeded entries and optional attachment refs. */
+    public static String entriesLine(
+            SessionSnapshot snapshot, List<SessionEntry> entries, List<AttachmentRef> attachments) {
+        JsonObject.Builder b = JsonObject.builder()
+                .put("kind", "entries")
+                .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot));
+        putList(b, "entries", entries, StoreRecordCodec::sessionEntryToJson);
+        putList(b, "attachments", attachments, StoreRecordCodec::attachmentRefToJson);
+        return toJson(b.build());
     }
 
     /** Builds an atomic {@code run-start} transaction line. */
@@ -332,6 +345,135 @@ public final class SessionStoreJson {
     /** Decodes an optional {@code journalEvents} array from a log record. */
     public static List<JournalEvent> optionalJournalEvents(JsonObject object) {
         return optionalList(object, "journalEvents", StoreRecordCodec::journalEventFromJson);
+    }
+
+    /**
+     * Replays a sequence of validated JSONL lines into a fresh {@link SessionState}.
+     *
+     * <p>Backends with clean transactional WAL storage (such as JDBC) call this directly; backends
+     * supporting truncated-tail recovery (such as JSONL) parse each line first and pass parsed
+     * objects to {@link #replayLine(SessionState, JsonObject, String, Clock)}.
+     */
+    public static SessionState replayLines(List<String> lines, String source, Clock clock) {
+        Objects.requireNonNull(lines, "lines");
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(clock, "clock");
+        SessionState state = null;
+        for (String line : lines) {
+            if (line == null || line.isBlank()) {
+                continue;
+            }
+            state = replayLine(state, parseLine(line), source, clock);
+        }
+        return state;
+    }
+
+    /**
+     * Replays one already-parsed JSONL record into {@code state}, creating the aggregate on the
+     * initial {@code session} header record.
+     */
+    public static SessionState replayLine(
+            SessionState state, JsonObject object, String source, Clock clock) {
+        Objects.requireNonNull(object, "object");
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(clock, "clock");
+        String kind = requiredString(object, "kind");
+        if ("session".equals(kind)) {
+            if (state != null) {
+                throw JaException.protocolError("Duplicate session header in " + source);
+            }
+            return new SessionState(
+                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")), clock);
+        }
+        if (state == null) {
+            throw JaException.protocolError("Missing session header in " + source);
+        }
+        switch (kind) {
+            case "snapshot" ->
+                    state.replaySnapshot(StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")));
+            case "entries" -> state.replayEntries(
+                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
+                    optionalEntries(object),
+                    optionalAttachments(object));
+            case "run-start" -> state.replayRunStart(
+                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
+                    optionalEntries(object),
+                    optionalAttachments(object),
+                    requiredString(object, "operationKey"),
+                    requiredString(object, "requestFingerprint"),
+                    StoreRecordCodec.runFromJson(object.get("run")),
+                    StoreRecordCodec.runCheckpointFromJson(object.get("checkpoint")),
+                    optionalJournalEvents(object));
+            case "run-claim" -> state.replayRunLease(StoreRecordCodec.runFromJson(object.get("run")));
+            case "run-renew" -> replayRunRenew(state, object, source);
+            case "run-commit" -> replayRunCommit(state, object);
+            case "suspension-submit", "suspension-cancel" ->
+                    state.replaySuspensionSubmit(StoreRecordCodec.suspensionBatchFromJson(object.get("suspension")));
+            case "run-cancel" -> state.replayRunCancel(
+                    StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
+                    StoreRecordCodec.runFromJson(object.get("run")),
+                    optionalBoolean(object, "clearCheckpoint"),
+                    optionalSuspensions(object),
+                    optionalJournalEvents(object));
+            case "run-command" -> state.replayRunCommand(decodeRunCommand(object));
+            case "run-command-consumed" -> state.replayCommandsConsumed(
+                    requiredString(object, "runId"),
+                    requiredStringList(object, "commandIds"),
+                    Instant.ofEpochMilli(requiredLong(object, "consumedAtMs")));
+            default -> throw JaException.protocolError("Unknown JSONL record kind: " + kind);
+        }
+        return state;
+    }
+
+    private static void replayRunRenew(SessionState current, JsonObject object, String source) {
+        JsonValue fullRun = object.get("run");
+        if (fullRun != null && !(fullRun instanceof JsonNull)) {
+            current.replayRunLease(StoreRecordCodec.runFromJson(fullRun));
+            return;
+        }
+        String runId = requiredString(object, "runId");
+        StoredRun existing = current.findRun(runId)
+                .orElseThrow(() -> JaException.protocolError(
+                        "Unknown run '" + runId + "' in run-renew record of " + source));
+        JsonValue fenceValue = object.get("fence");
+        ExecutionFence fence = (fenceValue == null || fenceValue instanceof JsonNull)
+                ? null
+                : StoreRecordCodec.executionFenceFromJson(fenceValue);
+        Instant updatedAt = Instant.parse(requiredString(object, "updatedAt"));
+        current.replayRunLease(new StoredRun(
+                existing.key(), existing.state(), existing.phase(), existing.revision(), fence,
+                existing.firstEntryId(), existing.finalEntryId(), existing.profile(),
+                existing.accounting(), existing.outputContractId(),
+                existing.outputContractFingerprint(), existing.parentSessionId(),
+                existing.parentRunId(), existing.subrunDepth(), existing.errorCode(),
+                existing.errorMessage(), existing.terminalResultJson(), existing.createdAt(),
+                updatedAt, existing.completedAt(), existing.cancellation()));
+    }
+
+    private static void replayRunCommit(SessionState current, JsonObject object) {
+        JsonValue checkpointValue = object.get("checkpoint");
+        RunCheckpoint checkpoint = (checkpointValue == null || checkpointValue instanceof JsonNull)
+                ? null
+                : StoreRecordCodec.runCheckpointFromJson(checkpointValue);
+        StoredRun loggedRun = StoreRecordCodec.runFromJson(object.get("run"));
+        current.replayRunCommit(
+                StoreRecordCodec.sessionSnapshotFromJson(object.get("snapshot")),
+                optionalEntries(object),
+                optionalAttachments(object),
+                loggedRun,
+                checkpoint,
+                optionalBoolean(object, "clearCheckpoint"),
+                optionalIntents(object),
+                optionalSuspensions(object),
+                optionalJournalEvents(object),
+                optionalString(object, "resolutionOperationKey"),
+                optionalString(object, "resolutionFingerprint"));
+        List<String> consumedCommandIds = optionalStringList(object, "consumedCommandIds");
+        if (!consumedCommandIds.isEmpty()) {
+            long consumedAtMs = requiredLong(object, "consumedAtMs");
+            current.replayCommandsConsumed(
+                    loggedRun.runId(), consumedCommandIds, Instant.ofEpochMilli(consumedAtMs));
+        }
     }
 
     private static String headerLine(String kind, SessionSnapshot snapshot) {

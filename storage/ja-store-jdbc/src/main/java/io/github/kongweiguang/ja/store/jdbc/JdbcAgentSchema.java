@@ -3,10 +3,13 @@ package io.github.kongweiguang.ja.store.jdbc;
 
 import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,107 +18,99 @@ import java.util.Set;
 import javax.sql.DataSource;
 
 /**
- * Clean-slate Ja 1.0 relational schema owner for the 12-table JDBC session and run store
- * ({@code ja_schema_version} plus 11 store tables).
+ * Clean-slate Ja 1.0 4-table ACID WAL schema owner ({@code ja_schema_meta},
+ * {@code ja_session_index}, {@code ja_session_wal}, {@code ja_session_attachment}).
  *
- * <p>Every store table carries the full partition prefix {@code (tenant_id, user_id, session_id)}
- * so equal identifiers never collide across tenant boundaries and every query uses a uniform key
- * shape with zero column-alias drift. Declarative table specifications in
- * {@link JdbcSchemaCatalog} drive both live installation and {@link #ddlScript(JdbcDialect)},
- * MySQL 8.4 {@code utf8mb4} index key-length verification, and strict metadata validation in
- * {@link JdbcSchemaVerifier} so installation accepts only an empty database or an exact matching
- * 1.0 schema and rejects structurally mismatched layouts.
+ * <p>Uses {@code schema_version = 2} to distinguish the 4-table WAL layout cleanly from the
+ * retired 12-table v1 schema. All identity columns use {@code VARCHAR(128)} and MySQL tables
+ * enforce {@code utf8mb4_0900_bin} {@code NO PAD} binary collation so distinct Java identifiers
+ * never collide in SQL.
  *
  * @author kongweiguang
  */
 public final class JdbcAgentSchema {
-    /** Shared component schema version tracking table. */
-    public static final String SCHEMA_VERSION_TABLE = "ja_schema_version";
-    /** Component identifier recorded in {@code ja_schema_version} for the JDBC agent store. */
-    public static final String COMPONENT = "agent-store";
-    /** Current schema version expected and installed by this store release. */
-    public static final int CURRENT_SCHEMA_VERSION = 1;
-    /** Session header and write-slot table. */
-    public static final String SESSION_TABLE = "ja_session";
-    /** Append-only tree entry table. */
-    public static final String ENTRY_TABLE = "ja_entry";
-    /** Attachment metadata and external blob key table tied to entry content blocks. */
-    public static final String ATTACHMENT_TABLE = "ja_attachment";
-    /** Request idempotency operation table. */
-    public static final String OPERATION_TABLE = "ja_operation";
-    /** Durable run lifecycle and lease table. */
-    public static final String RUN_TABLE = "ja_run";
-    /** Latest single-row durable execution checkpoint per run. */
-    public static final String CHECKPOINT_TABLE = "ja_checkpoint";
-    /** Unified tool intent and execution outcome ledger. */
-    public static final String TOOL_INTENT_TABLE = "ja_tool_intent";
-    /** Unified suspension batch table for approval, input, and child waits. */
-    public static final String SUSPENSION_TABLE = "ja_suspension";
-    /** Per-item suspension request, decision, and idempotency table. */
-    public static final String SUSPENSION_ITEM_TABLE = "ja_suspension_item";
-    /** Milestone-only durable run event journal (never stores token deltas). */
-    public static final String RUN_EVENT_TABLE = "ja_run_event";
-    /** Durable per-run control command queue (steer, follow-up, pause, resume). */
-    public static final String RUN_COMMAND_TABLE = "ja_run_command";
+    /** Schema version metadata table. */
+    public static final String SCHEMA_META_TABLE = "ja_schema_meta";
+    /** Lightweight per-session index and row-lock serialization table. */
+    public static final String SESSION_INDEX_TABLE = "ja_session_index";
+    /** Append-only ordered WAL line storage table. */
+    public static final String SESSION_WAL_TABLE = "ja_session_wal";
+    /** Session-scoped attachment metadata and optional inline BLOB payload table. */
+    public static final String SESSION_ATTACHMENT_TABLE = "ja_session_attachment";
+    /** Current schema version representing the Ja 1.0 4-table WAL layout. */
+    public static final int CURRENT_SCHEMA_VERSION = 2;
+
+    private static final String IDX_SESSION_INDEX_UPDATED = "idx_ja_session_index_updated";
+    private static final String IDX_SESSION_INDEX_ARCHIVED = "idx_ja_session_index_archived";
+
+    private static final List<String> ALL_TABLES = List.of(
+            SCHEMA_META_TABLE,
+            SESSION_INDEX_TABLE,
+            SESSION_WAL_TABLE,
+            SESSION_ATTACHMENT_TABLE);
+
+    private static final Map<String, List<String>> REQUIRED_COLUMNS = Map.of(
+            SCHEMA_META_TABLE, List.of("schema_version", "updated_at"),
+            SESSION_INDEX_TABLE, List.of(
+                    "tenant_id", "user_id", "session_id", "title",
+                    "created_at", "updated_at", "archived_at",
+                    "active_runs", "waiting_runs", "unknown_outcome_runs",
+                    "has_pending_work", "has_open_suspension",
+                    "parent_session_ids_json", "cost_json", "next_seq"),
+            SESSION_WAL_TABLE, List.of("tenant_id", "user_id", "session_id", "seq", "line_json"),
+            SESSION_ATTACHMENT_TABLE, List.of(
+                    "tenant_id", "user_id", "session_id", "attachment_id",
+                    "modality", "mime_type", "file_name", "size_bytes",
+                    "sha256", "blob_ref", "payload_bytes", "created_at"));
 
     private JdbcAgentSchema() {
     }
 
-    /** Returns the immutable list of all 12 Ja 1.0 schema table names in FK-safe order. */
+    /** Returns the immutable list of all 4 Ja 1.0 WAL schema table names in FK-safe order. */
     static List<String> allTables() {
-        return JdbcSchemaCatalog.allTables();
+        return ALL_TABLES;
     }
 
     /**
-     * Installs the clean-slate 12-table Ja 1.0 schema idempotently and verifies metadata before
-     * recording {@code component='agent-store'} in {@code ja_schema_version}.
+     * Installs the 4-table Ja 1.0 WAL schema idempotently and verifies table layout and
+     * {@code ja_schema_meta.schema_version = 2}.
      *
-     * <p>Any incompatible pre-existing table definition or mismatched {@code ja_schema_version} row
-     * fails immediately with {@link SessionStorageException} before dependent DDL executes. On
-     * MySQL, where DDL commits implicitly, deferring the version upsert until verification succeeds
-     * prevents partial installs from masquerading as valid schemas.
+     * <p>Any pre-existing table missing required columns or any mismatched schema version fails
+     * immediately with {@link SessionStorageException}.
      */
     public static void install(DataSource dataSource) {
         Objects.requireNonNull(dataSource, "dataSource");
         JdbcTransactions.execute(dataSource, "install schema", connection -> {
             JdbcDialect dialect = JdbcDialect.detect(connection);
-            JdbcSchemaVerifier.rejectIncompatibleExistingTables(connection, dialect);
-            rejectMismatchedSchemaVersion(connection, dialect);
-            for (JdbcSchemaCatalog.TableSpec table : JdbcSchemaCatalog.tables()) {
-                execute(connection, JdbcSchemaCatalog.createTableSql(dialect, table.name()));
+            rejectIncompatibleExistingTables(connection, dialect);
+            if (tableExists(connection, dialect, SCHEMA_META_TABLE)) {
+                verifySchemaVersion(connection, false);
             }
-            for (JdbcSchemaCatalog.TableSpec table : JdbcSchemaCatalog.tables()) {
-                if (table.indexes().isEmpty()) {
-                    continue;
-                }
-                Set<String> existingIndexes = dialect.supportsCreateIndexIfNotExists()
-                        ? Set.of()
-                        : JdbcSchemaVerifier.existingIndexNames(connection, dialect, table.name());
-                for (JdbcSchemaCatalog.IndexSpec index : table.indexes()) {
-                    if (dialect.supportsCreateIndexIfNotExists()
-                            || !existingIndexes.contains(index.name().toLowerCase(Locale.ROOT))) {
-                        execute(connection, index.createSql(dialect, table.name()));
-                    }
-                }
+            for (String table : ALL_TABLES) {
+                execute(connection, createTableSql(dialect, table));
             }
-            JdbcSchemaVerifier.verify(connection, false);
+            createIndexIfMissing(
+                    connection, dialect, SESSION_INDEX_TABLE, IDX_SESSION_INDEX_UPDATED,
+                    "tenant_id, user_id, updated_at");
+            createIndexIfMissing(
+                    connection, dialect, SESSION_INDEX_TABLE, IDX_SESSION_INDEX_ARCHIVED,
+                    "archived_at");
+            verify(connection, false);
             upsertSchemaVersion(connection, System.currentTimeMillis());
             return null;
         });
     }
 
     /**
-     * Verifies all 12 tables, {@code ja_schema_version} compatibility, columns, nullability,
-     * primary keys, unique constraints, composite foreign keys with {@code ON DELETE CASCADE},
-     * secondary indexes, large-object capacities, and MySQL {@code utf8mb4_0900_bin} collations.
+     * Verifies all 5 WAL tables, required columns, and {@code ja_schema_meta.schema_version = 2}.
      *
-     * @return {@code true} when the complete Ja 1.0 schema is usable
+     * @return {@code true} when the complete Ja 1.0 4-table WAL schema is usable
      * @throws SessionStorageException when the schema is absent or structurally mismatched
      */
     public static boolean verify(DataSource dataSource) {
         Objects.requireNonNull(dataSource, "dataSource");
         try (Connection connection = dataSource.getConnection()) {
-            JdbcSchemaVerifier.verify(connection, true);
+            verify(connection, true);
             return true;
         } catch (SQLException error) {
             throw JdbcTransactions.storage("verify schema", error);
@@ -123,124 +118,290 @@ public final class JdbcAgentSchema {
     }
 
     /**
-     * Renders a complete, deterministic DDL script for {@code dialect} directly from the same
-     * declarative catalog used by {@link #install(DataSource)}.
-     *
-     * <p>Includes {@code CREATE TABLE IF NOT EXISTS} statements, secondary indexes, and an
-     * idempotent {@code ja_schema_version} seed statement for {@code component='agent-store'}.
-     *
-     * @param dialect target relational dialect
-     * @return complete SQL script with LF newlines
+     * Renders a complete, deterministic DDL script for {@code dialect} including tables,
+     * secondary indexes, and an idempotent {@code ja_schema_meta} seed for version {@code 2}.
      */
     public static String ddlScript(JdbcDialect dialect) {
-        return JdbcSchemaCatalog.ddlScript(dialect);
+        Objects.requireNonNull(dialect, "dialect");
+        StringBuilder script = new StringBuilder();
+        for (String table : ALL_TABLES) {
+            script.append(createTableSql(dialect, table)).append(";\n\n");
+        }
+        String indexPrefix = dialect.supportsCreateIndexIfNotExists()
+                ? "CREATE INDEX IF NOT EXISTS "
+                : "CREATE INDEX ";
+        script.append(indexPrefix).append(IDX_SESSION_INDEX_UPDATED)
+                .append(" ON ").append(SESSION_INDEX_TABLE)
+                .append(" (tenant_id, user_id, updated_at);\n");
+        script.append(indexPrefix).append(IDX_SESSION_INDEX_ARCHIVED)
+                .append(" ON ").append(SESSION_INDEX_TABLE)
+                .append(" (archived_at);\n\n");
+        script.append(seedVersionSql(dialect)).append(";\n");
+        return script.toString();
     }
 
-    /**
-     * Builds one {@code CREATE TABLE IF NOT EXISTS} DDL statement for the selected dialect.
-     *
-     * @param dialect detected SQL dialect
-     * @param table one of the Ja 1.0 schema table constants
-     * @return complete DDL statement with deterministic LF newlines
-     */
+    /** Builds one {@code CREATE TABLE IF NOT EXISTS} statement for the selected dialect. */
     static String createTableSql(JdbcDialect dialect, String table) {
-        return JdbcSchemaCatalog.createTableSql(dialect, table);
+        Objects.requireNonNull(dialect, "dialect");
+        Objects.requireNonNull(table, "table");
+        String text = dialect.largeJsonType();
+        String binary = dialect.largeBinaryType();
+        String options = dialect.tableOptions();
+        return switch (table) {
+            case SCHEMA_META_TABLE -> "CREATE TABLE IF NOT EXISTS " + SCHEMA_META_TABLE + " (\n"
+                    + "    schema_version INT NOT NULL,\n"
+                    + "    updated_at BIGINT NOT NULL,\n"
+                    + "    PRIMARY KEY (schema_version)\n"
+                    + ")" + options;
+            case SESSION_INDEX_TABLE -> "CREATE TABLE IF NOT EXISTS " + SESSION_INDEX_TABLE + " (\n"
+                    + "    tenant_id VARCHAR(128) NOT NULL,\n"
+                    + "    user_id VARCHAR(128) NOT NULL,\n"
+                    + "    session_id VARCHAR(128) NOT NULL,\n"
+                    + "    title VARCHAR(512),\n"
+                    + "    created_at BIGINT NOT NULL,\n"
+                    + "    updated_at BIGINT NOT NULL,\n"
+                    + "    archived_at BIGINT,\n"
+                    + "    active_runs INT NOT NULL,\n"
+                    + "    waiting_runs INT NOT NULL,\n"
+                    + "    unknown_outcome_runs INT NOT NULL,\n"
+                    + "    has_pending_work INT NOT NULL,\n"
+                    + "    has_open_suspension INT NOT NULL,\n"
+                    + "    parent_session_ids_json " + text + " NOT NULL,\n"
+                    + "    cost_json " + text + " NOT NULL,\n"
+                    + "    next_seq BIGINT NOT NULL,\n"
+                    + "    PRIMARY KEY (tenant_id, user_id, session_id)\n"
+                    + ")" + options;
+            case SESSION_WAL_TABLE -> "CREATE TABLE IF NOT EXISTS " + SESSION_WAL_TABLE + " (\n"
+                    + "    tenant_id VARCHAR(128) NOT NULL,\n"
+                    + "    user_id VARCHAR(128) NOT NULL,\n"
+                    + "    session_id VARCHAR(128) NOT NULL,\n"
+                    + "    seq BIGINT NOT NULL,\n"
+                    + "    line_json " + text + " NOT NULL,\n"
+                    + "    PRIMARY KEY (tenant_id, user_id, session_id, seq),\n"
+                    + "    CONSTRAINT fk_ja_session_wal_index FOREIGN KEY (tenant_id, user_id, session_id)\n"
+                    + "        REFERENCES " + SESSION_INDEX_TABLE
+                    + " (tenant_id, user_id, session_id) ON DELETE CASCADE\n"
+                    + ")" + options;
+            case SESSION_ATTACHMENT_TABLE -> "CREATE TABLE IF NOT EXISTS " + SESSION_ATTACHMENT_TABLE + " (\n"
+                    + "    tenant_id VARCHAR(128) NOT NULL,\n"
+                    + "    user_id VARCHAR(128) NOT NULL,\n"
+                    + "    session_id VARCHAR(128) NOT NULL,\n"
+                    + "    attachment_id VARCHAR(128) NOT NULL,\n"
+                    + "    modality VARCHAR(32) NOT NULL,\n"
+                    + "    mime_type VARCHAR(128) NOT NULL,\n"
+                    + "    file_name VARCHAR(512),\n"
+                    + "    size_bytes BIGINT NOT NULL,\n"
+                    + "    sha256 VARCHAR(128) NOT NULL,\n"
+                    + "    blob_ref VARCHAR(512),\n"
+                    + "    payload_bytes " + binary + ",\n"
+                    + "    created_at BIGINT NOT NULL,\n"
+                    + "    PRIMARY KEY (tenant_id, user_id, session_id, attachment_id),\n"
+                    + "    CONSTRAINT fk_ja_session_attachment_index FOREIGN KEY (tenant_id, user_id, session_id)\n"
+                    + "        REFERENCES " + SESSION_INDEX_TABLE
+                    + " (tenant_id, user_id, session_id) ON DELETE CASCADE,\n"
+                    + "    CONSTRAINT chk_ja_session_attachment_payload CHECK "
+                    + "(blob_ref IS NOT NULL OR payload_bytes IS NOT NULL)\n"
+                    + ")" + options;
+            default -> throw new IllegalArgumentException("Unknown schema table: " + table);
+        };
     }
 
     /**
-     * Estimates the conservative worst-case MySQL 8.4 InnoDB {@code utf8mb4} byte length for every
-     * primary key, unique constraint, and secondary index across all tables.
+     * Estimates conservative worst-case MySQL 8.4 InnoDB {@code utf8mb4} index key lengths in bytes
+     * across all primary keys and secondary indexes of the 4-table WAL schema.
      */
     static Map<String, Integer> mysqlIndexKeyByteLengths() {
-        return JdbcSchemaCatalog.mysqlIndexKeyByteLengths();
+        int idBytes = 128 * JdbcDialect.MYSQL_UTF8MB4_BYTES_PER_CHAR;
+        Map<String, Integer> lengths = new LinkedHashMap<>();
+        lengths.put(SCHEMA_META_TABLE + ".PK", 4);
+        lengths.put(SESSION_INDEX_TABLE + ".PK", idBytes * 3);
+        lengths.put(SESSION_INDEX_TABLE + "." + IDX_SESSION_INDEX_UPDATED, idBytes * 2 + 8);
+        lengths.put(SESSION_INDEX_TABLE + "." + IDX_SESSION_INDEX_ARCHIVED, 8);
+        lengths.put(SESSION_WAL_TABLE + ".PK", idBytes * 3 + 8);
+        lengths.put(SESSION_ATTACHMENT_TABLE + ".PK", idBytes * 4);
+        return Map.copyOf(lengths);
     }
 
-    /** Verifies through an existing connection so installation validates before recording version. */
-    static void verify(Connection connection, boolean requireVersionRow) throws SQLException {
-        JdbcSchemaVerifier.verify(connection, requireVersionRow);
-    }
-
-    /** Checks physical column capacity without trusting unknown sizes for bounded SQL types. */
-    static boolean hasSufficientLargeCapacity(String typeName, long size, JdbcDialect dialect) {
-        return JdbcSchemaVerifier.hasSufficientLargeCapacity(typeName, size, dialect);
-    }
-
-    /** Accepts only the exact MySQL 8 binary identity collation with explicit {@code NO PAD}. */
-    static boolean isNoPadIdentityCollation(String collationName, String padAttribute) {
-        return JdbcSchemaVerifier.isNoPadIdentityCollation(collationName, padAttribute);
-    }
-
-    /** Fails fast when an already-installed {@code ja_schema_version} row diverges from v1. */
-    private static void rejectMismatchedSchemaVersion(Connection connection, JdbcDialect dialect)
-            throws SQLException {
-        if (JdbcSchemaVerifier.findTable(connection, dialect, SCHEMA_VERSION_TABLE) == null) {
-            return;
+    private static void verify(Connection connection, boolean requireVersionRow) throws SQLException {
+        JdbcDialect dialect = JdbcDialect.detect(connection);
+        for (String table : ALL_TABLES) {
+            if (!tableExists(connection, dialect, table)) {
+                throw new SessionStorageException("Missing required table: " + table, null);
+            }
+            verifyRequiredColumns(connection, dialect, table);
         }
-        verifySchemaVersionRow(connection, false);
+        verifySchemaVersion(connection, requireVersionRow);
     }
 
-    /** Checks the {@code agent-store} row in {@code ja_schema_version} against {@link #CURRENT_SCHEMA_VERSION}. */
-    static void verifySchemaVersionRow(Connection connection, boolean requireVersionRow)
+    private static void rejectIncompatibleExistingTables(Connection connection, JdbcDialect dialect)
             throws SQLException {
-        String sql = "SELECT schema_version FROM " + SCHEMA_VERSION_TABLE + " WHERE component = ?";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, COMPONENT);
-            try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    if (requireVersionRow) {
-                        throw new SessionStorageException(
-                                "Missing schema version row in " + SCHEMA_VERSION_TABLE
-                                        + " for component '" + COMPONENT + "'",
-                                null);
-                    }
-                    return;
-                }
-                int version = rows.getInt("schema_version");
-                if (version != CURRENT_SCHEMA_VERSION) {
-                    throw new SessionStorageException(
-                            "Schema version mismatch for component '" + COMPONENT
-                                    + "': expected " + CURRENT_SCHEMA_VERSION
-                                    + " but found " + version,
-                            null);
-                }
+        for (String table : ALL_TABLES) {
+            if (tableExists(connection, dialect, table)) {
+                verifyRequiredColumns(connection, dialect, table);
             }
         }
     }
 
-    /**
-     * Portably records {@code (component, schema_version, installed_at_ms)} using
-     * update-then-insert so H2 (default and compatibility modes), PostgreSQL, and MySQL behave
-     * identically even under concurrent installs.
-     */
-    private static void upsertSchemaVersion(Connection connection, long installedAtMs)
+    private static void verifyRequiredColumns(
+            Connection connection, JdbcDialect dialect, String table) throws SQLException {
+        Set<String> present = readColumnNames(connection, dialect, table);
+        for (String column : REQUIRED_COLUMNS.get(table)) {
+            if (!present.contains(column)) {
+                throw new SessionStorageException(
+                        "Table " + table + " is missing required column: " + column, null);
+            }
+        }
+    }
+
+    private static void verifySchemaVersion(Connection connection, boolean requireVersionRow)
             throws SQLException {
-        String updateSql = "UPDATE " + SCHEMA_VERSION_TABLE
-                + " SET schema_version = ?, installed_at_ms = ? WHERE component = ?";
+        String sql = "SELECT schema_version FROM " + SCHEMA_META_TABLE + " ORDER BY schema_version";
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+                ResultSet rows = statement.executeQuery()) {
+            boolean foundExpected = false;
+            while (rows.next()) {
+                int version = rows.getInt("schema_version");
+                if (version != CURRENT_SCHEMA_VERSION) {
+                    throw new SessionStorageException(
+                            "Schema version mismatch in " + SCHEMA_META_TABLE
+                                    + ": expected " + CURRENT_SCHEMA_VERSION
+                                    + " but found " + version,
+                            null);
+                }
+                foundExpected = true;
+            }
+            if (!foundExpected && requireVersionRow) {
+                throw new SessionStorageException(
+                        "Missing schema version row (" + CURRENT_SCHEMA_VERSION
+                                + ") in " + SCHEMA_META_TABLE,
+                        null);
+            }
+        }
+    }
+
+    private static void upsertSchemaVersion(Connection connection, long updatedAtMs)
+            throws SQLException {
+        String updateSql = "UPDATE " + SCHEMA_META_TABLE
+                + " SET updated_at = ? WHERE schema_version = ?";
         try (PreparedStatement update = connection.prepareStatement(updateSql)) {
-            update.setInt(1, CURRENT_SCHEMA_VERSION);
-            update.setLong(2, installedAtMs);
-            update.setString(3, COMPONENT);
+            update.setLong(1, updatedAtMs);
+            update.setInt(2, CURRENT_SCHEMA_VERSION);
             if (update.executeUpdate() == 1) {
                 return;
             }
         }
-        String insertSql = "INSERT INTO " + SCHEMA_VERSION_TABLE
-                + " (component, schema_version, installed_at_ms) VALUES (?, ?, ?)";
+        String insertSql = "INSERT INTO " + SCHEMA_META_TABLE
+                + " (schema_version, updated_at) VALUES (?, ?)";
         try (PreparedStatement insert = connection.prepareStatement(insertSql)) {
-            insert.setString(1, COMPONENT);
-            insert.setInt(2, CURRENT_SCHEMA_VERSION);
-            insert.setLong(3, installedAtMs);
+            insert.setInt(1, CURRENT_SCHEMA_VERSION);
+            insert.setLong(2, updatedAtMs);
             insert.executeUpdate();
         } catch (SQLException error) {
             if (JdbcValues.isDuplicateKey(error)) {
-                verifySchemaVersionRow(connection, true);
+                verifySchemaVersion(connection, true);
                 return;
             }
             throw error;
         }
     }
 
-    /** Executes fixed DDL with a short-lived statement. */
+    private static void createIndexIfMissing(
+            Connection connection,
+            JdbcDialect dialect,
+            String table,
+            String indexName,
+            String columns) throws SQLException {
+        if (dialect.supportsCreateIndexIfNotExists()) {
+            execute(connection, "CREATE INDEX IF NOT EXISTS " + indexName
+                    + " ON " + table + " (" + columns + ")");
+            return;
+        }
+        if (!readIndexNames(connection, dialect, table).contains(indexName.toLowerCase(Locale.ROOT))) {
+            execute(connection, "CREATE INDEX " + indexName
+                    + " ON " + table + " (" + columns + ")");
+        }
+    }
+
+    private static String seedVersionSql(JdbcDialect dialect) {
+        return switch (dialect) {
+            case H2 -> "MERGE INTO " + SCHEMA_META_TABLE
+                    + " (schema_version, updated_at) KEY (schema_version) VALUES ("
+                    + CURRENT_SCHEMA_VERSION + ", 0)";
+            case POSTGRESQL -> "INSERT INTO " + SCHEMA_META_TABLE
+                    + " (schema_version, updated_at) VALUES (" + CURRENT_SCHEMA_VERSION + ", 0) "
+                    + "ON CONFLICT (schema_version) DO UPDATE SET updated_at = EXCLUDED.updated_at";
+            case MYSQL -> "INSERT INTO " + SCHEMA_META_TABLE
+                    + " (schema_version, updated_at) VALUES (" + CURRENT_SCHEMA_VERSION + ", 0) "
+                    + "AS new_row ON DUPLICATE KEY UPDATE updated_at = new_row.updated_at";
+            default -> throw new IllegalStateException("Unexpected JDBC dialect: " + dialect);
+        };
+    }
+
+    private static boolean tableExists(
+            Connection connection, JdbcDialect dialect, String table) throws SQLException {
+        return resolveTableName(connection, dialect, table) != null;
+    }
+
+    private static String resolveTableName(
+            Connection connection, JdbcDialect dialect, String table) throws SQLException {
+        DatabaseMetaData meta = connection.getMetaData();
+        String catalog = connection.getCatalog();
+        String schema = connection.getSchema();
+        List<String> candidates = dialect == JdbcDialect.H2
+                ? List.of(table.toUpperCase(Locale.ROOT), table)
+                : List.of(table, table.toUpperCase(Locale.ROOT));
+        for (String candidate : candidates) {
+            try (ResultSet tables = meta.getTables(catalog, schema, candidate, new String[] {"TABLE"})) {
+                while (tables.next()) {
+                    String found = tables.getString("TABLE_NAME");
+                    if (found != null && found.equalsIgnoreCase(table)) {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Set<String> readColumnNames(
+            Connection connection, JdbcDialect dialect, String table) throws SQLException {
+        String resolved = resolveTableName(connection, dialect, table);
+        if (resolved == null) {
+            return Set.of();
+        }
+        Set<String> columns = new HashSet<>();
+        DatabaseMetaData meta = connection.getMetaData();
+        try (ResultSet rows = meta.getColumns(connection.getCatalog(), connection.getSchema(), resolved, "%")) {
+            while (rows.next()) {
+                String name = rows.getString("COLUMN_NAME");
+                if (name != null) {
+                    columns.add(name.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return columns;
+    }
+
+    private static Set<String> readIndexNames(
+            Connection connection, JdbcDialect dialect, String table) throws SQLException {
+        String resolved = resolveTableName(connection, dialect, table);
+        if (resolved == null) {
+            return Set.of();
+        }
+        Set<String> indexes = new HashSet<>();
+        DatabaseMetaData meta = connection.getMetaData();
+        try (ResultSet rows = meta.getIndexInfo(
+                connection.getCatalog(), connection.getSchema(), resolved, false, false)) {
+            while (rows.next()) {
+                String name = rows.getString("INDEX_NAME");
+                if (name != null) {
+                    indexes.add(name.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return indexes;
+    }
+
     private static void execute(Connection connection, String sql) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);

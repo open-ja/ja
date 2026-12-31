@@ -26,6 +26,7 @@ import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
+import io.github.kongweiguang.ja.agent.store.memory.SessionStoreJson;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
@@ -53,6 +54,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -251,30 +254,76 @@ class JdbcCrossNodeRunCommandTest {
 
     private static int countCommandsByConsumedState(DataSource ds, String runId, boolean consumed)
             throws SQLException {
-        String sql = consumed
-                ? "SELECT COUNT(*) FROM ja_run_command WHERE run_id = ? AND consumed_at_ms IS NOT NULL"
-                : "SELECT COUNT(*) FROM ja_run_command WHERE run_id = ? AND consumed_at_ms IS NULL";
-        try (Connection connection = ds.getConnection();
-                PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, runId);
-            try (ResultSet rows = statement.executeQuery()) {
-                rows.next();
-                return rows.getInt(1);
+        List<RunCommand> commands = readCommandsForRun(ds, runId);
+        int count = 0;
+        for (RunCommand command : commands) {
+            boolean isConsumed = command.consumedAt() != null;
+            if (isConsumed == consumed) {
+                count++;
             }
         }
+        return count;
     }
 
     private static Long readConsumedAtMs(DataSource ds, String commandId) throws SQLException {
-        try (Connection connection = ds.getConnection();
-                PreparedStatement statement = connection.prepareStatement(
-                        "SELECT consumed_at_ms FROM ja_run_command WHERE command_id = ?")) {
-            statement.setString(1, commandId);
-            try (ResultSet rows = statement.executeQuery()) {
-                assertTrue(rows.next(), "Missing command row: " + commandId);
-                long value = rows.getLong(1);
-                return rows.wasNull() ? null : value;
+        for (RunCommand command : readAllCommands(ds)) {
+            if (commandId.equals(command.commandId())) {
+                return command.consumedAt() == null ? null : command.consumedAt().toEpochMilli();
             }
         }
+        assertTrue(false, "Missing command in WAL: " + commandId);
+        return null;
+    }
+
+    private static List<RunCommand> readCommandsForRun(DataSource ds, String runId)
+            throws SQLException {
+        List<RunCommand> matching = new ArrayList<>();
+        for (RunCommand command : readAllCommands(ds)) {
+            if (runId.equals(command.runKey().runId())) {
+                matching.add(command);
+            }
+        }
+        return matching;
+    }
+
+    private static List<RunCommand> readAllCommands(DataSource ds) throws SQLException {
+        List<RunCommand> commands = new ArrayList<>();
+        Map<String, Instant> consumedAtById = new HashMap<>();
+        String walSql = "SELECT line_json FROM ja_session_wal ORDER BY tenant_id, user_id, session_id, seq ASC";
+        try (Connection connection = ds.getConnection();
+                PreparedStatement stmt = connection.prepareStatement(walSql);
+                ResultSet rows = stmt.executeQuery()) {
+            while (rows.next()) {
+                JsonObject json = SessionStoreJson.parseLine(JdbcValues.readLargeText(rows, "line_json"));
+                String kind = SessionStoreJson.requiredString(json, "kind");
+                if ("run-command".equals(kind)) {
+                    commands.add(SessionStoreJson.decodeRunCommand(json));
+                } else if ("run-command-consumed".equals(kind)) {
+                    Instant at = Instant.ofEpochMilli(SessionStoreJson.requiredLong(json, "consumedAtMs"));
+                    for (String id : SessionStoreJson.requiredStringList(json, "commandIds")) {
+                        consumedAtById.put(id, at);
+                    }
+                } else if ("run-commit".equals(kind)) {
+                    List<String> ids = SessionStoreJson.optionalStringList(json, "consumedCommandIds");
+                    if (!ids.isEmpty()) {
+                        Instant at = Instant.ofEpochMilli(SessionStoreJson.requiredLong(json, "consumedAtMs"));
+                        for (String id : ids) {
+                            consumedAtById.put(id, at);
+                        }
+                    }
+                }
+            }
+        }
+        List<RunCommand> resolved = new ArrayList<>(commands.size());
+        for (RunCommand cmd : commands) {
+            Instant consumedAt = consumedAtById.get(cmd.commandId());
+            resolved.add(consumedAt == null
+                    ? cmd
+                    : new RunCommand(
+                            cmd.commandId(), cmd.runKey(), cmd.kind(), cmd.operationKey(),
+                            cmd.payload(), cmd.actor(), cmd.reason(), cmd.createdAt(), consumedAt));
+        }
+        return resolved;
     }
 
     private static AgentTool blockingStepTool(CountDownLatch entered, CountDownLatch release) {

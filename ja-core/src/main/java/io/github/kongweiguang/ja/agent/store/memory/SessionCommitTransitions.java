@@ -420,10 +420,12 @@ final class SessionCommitTransitions {
                 : (validatedEntries.isEmpty() ? run.finalEntryId() : validatedEntries.getLast().id());
         StoredRun terminalRun = new StoredRun(
                 run.key(), requested.state(), ExecutionPhase.FINALIZE_RUN, nextRevision, null,
-                firstEntryId, finalEntryId, requested.profile(),
+                firstEntryId, finalEntryId, run.profile(),
                 accountingAtLeast(requested.accounting(), run),
-                requested.outputContractId(), requested.outputContractFingerprint(),
-                requested.parentSessionId(), requested.parentRunId(), requested.subrunDepth(),
+                run.outputContractId() != null ? run.outputContractId() : requested.outputContractId(),
+                run.outputContractFingerprint() != null
+                        ? run.outputContractFingerprint() : requested.outputContractFingerprint(),
+                run.parentSessionId(), run.parentRunId(), run.subrunDepth(),
                 c.errorCode() != null ? c.errorCode() : requested.errorCode(),
                 c.errorMessage() != null ? c.errorMessage() : requested.errorMessage(),
                 c.terminalResultJson() != null ? c.terminalResultJson() : requested.terminalResultJson(),

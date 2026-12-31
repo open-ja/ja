@@ -43,6 +43,7 @@ import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.StoredOperation;
+import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
@@ -417,7 +418,9 @@ class JdbcAgentStoreContractTest extends StoreContract {
         assertEquals("summary", active.boundary().summary());
         assertEquals(List.of("e-final-1"), active.activeEntries().stream().map(SessionEntry::id).toList());
         assertEquals(5, reopened.readTree(sessionKey).allEntries().size());
-        assertEquals(2, JdbcTestSupport.count(ds, JdbcAgentSchema.OPERATION_TABLE));
+        assertTrue(reopened.findOperation(sessionKey, "op-start-1").isPresent());
+        assertTrue(reopened.findOperation(
+                sessionKey, RunTransitionRules.RESOLUTION_OPERATION_PREFIX + "op-resolve-1").isPresent());
     }
 
     /** Races eight virtual threads on expired-lease claim and verifies single winner (DB07, DB08). */

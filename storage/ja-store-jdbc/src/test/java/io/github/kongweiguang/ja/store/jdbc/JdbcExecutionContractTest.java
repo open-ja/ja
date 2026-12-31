@@ -63,9 +63,8 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies JDBC execution persistence contracts in default H2 mode and {@link JdbcCodec} round-trips
- * complementing the PostgreSQL-mode {@code StoreContract} executed by
- * {@link JdbcAgentStoreContractTest}.
+ * Verifies JDBC execution persistence contracts in default H2 mode complementing the
+ * PostgreSQL-mode {@code StoreContract} executed by {@link JdbcAgentStoreContractTest}.
  *
  * @author kongweiguang
  */
@@ -660,22 +659,6 @@ class JdbcExecutionContractTest {
         assertTrue(store.find(parent).isEmpty());
         assertTrue(store.find(child).isPresent());
         assertTrue(store.findOperation(child, "op-child").isPresent());
-    }
-
-    /** Verifies JdbcCodec round-trips CancellationIntent and all ToolOrigin variants strictly. */
-    @Test
-    void jdbcCodecRoundTripsCancellationIntentAndToolOrigin() {
-        JdbcCodec codec = new JdbcCodec(new JacksonJsonCodec());
-        CancellationIntent intent = new CancellationIntent("op-k", "actor-a", "stop now", T0);
-        assertEquals(intent, codec.decodeCancellationIntent(codec.encodeCancellationIntent(intent)));
-
-        for (ToolOrigin origin : List.of(
-                ToolOrigin.local(),
-                ToolOrigin.extension("ext.fs"),
-                ToolOrigin.mcp("srv-1", "tools/query:v2"))) {
-            assertEquals(origin, codec.decodeToolOrigin(codec.encodeToolOrigin(origin)));
-        }
-        assertThrows(JaException.class, () -> codec.decodeToolOrigin("{\"kind\":\"UNKNOWN\"}"));
     }
 
     private static void completeRun(
