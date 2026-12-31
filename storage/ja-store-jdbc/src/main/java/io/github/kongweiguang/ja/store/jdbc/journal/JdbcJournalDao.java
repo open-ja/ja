@@ -12,7 +12,6 @@ import io.github.kongweiguang.ja.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -43,8 +42,7 @@ public final class JdbcJournalDao {
             "SELECT tenant_id, user_id, session_id, run_id, event_cursor, event_type, "
                     + "entry_id, payload_json, created_at_ms FROM ja_run_event "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
-                    + "AND event_cursor > ? "
-                    + "ORDER BY event_cursor ASC LIMIT ?";
+                    + "AND event_cursor > ? ORDER BY event_cursor ASC LIMIT ?";
 
     private final JdbcCodec codec;
 
@@ -53,15 +51,10 @@ public final class JdbcJournalDao {
         this.codec = Objects.requireNonNull(codec, "codec");
     }
 
-    /**
-     * Appends milestone drafts atomically inside the caller's locked transaction, returning both
-     * the new high watermark cursor and the exact {@link JournalEvent} rows appended in order.
-     */
+    /** Appends milestone drafts atomically inside the caller's locked transaction. */
     public AppendResult append(
-            Connection connection,
-            RunKey runKey,
-            List<JournalEventDraft> drafts,
-            Instant createdAt) throws SQLException {
+            Connection connection, RunKey runKey, List<JournalEventDraft> drafts, Instant createdAt)
+            throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(drafts, "drafts");
         Objects.requireNonNull(createdAt, "createdAt");
@@ -86,12 +79,7 @@ public final class JdbcJournalDao {
                 statement.setLong(9, createdAtMs);
                 statement.addBatch();
                 appended.add(new JournalEvent(
-                        runKey,
-                        cursor,
-                        draft.eventType(),
-                        draft.entryId(),
-                        draft.payload(),
-                        persistedAt));
+                        runKey, cursor, draft.eventType(), draft.entryId(), draft.payload(), persistedAt));
             }
             statement.executeBatch();
         }
@@ -100,12 +88,8 @@ public final class JdbcJournalDao {
 
     /** Appends the durable milestone event for a cancellation request or convergence. */
     public void appendCancelEvent(
-            Connection connection,
-            RunKey runKey,
-            CancellationIntent intent,
-            String eventType,
-            RunState targetState,
-            Instant now) throws SQLException {
+            Connection connection, RunKey runKey, CancellationIntent intent,
+            String eventType, RunState targetState, Instant now) throws SQLException {
         JsonObject payload = JsonObject.builder()
                 .put("operationKey", intent.operationKey())
                 .put("actor", intent.actor())
@@ -113,14 +97,6 @@ public final class JdbcJournalDao {
                 .put("state", targetState.name())
                 .build();
         append(connection, runKey, List.of(new JournalEventDraft(eventType, null, payload)), now);
-    }
-
-    /** Outcome of one journal append containing the updated watermark and exact appended rows. */
-    public record AppendResult(long highWatermark, List<JournalEvent> appendedEvents) {
-        /** Defensively snapshots the appended events list so callers cannot mutate it. */
-        public AppendResult {
-            appendedEvents = appendedEvents == null ? List.of() : List.copyOf(appendedEvents);
-        }
     }
 
     /** Reads up to {@code limit} milestone events strictly after {@code afterCursor} in cursor order. */
@@ -136,34 +112,34 @@ public final class JdbcJournalDao {
         if (limit == 0) {
             return List.of();
         }
-        List<JournalEvent> events = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_AFTER)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            statement.setLong(5, afterCursor);
-            statement.setInt(6, limit);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    events.add(new JournalEvent(
-                            JdbcValues.readRunKey(rows),
-                            rows.getLong("event_cursor"),
-                            rows.getString("event_type"),
-                            rows.getString("entry_id"),
-                            codec.decodeJsonObject(JdbcValues.readLargeText(rows, "payload_json")),
-                            JdbcValues.getInstantMs(rows, "created_at_ms")));
-                }
-            }
-        }
-        return List.copyOf(events);
+        return JdbcValues.queryList(connection, SELECT_AFTER, s -> {
+            JdbcValues.bindRunKey(s, 1, runKey);
+            s.setLong(5, afterCursor);
+            s.setInt(6, limit);
+        }, rows -> new JournalEvent(
+                JdbcValues.readRunKey(rows),
+                rows.getLong("event_cursor"),
+                rows.getString("event_type"),
+                rows.getString("entry_id"),
+                codec.decodeJsonObject(JdbcValues.readLargeText(rows, "payload_json")),
+                JdbcValues.getInstantMs(rows, "created_at_ms")));
     }
 
     /** Returns the highest persisted journal cursor for {@code runKey}, or {@code 0L} when absent. */
     public long highWatermark(Connection connection, RunKey runKey) throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_HIGH_WATERMARK)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() ? rows.getLong(1) : 0L;
-            }
+        return JdbcValues.queryOne(
+                connection,
+                SELECT_HIGH_WATERMARK,
+                s -> JdbcValues.bindRunKey(s, 1, runKey),
+                rows -> rows.getLong(1)).orElse(0L);
+    }
+
+    /** Outcome of one journal append containing the updated watermark and exact appended rows. */
+    public record AppendResult(long highWatermark, List<JournalEvent> appendedEvents) {
+        /** Defensively snapshots the appended events list so callers cannot mutate it. */
+        public AppendResult {
+            appendedEvents = appendedEvents == null ? List.of() : List.copyOf(appendedEvents);
         }
     }
 }

@@ -211,28 +211,21 @@ public final class JdbcAttachmentDao {
             Connection connection, SessionKey key, String attachmentId) throws SQLException {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(attachmentId, "attachmentId");
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_FULL_BY_ID)) {
-            JdbcValues.bindSessionKey(statement, 1, key);
-            statement.setString(4, attachmentId);
-            try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    return Optional.empty();
-                }
-                AttachmentRef ref = mapMetadata(rows);
-                String storageKey = rows.getString("storage_key");
-                if (storageKey == null || storageKey.isBlank()) {
-                    throw JaException.internalError(
-                            "Corrupt attachment row without storage key: " + ref.attachmentId(),
-                            null);
-                }
-                byte[] externalBytes = blobStore.get(key, storageKey).orElseThrow(() ->
-                        JaException.internalError(
-                                "External attachment blob is missing for attachment: "
-                                        + ref.attachmentId(),
-                                null));
-                return Optional.of(new StoredAttachment(ref, externalBytes));
+        return JdbcValues.queryOne(connection, SELECT_FULL_BY_ID, s -> {
+            JdbcValues.bindSessionKey(s, 1, key);
+            s.setString(4, attachmentId);
+        }, rows -> {
+            AttachmentRef ref = mapMetadata(rows);
+            String storageKey = rows.getString("storage_key");
+            if (storageKey == null || storageKey.isBlank()) {
+                throw JaException.internalError(
+                        "Corrupt attachment row without storage key: " + ref.attachmentId(), null);
             }
-        }
+            byte[] externalBytes = blobStore.get(key, storageKey).orElseThrow(() ->
+                    JaException.internalError(
+                            "External attachment blob is missing for attachment: " + ref.attachmentId(), null));
+            return new StoredAttachment(ref, externalBytes);
+        });
     }
 
     /** Loads attachment metadata only, avoiding binary materialization during validation. */
@@ -240,13 +233,10 @@ public final class JdbcAttachmentDao {
             Connection connection, SessionKey key, String attachmentId) throws SQLException {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(attachmentId, "attachmentId");
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_META_BY_ID)) {
-            JdbcValues.bindSessionKey(statement, 1, key);
-            statement.setString(4, attachmentId);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() ? Optional.of(mapMetadata(rows)) : Optional.empty();
-            }
-        }
+        return JdbcValues.queryOne(connection, SELECT_META_BY_ID, s -> {
+            JdbcValues.bindSessionKey(s, 1, key);
+            s.setString(4, attachmentId);
+        }, JdbcAttachmentDao::mapMetadata);
     }
 
     private void insertRows(

@@ -10,27 +10,29 @@ import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
+import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
-import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
-import io.github.kongweiguang.ja.store.jdbc.journal.JdbcJournalDao;
-import io.github.kongweiguang.ja.store.jdbc.session.JdbcAttachmentDao;
-import io.github.kongweiguang.ja.store.jdbc.session.JdbcEntryDao;
-import io.github.kongweiguang.ja.store.jdbc.session.JdbcSessionDao;
-import io.github.kongweiguang.ja.store.jdbc.suspension.JdbcSuspensionDao;
 import io.github.kongweiguang.ja.agent.store.transition.BatchClosureValidator;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
+import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
+import io.github.kongweiguang.ja.store.jdbc.journal.JdbcJournalDao;
+import io.github.kongweiguang.ja.store.jdbc.session.JdbcAttachmentDao;
+import io.github.kongweiguang.ja.store.jdbc.session.JdbcEntryDao;
+import io.github.kongweiguang.ja.store.jdbc.session.JdbcSessionDao;
+import io.github.kongweiguang.ja.store.jdbc.suspension.JdbcSuspensionDao;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -48,8 +50,7 @@ import java.util.Set;
  * caller-owned transaction.
  *
  * <p>Never opens, commits, or rolls back a {@link Connection}; callers must hold the
- * {@code ja_session -> ja_run} lock before invoking {@link #execute}. Keeps {@code JdbcAgentStore}
- * focused on transaction lifecycle and lock ordering.
+ * {@code ja_session -> ja_run} lock before invoking {@link #execute}.
  *
  * @author kongweiguang
  */
@@ -96,8 +97,7 @@ public final class JdbcRunCommitExecutor {
         // Outcome-resolution replay intentionally precedes terminal, fence, and revision checks
         // so retried operator dispositions remain idempotent even after state advances or ends.
         if (commit instanceof RunCommit.ResolveUnknownOutcome resolve) {
-            Optional<CommitResult> replay = checkResolutionReplay(
-                    connection, session, run, resolve);
+            Optional<CommitResult> replay = checkResolutionReplay(connection, session, run, resolve);
             if (replay.isPresent()) {
                 return replay.get();
             }
@@ -172,8 +172,7 @@ public final class JdbcRunCommitExecutor {
 
     /** Namespaces and hashes a raw resolution operation key for {@code ja_operation}. */
     public static String hashedResolutionOperationKey(String rawOperationKey) {
-        return RunTransitionRules.RESOLUTION_OPERATION_PREFIX
-                + JdbcValues.sha256Hex(rawOperationKey);
+        return RunTransitionRules.RESOLUTION_OPERATION_PREFIX + JdbcValues.sha256Hex(rawOperationKey);
     }
 
     /** Returns whether {@code run} is currently eligible for execution-lease claim. */
@@ -197,101 +196,42 @@ public final class JdbcRunCommitExecutor {
     }
 
     private CommitResult applyAdvancePhase(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.AdvancePhase c,
-            long nextRevision,
-            Instant now) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.AdvancePhase c, long nextRevision, Instant now) throws SQLException {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.targetPhase());
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        // Stamp consumed durable commands inside the same transaction as the turn/phase advancement.
         if (!c.consumedCommandIds().isEmpty()) {
             JdbcRunCommandDao.markConsumedByIds(connection, run.key(), c.consumedCommandIds(), now);
         }
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = atLeastPriorTools(run, c.checkpoint().accounting());
         RunCheckpoint checkpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
         ExecutionFence nextFence = c.targetState().isBlocked() ? null : run.fence();
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                c.targetState(),
-                c.targetPhase(),
-                nextRevision,
-                nextFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, checkpoint, now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        return persistTransition(
+                connection, session, run, generation, c.targetState(), c.targetPhase(), nextRevision,
+                nextFence, run.firstEntryId(), accounting, run.errorCode(), run.errorMessage(),
+                run.completedAt(), checkpoint, c.events(), now);
     }
 
     private CommitResult applyCommitModelResponse(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.CommitModelResponse c,
-            long nextRevision,
-            Instant now) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.CommitModelResponse c, long nextRevision, Instant now) throws SQLException {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.nextPhase());
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        List<SessionEntry> entries = entryDao.validateEntries(
-                connection, session, session.version(), session.tipEntryId(), c.entries().entries());
-        entryDao.insertEntries(connection, session.key(), entries);
-        attachmentDao.validateAndInsert(
-                connection, session.key(), entries, c.entries().attachments(), now);
-        SessionSnapshot updatedSession = JdbcSessionDao.applyEntriesAndSlot(
-                session, entries, session.activeRunId(), now);
-        if (!updatedSession.equals(session)) {
-            sessionDao.updateHeader(connection, updatedSession);
-        }
-        String firstEntryId = run.firstEntryId() != null
-                ? run.firstEntryId()
-                : (entries.isEmpty() ? null : entries.getFirst().id());
+        List<SessionEntry> entries = validateEntries(connection, session, c.entries());
+        SessionSnapshot updatedSession = appendEntries(
+                connection, session, entries, c.entries(), session.activeRunId(), now);
         ExecutionFence nextFence = c.targetState().isBlocked() ? null : run.fence();
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                c.targetState(),
-                c.nextPhase(),
-                nextRevision,
-                nextFence,
-                firstEntryId,
-                run.finalEntryId(),
-                c.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, c.checkpoint(), now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                updatedSession, updatedRun, c.checkpoint(), journal.highWatermark(), journal.appendedEvents(), false);
+        return persistTransition(
+                connection, updatedSession, run, generation, c.targetState(), c.nextPhase(),
+                nextRevision, nextFence, firstEntryId(run, entries), c.accounting(),
+                run.errorCode(), run.errorMessage(), run.completedAt(), c.checkpoint(), c.events(), now);
     }
 
     private CommitResult applyPrepareToolBatch(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.PrepareToolBatch c,
-            long nextRevision,
-            Instant now) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.PrepareToolBatch c, long nextRevision, Instant now) throws SQLException {
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
         boolean openingSuspension = c.suspension() != null;
         if (openingSuspension) {
@@ -306,199 +246,85 @@ public final class JdbcRunCommitExecutor {
         } else if (c.targetState() != run.state()) {
             run.state().transitionTo(c.targetState());
         }
-        List<SessionEntry> entries = entryDao.validateEntries(
-                connection, session, session.version(), session.tipEntryId(), c.entries().entries());
+        List<SessionEntry> entries = validateEntries(connection, session, c.entries());
         List<ToolIntent> sortedIntents = RunTransitionRules.validateIntentsForRun(run.key(), c.intents());
         RunTransitionRules.verifyPrepareToolBatch(run, c, sortedIntents);
+        // Preserves batched 3-round-trip SQL: batch absence, chunked executionKey check, JDBC batch insert.
         if (!sortedIntents.isEmpty()) {
             String batchId = sortedIntents.getFirst().batchId();
             if (intentDao.hasBatch(connection, run.key(), batchId)) {
                 throw JaException.invalidArgument(
-                        "ToolIntent batch '" + batchId + "' is already prepared for run '"
-                                + run.runId() + "'");
+                        "ToolIntent batch '" + batchId + "' is already prepared for run '" + run.runId() + "'");
             }
-            Optional<String> conflictingKey = intentDao.findConflictingExecutionKey(
-                    connection, session.key(), sortedIntents);
+            Optional<String> conflictingKey =
+                    intentDao.findConflictingExecutionKey(connection, session.key(), sortedIntents);
             if (conflictingKey.isPresent()) {
-                throw JaException.invalidArgument(
-                        "Duplicate tool intent executionKey: " + conflictingKey.get());
+                throw JaException.invalidArgument("Duplicate tool intent executionKey: " + conflictingKey.get());
             }
         }
-        entryDao.insertEntries(connection, session.key(), entries);
-        attachmentDao.validateAndInsert(
-                connection, session.key(), entries, c.entries().attachments(), now);
-        SessionSnapshot updatedSession = JdbcSessionDao.applyEntriesAndSlot(
-                session, entries, session.activeRunId(), now);
-        if (!updatedSession.equals(session)) {
-            sessionDao.updateHeader(connection, updatedSession);
-        }
+        SessionSnapshot updatedSession = appendEntries(
+                connection, session, entries, c.entries(), session.activeRunId(), now);
         intentDao.insertBatch(connection, sortedIntents, now);
         if (openingSuspension) {
             suspensionDao.insertBatch(connection, c.suspension(), now);
         }
-        String firstEntryId = run.firstEntryId() != null
-                ? run.firstEntryId()
-                : (entries.isEmpty() ? null : entries.getFirst().id());
-        ExecutionFence retainedFence = openingSuspension ? null : run.fence();
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                c.targetState(),
-                c.nextPhase(),
-                nextRevision,
-                retainedFence,
-                firstEntryId,
-                run.finalEntryId(),
-                c.checkpoint().accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, c.checkpoint(), now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                updatedSession, updatedRun, c.checkpoint(), journal.highWatermark(), journal.appendedEvents(), false);
+        return persistTransition(
+                connection, updatedSession, run, generation, c.targetState(), c.nextPhase(),
+                nextRevision, openingSuspension ? null : run.fence(), firstEntryId(run, entries),
+                c.checkpoint().accounting(), run.errorCode(), run.errorMessage(), run.completedAt(),
+                c.checkpoint(), c.events(), now);
     }
 
-    /**
-     * Records each newly started execution attempt in durable accounting before its side effect.
-     *
-     * <p>The existing monotonic intent attempt number is the idempotency marker, so retrying the
-     * same transition does not charge the tool twice.
-     */
+    /** Records each newly started attempt in durable accounting before its side effect. */
     private CommitResult applyRecordToolIntentRunning(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.RecordToolIntentRunning c,
-            long nextRevision,
-            Instant now) throws SQLException {
-        ToolIntent current = intentDao.findOne(connection, run.key(), c.batchId(), c.callIndex())
-                .orElseThrow(() -> JaException.invalidArgument(
-                        "Unknown tool intent callIndex " + c.callIndex()
-                                + " in batch " + c.batchId()));
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.RecordToolIntentRunning c, long nextRevision, Instant now) throws SQLException {
+        ToolIntent current = requireIntent(connection, run.key(), c.batchId(), c.callIndex());
         RunTransitionRules.verifyToolStartAllowed(run, current);
         if (c.attempt() < current.attempt()) {
             throw JaException.invalidArgument(
                     "Tool intent attempt cannot move backward: " + current.attempt() + " -> " + c.attempt());
         }
         current.state().transitionTo(ToolIntentState.RUNNING);
-        boolean newlyChargedAttempt = c.chargeToolBudget() && c.attempt() > current.attempt();
-        RunAccounting accounting = newlyChargedAttempt
+        boolean newlyCharged = c.chargeToolBudget() && c.attempt() > current.attempt();
+        RunAccounting accounting = newlyCharged
                 ? run.accounting().withToolCallsAtLeast(Math.addExact(run.accounting().toolCalls(), 1))
                 : run.accounting();
-        ToolIntent updatedIntent = new ToolIntent(
-                current.run(),
-                current.batchId(),
-                current.callIndex(),
-                current.toolCallId(),
-                current.toolName(),
-                current.arguments(),
-                current.toolFingerprint(),
-                current.replayPolicy(),
-                current.executionKey(),
-                ToolIntentState.RUNNING,
-                c.attempt(),
-                c.fence().generation(),
-                current.result(),
-                current.resolutionActor(),
-                current.resolutionReason(),
-                now,
-                current.origin(),
-                current.projectedResult());
-        intentDao.upsert(connection, updatedIntent, now);
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                nextRevision,
-                run.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
+        intentDao.upsert(
+                connection,
+                copyIntent(current, ToolIntentState.RUNNING, c.attempt(), c.fence().generation(),
+                        current.result(), current.projectedResult(), current.origin(), now),
+                now);
+        StoredRun updatedRun = updateRunRow(
+                connection, run, generation, run.state(), run.phase(), nextRevision, run.fence(),
+                run.firstEntryId(), accounting, run.errorCode(), run.errorMessage(), run.completedAt(), now);
         RunCheckpoint checkpoint = checkpointDao.advanceRevision(
                 connection, run.key(), nextRevision, now, accounting);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        return finishCommit(connection, session, updatedRun, checkpoint, c.events(), now);
     }
 
     private CommitResult applyCommitToolIntentResult(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.CommitToolIntentResult c,
-            long nextRevision,
-            Instant now) throws SQLException {
-        ToolIntent current = intentDao.findOne(connection, run.key(), c.batchId(), c.callIndex())
-                .orElseThrow(() -> JaException.invalidArgument(
-                        "Unknown tool intent callIndex " + c.callIndex()
-                                + " in batch " + c.batchId()));
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.CommitToolIntentResult c, long nextRevision, Instant now) throws SQLException {
+        ToolIntent current = requireIntent(connection, run.key(), c.batchId(), c.callIndex());
         RunTransitionRules.verifyToolResultCommitAllowed(run, current, c.state());
-        ToolIntent updatedIntent = new ToolIntent(
-                current.run(),
-                current.batchId(),
-                current.callIndex(),
-                current.toolCallId(),
-                current.toolName(),
-                current.arguments(),
-                current.toolFingerprint(),
-                current.replayPolicy(),
-                current.executionKey(),
-                c.state(),
-                current.attempt(),
-                c.fence().generation(),
-                c.result(),
-                current.resolutionActor(),
-                current.resolutionReason(),
-                now,
-                current.origin(),
-                c.projectedResult());
-        intentDao.upsert(connection, updatedIntent, now);
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                nextRevision,
-                run.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                run.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        RunCheckpoint checkpoint = checkpointDao.advanceRevision(
-                connection, run.key(), nextRevision, now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        intentDao.upsert(
+                connection,
+                copyIntent(current, c.state(), current.attempt(), c.fence().generation(),
+                        c.result(), c.projectedResult(), current.origin(), now),
+                now);
+        StoredRun updatedRun = updateRunRow(
+                connection, run, generation, run.state(), run.phase(), nextRevision, run.fence(),
+                run.firstEntryId(), run.accounting(), run.errorCode(), run.errorMessage(), run.completedAt(), now);
+        RunCheckpoint checkpoint = checkpointDao.advanceRevision(connection, run.key(), nextRevision, now);
+        return finishCommit(connection, session, updatedRun, checkpoint, c.events(), now);
     }
 
-    /** Commits ordered tool results while preserving every durable tool-call charge. */
+    /** Commits ordered tool results while preserving authoritative audit metadata and tool-call charges. */
     private CommitResult applyCommitToolBatch(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.CommitToolBatch c,
-            long nextRevision,
-            Instant now,
-            boolean forUpdate) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.CommitToolBatch c, long nextRevision, Instant now, boolean forUpdate)
+            throws SQLException {
         run.phase().transitionTo(c.nextPhase());
         RunState nextState = c.targetState() != null ? c.targetState() : run.state();
         if (nextState != run.state()) {
@@ -517,118 +343,40 @@ public final class JdbcRunCommitExecutor {
                         "CommitToolBatch intents must share a single batchId: " + batchId);
             }
         }
-        BatchClosureValidator.validateCompletion(
-                batchId, sortedIntents, c.toolResultsBatch().entries());
-        List<SessionEntry> entries = entryDao.validateEntries(
-                connection,
-                session,
-                session.version(),
-                session.tipEntryId(),
-                c.toolResultsBatch().entries());
-
+        BatchClosureValidator.validateCompletion(batchId, sortedIntents, c.toolResultsBatch().entries());
+        List<SessionEntry> entries = validateEntries(connection, session, c.toolResultsBatch());
         SuspensionBatch consumedBatch = c.consumedSuspensionBatchId() != null
                 ? suspensionDao.prepareConsumeReadyBatch(
                         connection, run.key(), c.consumedSuspensionBatchId(), forUpdate)
                 : null;
+        List<ToolIntent> mergedIntents = mergeAuthoritativeIntents(connection, run.key(), batchId, sortedIntents);
 
-        List<ToolIntent> mergedIntents = sortedIntents;
-        if (!sortedIntents.isEmpty()) {
-            List<ToolIntent> existingBatch = intentDao.findBatch(connection, run.key(), batchId);
-            Map<Integer, ToolIntent> existingByIndex = new HashMap<>(existingBatch.size());
-            for (ToolIntent existing : existingBatch) {
-                existingByIndex.put(existing.callIndex(), existing);
-            }
-            List<ToolIntent> preserved = new ArrayList<>(sortedIntents.size());
-            for (ToolIntent incoming : sortedIntents) {
-                ToolIntent existing = existingByIndex.get(incoming.callIndex());
-                ToolIntent preservedAudit = RunTransitionRules.preserveAuthoritativeAudit(
-                        existing, incoming);
-                // Guard against preserveAuthoritativeAudit dropping non-local ToolOrigin when
-                // rebuilding an intent snapshot with merged audit metadata.
-                ToolOrigin authoritativeOrigin = existing != null
-                        ? existing.origin()
-                        : incoming.origin();
-                if (!Objects.equals(preservedAudit.origin(), authoritativeOrigin)) {
-                    preservedAudit = new ToolIntent(
-                            preservedAudit.run(),
-                            preservedAudit.batchId(),
-                            preservedAudit.callIndex(),
-                            preservedAudit.toolCallId(),
-                            preservedAudit.toolName(),
-                            preservedAudit.arguments(),
-                            preservedAudit.toolFingerprint(),
-                            preservedAudit.replayPolicy(),
-                            preservedAudit.executionKey(),
-                            preservedAudit.state(),
-                            preservedAudit.attempt(),
-                            preservedAudit.generation(),
-                            preservedAudit.result(),
-                            preservedAudit.resolutionActor(),
-                            preservedAudit.resolutionReason(),
-                            preservedAudit.updatedAt(),
-                            authoritativeOrigin,
-                            preservedAudit.projectedResult());
-                }
-                preserved.add(preservedAudit);
-            }
-            mergedIntents = List.copyOf(preserved);
-        }
-
-        entryDao.insertEntries(connection, session.key(), entries);
-        attachmentDao.validateAndInsert(
-                connection, session.key(), entries, c.toolResultsBatch().attachments(), now);
-        SessionSnapshot updatedSession = JdbcSessionDao.applyEntriesAndSlot(
-                session, entries, session.activeRunId(), now);
-        if (!updatedSession.equals(session)) {
-            sessionDao.updateHeader(connection, updatedSession);
-        }
+        SessionSnapshot updatedSession = appendEntries(
+                connection, session, entries, c.toolResultsBatch(), session.activeRunId(), now);
         for (ToolIntent intent : mergedIntents) {
             intentDao.upsert(connection, intent, now);
         }
         if (consumedBatch != null) {
             suspensionDao.updateBatch(connection, consumedBatch, now);
         }
-        RunAccounting accounting = c.accounting().withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = atLeastPriorTools(run, c.accounting());
         RunCheckpoint nextCheckpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
-        ExecutionFence nextFence = nextState.isBlocked() ? null : run.fence();
-        String nextErrorCode = c.errorCode() != null ? c.errorCode() : run.errorCode();
-        String nextErrorMessage = c.errorMessage() != null ? c.errorMessage() : run.errorMessage();
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                nextState,
-                c.nextPhase(),
-                nextRevision,
-                nextFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                nextErrorCode,
-                nextErrorMessage,
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, nextCheckpoint, now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                updatedSession, updatedRun, nextCheckpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        return persistTransition(
+                connection, updatedSession, run, generation, nextState, c.nextPhase(), nextRevision,
+                nextState.isBlocked() ? null : run.fence(), run.firstEntryId(), accounting,
+                c.errorCode() != null ? c.errorCode() : run.errorCode(),
+                c.errorMessage() != null ? c.errorMessage() : run.errorMessage(),
+                run.completedAt(), nextCheckpoint, c.events(), now);
     }
 
     /** Applies operator resolution without overwriting accounting charged before the outcome. */
     private CommitResult applyResolveUnknownOutcome(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.ResolveUnknownOutcome c,
-            long nextRevision,
-            Instant now,
-            boolean forUpdate) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.ResolveUnknownOutcome c, long nextRevision, Instant now, boolean forUpdate)
+            throws SQLException {
         OutcomeResolutionRequest resolution = c.resolution();
         if (!resolution.run().equals(run.key())) {
-            throw JaException.invalidArgument(
-                    "OutcomeResolutionRequest runKey must match commit runKey");
+            throw JaException.invalidArgument("OutcomeResolutionRequest runKey must match commit runKey");
         }
         if (!c.updatedIntent().run().equals(run.key())) {
             throw JaException.invalidArgument("updatedIntent runKey must match commit runKey");
@@ -637,62 +385,37 @@ public final class JdbcRunCommitExecutor {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.nextPhase());
 
-        String namespacedKey = hashedResolutionOperationKey(resolution.operationKey());
-        String fingerprint = RunTransitionRules.resolutionFingerprint(resolution);
-
-        ToolIntent current = intentDao.findOne(
-                connection, run.key(), resolution.batchId(), resolution.callIndex())
-                .orElseThrow(() -> JaException.invalidArgument(
-                        "Unknown tool intent callIndex " + resolution.callIndex()
-                                + " in batch " + resolution.batchId()));
+        ToolIntent current = requireIntent(connection, run.key(), resolution.batchId(), resolution.callIndex());
         RunTransitionRules.verifyResolveUnknownOutcome(run, current, c);
         current.state().transitionTo(c.updatedIntent().state());
         List<ToolIntent> batchIntents = intentDao.findBatch(connection, run.key(), resolution.batchId());
-        List<ToolIntent> postResolutionIntents = new ArrayList<>(batchIntents.size());
+        List<ToolIntent> postResolution = new ArrayList<>(batchIntents.size());
         for (ToolIntent item : batchIntents) {
-            postResolutionIntents.add(
-                    item.callIndex() == resolution.callIndex() ? c.updatedIntent() : item);
+            postResolution.add(item.callIndex() == resolution.callIndex() ? c.updatedIntent() : item);
         }
-        RunTransitionRules.verifyNoRemainingOutcomeUnknownForResume(
-                run, postResolutionIntents, c.targetState());
+        RunTransitionRules.verifyNoRemainingOutcomeUnknownForResume(run, postResolution, c.targetState());
         if (intentDao.isExecutionKeyOwnedByOther(connection, c.updatedIntent())) {
             throw JaException.invalidArgument(
                     "Duplicate tool intent executionKey: " + c.updatedIntent().executionKey());
         }
-
         intentDao.upsert(connection, c.updatedIntent(), now);
         runDao.insertOperation(
-                connection, session.key(), namespacedKey, fingerprint, run.runId(), now);
+                connection, session.key(), hashedResolutionOperationKey(resolution.operationKey()),
+                RunTransitionRules.resolutionFingerprint(resolution), run.runId(), now);
 
         boolean terminal = c.targetState().isTerminal();
         if (terminal) {
             suspensionDao.cancelAllOpen(connection, run.key(), resolution.actor(), now, forUpdate);
         }
-        // Always release the fence on manual resolution so the next worker must claim a fresh
-        // monotonically fenced lease instead of inheriting an operator placeholder or stale lease.
-        ExecutionFence nextFence = null;
-        String errorCode = terminal ? JaErrorCode.RUN_OUTCOME_UNKNOWN.code() : run.errorCode();
-        String errorMessage = terminal ? resolution.reason() : run.errorMessage();
-        Instant completedAt = terminal ? now : run.completedAt();
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = atLeastPriorTools(run, c.checkpoint().accounting());
         RunCheckpoint resolvedCheckpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                c.targetState(),
-                c.nextPhase(),
-                nextRevision,
-                nextFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                errorCode,
-                errorMessage,
-                run.terminalResultJson(),
-                now,
-                completedAt);
-        runDao.updateRun(connection, updatedRun, generation);
-
+        // Always release the fence on manual resolution so the next worker claims a fresh generation.
+        StoredRun updatedRun = updateRunRow(
+                connection, run, generation, c.targetState(), c.nextPhase(), nextRevision, null,
+                run.firstEntryId(), accounting,
+                terminal ? JaErrorCode.RUN_OUTCOME_UNKNOWN.code() : run.errorCode(),
+                terminal ? resolution.reason() : run.errorMessage(),
+                terminal ? now : run.completedAt(), now);
         SessionSnapshot updatedSession = session;
         RunCheckpoint nextCheckpoint = resolvedCheckpoint;
         if (terminal) {
@@ -702,110 +425,42 @@ public final class JdbcRunCommitExecutor {
         } else {
             checkpointDao.upsert(connection, resolvedCheckpoint, now);
         }
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                updatedSession, updatedRun, nextCheckpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        return finishCommit(connection, updatedSession, updatedRun, nextCheckpoint, c.events(), now);
     }
 
     private CommitResult applyCommitCompaction(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.CommitCompaction c,
-            long nextRevision,
-            Instant now) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.CommitCompaction c, long nextRevision, Instant now) throws SQLException {
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        List<SessionEntry> entries = entryDao.validateEntries(
-                connection,
-                session,
-                session.version(),
-                session.tipEntryId(),
-                c.compactionEntry().entries());
-        entryDao.insertEntries(connection, session.key(), entries);
-        attachmentDao.validateAndInsert(
-                connection, session.key(), entries, c.compactionEntry().attachments(), now);
-        SessionSnapshot updatedSession = JdbcSessionDao.applyEntriesAndSlot(
-                session, entries, session.activeRunId(), now);
-        if (!updatedSession.equals(session)) {
-            sessionDao.updateHeader(connection, updatedSession);
-        }
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                nextRevision,
-                run.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                c.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, c.checkpoint(), now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                updatedSession, updatedRun, c.checkpoint(), journal.highWatermark(), journal.appendedEvents(), false);
+        List<SessionEntry> entries = validateEntries(connection, session, c.compactionEntry());
+        SessionSnapshot updatedSession = appendEntries(
+                connection, session, entries, c.compactionEntry(), session.activeRunId(), now);
+        return persistTransition(
+                connection, updatedSession, run, generation, run.state(), run.phase(), nextRevision,
+                run.fence(), run.firstEntryId(), c.accounting(), run.errorCode(), run.errorMessage(),
+                run.completedAt(), c.checkpoint(), c.events(), now);
     }
 
-    /**
-     * Atomically transitions a run to {@link RunState#PAUSED}, releases its lease fence, and
-     * consumes the triggering {@code PAUSE} commands inside the active transaction.
-     */
+    /** Atomically pauses a run, releases its lease fence, and consumes triggering {@code PAUSE} commands. */
     private CommitResult applyPauseRun(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.PauseRun c,
-            long nextRevision,
-            Instant now) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.PauseRun c, long nextRevision, Instant now) throws SQLException {
         run.state().transitionTo(RunState.PAUSED);
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = atLeastPriorTools(run, c.checkpoint().accounting());
         RunCheckpoint checkpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
         JdbcRunCommandDao.markConsumedByIds(connection, run.key(), c.commandIds(), now);
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                RunState.PAUSED,
-                checkpoint.phase(),
-                nextRevision,
-                null,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, checkpoint, now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        return persistTransition(
+                connection, session, run, generation, RunState.PAUSED, checkpoint.phase(),
+                nextRevision, null, run.firstEntryId(), accounting, run.errorCode(),
+                run.errorMessage(), run.completedAt(), checkpoint, c.events(), now);
     }
 
-    /**
-     * Atomically consumes a {@code READY} suspension batch and opens a follow-up {@code OPEN}
-     * suspension batch (for example after approval of an {@code EXTERNAL} tool call).
-     */
+    /** Atomically consumes a {@code READY} suspension batch and opens a follow-up {@code OPEN} batch. */
     private CommitResult applyReplaceSuspension(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.ReplaceSuspension c,
-            long nextRevision,
-            Instant now,
-            boolean forUpdate) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.ReplaceSuspension c, long nextRevision, Instant now, boolean forUpdate)
+            throws SQLException {
         run.state().transitionTo(RunState.SUSPENDED);
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
         if (!c.nextSuspension().run().equals(run.key())) {
@@ -818,11 +473,11 @@ public final class JdbcRunCommitExecutor {
                 connection, run.key(), c.consumedSuspensionBatchId(), forUpdate);
         Set<String> intentIds = new HashSet<>();
         if (c.checkpoint().batchId() != null) {
-            List<ToolIntent> intents = intentDao.findBatch(connection, run.key(), c.checkpoint().batchId());
-            for (ToolIntent intent : intents) {
+            for (ToolIntent intent : intentDao.findBatch(connection, run.key(), c.checkpoint().batchId())) {
                 intentIds.add(intent.intentId());
             }
         }
+        // Validate every non-null intentId even when checkpoint.batchId() is null.
         for (SuspensionItem item : c.nextSuspension().items()) {
             if (item.intentId() != null && !intentIds.contains(item.intentId())) {
                 throw JaException.invalidArgument(
@@ -832,41 +487,19 @@ public final class JdbcRunCommitExecutor {
         }
         suspensionDao.updateBatch(connection, consumed, now);
         suspensionDao.insertBatch(connection, c.nextSuspension(), now);
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = atLeastPriorTools(run, c.checkpoint().accounting());
         RunCheckpoint checkpoint = JdbcCheckpointDao.withAccounting(c.checkpoint(), accounting);
-        StoredRun updatedRun = JdbcRunDao.copyRun(
-                run,
-                RunState.SUSPENDED,
-                checkpoint.phase(),
-                nextRevision,
-                null,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runDao.updateRun(connection, updatedRun, generation);
-        checkpointDao.upsert(connection, checkpoint, now);
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                session, updatedRun, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+        return persistTransition(
+                connection, session, run, generation, RunState.SUSPENDED, checkpoint.phase(),
+                nextRevision, null, run.firstEntryId(), accounting, run.errorCode(),
+                run.errorMessage(), run.completedAt(), checkpoint, c.events(), now);
     }
 
     /** Finishes a run while preserving tool calls charged by prior durable intent transitions. */
     private CommitResult applyFinishRun(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
-            long generation,
-            RunCommit.FinishRun c,
-            long nextRevision,
-            Instant now,
-            boolean forUpdate) throws SQLException {
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunCommit.FinishRun c, long nextRevision, Instant now, boolean forUpdate)
+            throws SQLException {
         StoredRun requested = c.terminalRun();
         if (!requested.state().isTerminal()) {
             throw JaException.invalidArgument("FinishRun requires a terminal target run state");
@@ -875,36 +508,19 @@ public final class JdbcRunCommitExecutor {
         if (requested.state() == RunState.COMPLETED
                 && JdbcRunCommandDao.hasPendingSteerOrFollowUp(connection, run.key())) {
             throw new SessionConflictException(
-                    session.sessionId(),
-                    RunTransitionRules.PENDING_COMMANDS_CONFLICT_PREFIX + run.runId());
+                    session.sessionId(), RunTransitionRules.PENDING_COMMANDS_CONFLICT_PREFIX + run.runId());
         }
         RunCheckpoint activeCheckpoint = checkpointDao.find(connection, run.key()).orElse(null);
         if (activeCheckpoint != null && activeCheckpoint.batchId() != null) {
             RunTransitionRules.verifyNoUnresolvedInFlightIntents(
-                    run,
-                    activeCheckpoint,
-                    intentDao.findBatch(connection, run.key(), activeCheckpoint.batchId()));
+                    run, activeCheckpoint, intentDao.findBatch(connection, run.key(), activeCheckpoint.batchId()));
         }
-        List<SessionEntry> entries = entryDao.validateEntries(
-                connection,
-                session,
-                session.version(),
-                session.tipEntryId(),
-                c.finalBatch().entries());
-        entryDao.insertEntries(connection, session.key(), entries);
-        attachmentDao.validateAndInsert(
-                connection, session.key(), entries, c.finalBatch().attachments(), now);
-
+        List<SessionEntry> entries = validateEntries(connection, session, c.finalBatch());
+        String nextActiveRunId = run.runId().equals(session.activeRunId()) ? null : session.activeRunId();
+        SessionSnapshot updatedSession = appendEntries(
+                connection, session, entries, c.finalBatch(), nextActiveRunId, now);
         suspensionDao.cancelAllOpen(connection, run.key(), null, now, forUpdate);
 
-        String nextActiveRunId = run.runId().equals(session.activeRunId())
-                ? null
-                : session.activeRunId();
-        SessionSnapshot updatedSession = JdbcSessionDao.applyEntriesAndSlot(
-                session, entries, nextActiveRunId, now);
-        if (!updatedSession.equals(session)) {
-            sessionDao.updateHeader(connection, updatedSession);
-        }
         String firstEntryId = run.firstEntryId() != null
                 ? run.firstEntryId()
                 : (requested.firstEntryId() != null
@@ -913,54 +529,29 @@ public final class JdbcRunCommitExecutor {
         String finalEntryId = requested.finalEntryId() != null
                 ? requested.finalEntryId()
                 : (entries.isEmpty() ? run.finalEntryId() : entries.getLast().id());
-        String errorCode = c.errorCode() != null ? c.errorCode() : requested.errorCode();
-        String errorMessage = c.errorMessage() != null ? c.errorMessage() : requested.errorMessage();
-        JsonObject terminalResultJson = c.terminalResultJson() != null
-                ? c.terminalResultJson()
-                : requested.terminalResultJson();
-        Instant completedAt = requested.completedAt() != null ? requested.completedAt() : now;
-        RunAccounting accounting = requested.accounting().withToolCallsAtLeast(run.accounting().toolCalls());
-
         StoredRun terminalRun = new StoredRun(
-                run.key(),
-                requested.state(),
-                ExecutionPhase.FINALIZE_RUN,
-                nextRevision,
-                null,
-                firstEntryId,
-                finalEntryId,
-                requested.profile(),
-                accounting,
-                requested.outputContractId(),
-                requested.outputContractFingerprint(),
-                requested.parentSessionId(),
-                requested.parentRunId(),
-                requested.subrunDepth(),
-                errorCode,
-                errorMessage,
-                terminalResultJson,
-                run.createdAt(),
-                now,
-                completedAt,
-                RunTransitionRules.preserveCancellation(
-                        run.cancellation(), requested.cancellation()));
+                run.key(), requested.state(), ExecutionPhase.FINALIZE_RUN, nextRevision, null,
+                firstEntryId, finalEntryId, requested.profile(),
+                atLeastPriorTools(run, requested.accounting()),
+                requested.outputContractId(), requested.outputContractFingerprint(),
+                requested.parentSessionId(), requested.parentRunId(), requested.subrunDepth(),
+                c.errorCode() != null ? c.errorCode() : requested.errorCode(),
+                c.errorMessage() != null ? c.errorMessage() : requested.errorMessage(),
+                c.terminalResultJson() != null ? c.terminalResultJson() : requested.terminalResultJson(),
+                run.createdAt(), now,
+                requested.completedAt() != null ? requested.completedAt() : now,
+                RunTransitionRules.preserveCancellation(run.cancellation(), requested.cancellation()));
         runDao.updateRun(connection, terminalRun, generation);
         checkpointDao.delete(connection, run.key());
-        JdbcJournalDao.AppendResult journal = journalDao.append(
-                connection, run.key(), c.events(), now);
-        return new CommitResult(
-                updatedSession, terminalRun, null, journal.highWatermark(), journal.appendedEvents(), false);
+        return finishCommit(connection, updatedSession, terminalRun, null, c.events(), now);
     }
 
     private Optional<CommitResult> checkResolutionReplay(
-            Connection connection,
-            SessionSnapshot session,
-            StoredRun run,
+            Connection connection, SessionSnapshot session, StoredRun run,
             RunCommit.ResolveUnknownOutcome c) throws SQLException {
         OutcomeResolutionRequest resolution = c.resolution();
         if (!resolution.run().equals(run.key())) {
-            throw JaException.invalidArgument(
-                    "OutcomeResolutionRequest runKey must match commit runKey");
+            throw JaException.invalidArgument("OutcomeResolutionRequest runKey must match commit runKey");
         }
         String namespacedKey = hashedResolutionOperationKey(resolution.operationKey());
         String fingerprint = RunTransitionRules.resolutionFingerprint(resolution);
@@ -978,7 +569,110 @@ public final class JdbcRunCommitExecutor {
         }
         RunCheckpoint currentCheckpoint = checkpointDao.find(connection, run.key()).orElse(null);
         long watermark = journalDao.highWatermark(connection, run.key());
-        return Optional.of(
-                new CommitResult(session, run, currentCheckpoint, watermark, List.of(), true));
+        return Optional.of(new CommitResult(session, run, currentCheckpoint, watermark, List.of(), true));
+    }
+
+    private List<ToolIntent> mergeAuthoritativeIntents(
+            Connection connection, RunKey runKey, String batchId, List<ToolIntent> sortedIntents)
+            throws SQLException {
+        if (sortedIntents.isEmpty()) {
+            return sortedIntents;
+        }
+        List<ToolIntent> existingBatch = intentDao.findBatch(connection, runKey, batchId);
+        Map<Integer, ToolIntent> existingByIndex = new HashMap<>(existingBatch.size());
+        for (ToolIntent existing : existingBatch) {
+            existingByIndex.put(existing.callIndex(), existing);
+        }
+        List<ToolIntent> merged = new ArrayList<>(sortedIntents.size());
+        for (ToolIntent incoming : sortedIntents) {
+            ToolIntent existing = existingByIndex.get(incoming.callIndex());
+            ToolIntent preserved = RunTransitionRules.preserveAuthoritativeAudit(existing, incoming);
+            // Guard against dropping non-local ToolOrigin when rebuilding merged audit metadata.
+            ToolOrigin origin = existing != null ? existing.origin() : incoming.origin();
+            if (!Objects.equals(preserved.origin(), origin)) {
+                preserved = copyIntent(
+                        preserved, preserved.state(), preserved.attempt(), preserved.generation(),
+                        preserved.result(), preserved.projectedResult(), origin, preserved.updatedAt());
+            }
+            merged.add(preserved);
+        }
+        return List.copyOf(merged);
+    }
+
+    private ToolIntent requireIntent(Connection connection, RunKey runKey, String batchId, int callIndex)
+            throws SQLException {
+        return intentDao.findOne(connection, runKey, batchId, callIndex)
+                .orElseThrow(() -> JaException.invalidArgument(
+                        "Unknown tool intent callIndex " + callIndex + " in batch " + batchId));
+    }
+
+    private List<SessionEntry> validateEntries(
+            Connection connection, SessionSnapshot session, EntryBatch batch) throws SQLException {
+        return entryDao.validateEntries(
+                connection, session, session.version(), session.tipEntryId(), batch.entries());
+    }
+
+    private SessionSnapshot appendEntries(
+            Connection connection, SessionSnapshot session, List<SessionEntry> entries,
+            EntryBatch batch, String nextActiveRunId, Instant now) throws SQLException {
+        entryDao.insertEntries(connection, session.key(), entries);
+        attachmentDao.validateAndInsert(connection, session.key(), entries, batch.attachments(), now);
+        SessionSnapshot updated = JdbcSessionDao.applyEntriesAndSlot(session, entries, nextActiveRunId, now);
+        if (!updated.equals(session)) {
+            sessionDao.updateHeader(connection, updated);
+        }
+        return updated;
+    }
+
+    private CommitResult persistTransition(
+            Connection connection, SessionSnapshot session, StoredRun run, long generation,
+            RunState nextState, ExecutionPhase nextPhase, long nextRevision, ExecutionFence nextFence,
+            String firstEntryId, RunAccounting accounting, String errorCode, String errorMessage,
+            Instant completedAt, RunCheckpoint checkpoint, List<JournalEventDraft> events, Instant now)
+            throws SQLException {
+        StoredRun updatedRun = updateRunRow(
+                connection, run, generation, nextState, nextPhase, nextRevision, nextFence,
+                firstEntryId, accounting, errorCode, errorMessage, completedAt, now);
+        checkpointDao.upsert(connection, checkpoint, now);
+        return finishCommit(connection, session, updatedRun, checkpoint, events, now);
+    }
+
+    private StoredRun updateRunRow(
+            Connection connection, StoredRun run, long generation, RunState nextState,
+            ExecutionPhase nextPhase, long nextRevision, ExecutionFence nextFence,
+            String firstEntryId, RunAccounting accounting, String errorCode, String errorMessage,
+            Instant completedAt, Instant now) throws SQLException {
+        StoredRun updated = JdbcRunDao.copyRun(
+                run, nextState, nextPhase, nextRevision, nextFence, firstEntryId, run.finalEntryId(),
+                accounting, errorCode, errorMessage, run.terminalResultJson(), now, completedAt);
+        runDao.updateRun(connection, updated, generation);
+        return updated;
+    }
+
+    private CommitResult finishCommit(
+            Connection connection, SessionSnapshot session, StoredRun run, RunCheckpoint checkpoint,
+            List<JournalEventDraft> events, Instant now) throws SQLException {
+        JdbcJournalDao.AppendResult journal = journalDao.append(connection, run.key(), events, now);
+        return new CommitResult(session, run, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+    }
+
+    private static RunAccounting atLeastPriorTools(StoredRun run, RunAccounting incoming) {
+        return incoming.withToolCallsAtLeast(run.accounting().toolCalls());
+    }
+
+    private static String firstEntryId(StoredRun run, List<SessionEntry> entries) {
+        return run.firstEntryId() != null
+                ? run.firstEntryId()
+                : (entries.isEmpty() ? null : entries.getFirst().id());
+    }
+
+    private static ToolIntent copyIntent(
+            ToolIntent base, ToolIntentState state, int attempt, long generation,
+            ToolResult result, ToolResult projectedResult, ToolOrigin origin, Instant updatedAt) {
+        return new ToolIntent(
+                base.run(), base.batchId(), base.callIndex(), base.toolCallId(), base.toolName(),
+                base.arguments(), base.toolFingerprint(), base.replayPolicy(), base.executionKey(),
+                state, attempt, generation, result, base.resolutionActor(), base.resolutionReason(),
+                updatedAt, origin, projectedResult);
     }
 }

@@ -5,8 +5,6 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
-import io.github.kongweiguang.ja.store.jdbc.JdbcCodec;
-import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
 import io.github.kongweiguang.ja.agent.store.transition.SuspensionTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
@@ -17,6 +15,8 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.store.jdbc.JdbcCodec;
+import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -73,104 +73,67 @@ public final class JdbcSuspensionDao {
 
     private static final String SELECT_BATCH_BY_ID =
             "SELECT " + SELECT_BATCH_COLUMNS + " FROM ja_suspension "
-                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
-                    + "AND run_id = ? AND batch_id = ?";
-
-    private static final String SELECT_BATCH_BY_ID_FOR_UPDATE =
-            SELECT_BATCH_BY_ID + " FOR UPDATE";
-
-    private static final String SELECT_OPEN_BATCH =
-            "SELECT " + SELECT_BATCH_COLUMNS + " FROM ja_suspension "
-                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
-                    + "AND suspension_state IN ('OPEN', 'READY') "
-                    + "ORDER BY created_at_ms ASC, batch_id ASC LIMIT 1";
-
-    private static final String SELECT_OPEN_BATCH_FOR_UPDATE =
-            "SELECT " + SELECT_BATCH_COLUMNS + " FROM ja_suspension "
-                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
-                    + "AND suspension_state IN ('OPEN', 'READY') "
-                    + "ORDER BY created_at_ms ASC, batch_id ASC LIMIT 1 FOR UPDATE";
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? AND batch_id = ?";
+    private static final String SELECT_BATCH_BY_ID_FOR_UPDATE = SELECT_BATCH_BY_ID + " FOR UPDATE";
 
     private static final String SELECT_ALL_OPEN_BATCHES =
             "SELECT " + SELECT_BATCH_COLUMNS + " FROM ja_suspension "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ? "
-                    + "AND suspension_state IN ('OPEN', 'READY') "
-                    + "ORDER BY created_at_ms ASC, batch_id ASC";
+                    + "AND suspension_state IN ('OPEN', 'READY') ORDER BY created_at_ms ASC, batch_id ASC";
+    private static final String SELECT_ALL_OPEN_BATCHES_FOR_UPDATE = SELECT_ALL_OPEN_BATCHES + " FOR UPDATE";
 
-    private static final String SELECT_ALL_OPEN_BATCHES_FOR_UPDATE =
-            SELECT_ALL_OPEN_BATCHES + " FOR UPDATE";
+    private static final String SELECT_OPEN_BATCH = SELECT_ALL_OPEN_BATCHES + " LIMIT 1";
+    private static final String SELECT_OPEN_BATCH_FOR_UPDATE = SELECT_OPEN_BATCH + " FOR UPDATE";
 
     private static final String SELECT_ITEMS_BY_BATCH =
             "SELECT " + SELECT_ITEM_COLUMNS + " FROM ja_suspension_item "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
-                    + "AND run_id = ? AND batch_id = ? "
-                    + "ORDER BY ordinal ASC";
-
-    private static final String SELECT_ITEMS_BY_BATCH_FOR_UPDATE =
-            SELECT_ITEMS_BY_BATCH + " FOR UPDATE";
+                    + "AND run_id = ? AND batch_id = ? ORDER BY ordinal ASC";
+    private static final String SELECT_ITEMS_BY_BATCH_FOR_UPDATE = SELECT_ITEMS_BY_BATCH + " FOR UPDATE";
 
     private static final String EXISTS_CLAIMABLE_FOR_RUN =
             "SELECT 1 FROM ja_suspension s "
                     + "WHERE s.tenant_id = ? AND s.user_id = ? AND s.session_id = ? AND s.run_id = ? "
                     + "AND s.suspension_state IN ('READY', 'CANCELLED') "
-                    + "AND NOT EXISTS ("
-                    + "SELECT 1 FROM ja_suspension s2 "
-                    + "WHERE s2.tenant_id = s.tenant_id AND s2.user_id = s.user_id "
-                    + "AND s2.session_id = s.session_id AND s2.run_id = s.run_id "
-                    + "AND s2.suspension_state = 'OPEN') "
-                    + "LIMIT 1";
+                    + "AND NOT EXISTS (SELECT 1 FROM ja_suspension s2 WHERE s2.tenant_id = s.tenant_id "
+                    + "AND s2.user_id = s.user_id AND s2.session_id = s.session_id AND s2.run_id = s.run_id "
+                    + "AND s2.suspension_state = 'OPEN') LIMIT 1";
 
     private static final String EXISTS_NON_TERMINAL_FOR_SESSION =
-            "SELECT 1 FROM ja_suspension "
-                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
+            "SELECT 1 FROM ja_suspension WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
                     + "AND suspension_state IN ('OPEN', 'READY') LIMIT 1";
 
     private static final String SUSPENSION_ITEM_JOIN_BASE =
             "SELECT i.tenant_id, i.user_id, i.session_id, i.run_id, i.batch_id, "
-                    + "i.item_id, i.ordinal, i.intent_id, i.request_json, "
-                    + "i.expires_at_ms, i.item_state, i.answer_json, i.actor, "
-                    + "i.operation_key, i.decided_at_ms "
-                    + "FROM ja_suspension_item i "
-                    + "INNER JOIN ja_suspension s "
+                    + "i.item_id, i.ordinal, i.intent_id, i.request_json, i.expires_at_ms, "
+                    + "i.item_state, i.answer_json, i.actor, i.operation_key, i.decided_at_ms "
+                    + "FROM ja_suspension_item i INNER JOIN ja_suspension s "
                     + "ON s.tenant_id = i.tenant_id AND s.user_id = i.user_id "
                     + "AND s.session_id = i.session_id AND s.run_id = i.run_id "
                     + "AND s.batch_id = i.batch_id "
-                    + "WHERE s.suspension_state = 'OPEN' "
-                    + "AND i.item_state = 'PENDING' ";
+                    + "WHERE s.suspension_state = 'OPEN' AND i.item_state = 'PENDING' ";
 
     private static final String DUE_SELECT_BASE =
-            SUSPENSION_ITEM_JOIN_BASE
-                    + "AND i.expires_at_ms IS NOT NULL "
-                    + "AND i.expires_at_ms <= ? ";
-
+            SUSPENSION_ITEM_JOIN_BASE + "AND i.expires_at_ms IS NOT NULL AND i.expires_at_ms <= ? ";
     private static final String OPEN_BY_KIND_SELECT_BASE =
-            SUSPENSION_ITEM_JOIN_BASE
-                    + "AND i.item_kind = ? ";
+            SUSPENSION_ITEM_JOIN_BASE + "AND i.item_kind = ? ";
 
     private static final String DUE_CURSOR_AFTER_CLAUSE =
             "AND (i.item_id > ? "
                     + "OR (i.item_id = ? AND i.tenant_id > ?) "
                     + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
-                    + "AND i.session_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
-                    + "AND i.session_id = ? AND i.run_id > ?) "
-                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? "
-                    + "AND i.session_id = ? AND i.run_id = ? AND i.batch_id > ?)) ";
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? AND i.session_id > ?) "
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? AND i.session_id = ? AND i.run_id > ?) "
+                    + "OR (i.item_id = ? AND i.tenant_id = ? AND i.user_id = ? AND i.session_id = ? "
+                    + "AND i.run_id = ? AND i.batch_id > ?)) ";
 
     private static final String DUE_ORDER =
             "ORDER BY i.item_id ASC, i.tenant_id ASC, i.user_id ASC, i.session_id ASC, "
                     + "i.run_id ASC, i.batch_id ASC LIMIT ?";
 
-    private static final String SELECT_DUE =
-            DUE_SELECT_BASE + DUE_ORDER;
-
-    private static final String SELECT_DUE_AFTER =
-            DUE_SELECT_BASE + DUE_CURSOR_AFTER_CLAUSE + DUE_ORDER;
-
-    private static final String SELECT_OPEN_BY_KIND =
-            OPEN_BY_KIND_SELECT_BASE + DUE_ORDER;
-
+    private static final String SELECT_DUE = DUE_SELECT_BASE + DUE_ORDER;
+    private static final String SELECT_DUE_AFTER = DUE_SELECT_BASE + DUE_CURSOR_AFTER_CLAUSE + DUE_ORDER;
+    private static final String SELECT_OPEN_BY_KIND = OPEN_BY_KIND_SELECT_BASE + DUE_ORDER;
     private static final String SELECT_OPEN_BY_KIND_AFTER =
             OPEN_BY_KIND_SELECT_BASE + DUE_CURSOR_AFTER_CLAUSE + DUE_ORDER;
 
@@ -186,23 +149,22 @@ public final class JdbcSuspensionDao {
             throws SQLException {
         Objects.requireNonNull(batch, "batch");
         Objects.requireNonNull(now, "now");
-        try (PreparedStatement insertBatch = connection.prepareStatement(INSERT_BATCH)) {
-            JdbcValues.bindRunKey(insertBatch, 1, batch.run());
-            insertBatch.setString(5, batch.batchId());
-            insertBatch.setLong(6, batch.revision());
-            insertBatch.setString(7, batch.state().name());
-            insertBatch.setLong(8, batch.createdAt().toEpochMilli());
-            insertBatch.setLong(9, now.toEpochMilli());
-            JdbcValues.setNullableInstantMs(insertBatch, 10, batch.readyAt());
-            insertBatch.executeUpdate();
-        }
+        long createdAtMs = batch.createdAt().toEpochMilli();
+        long nowMs = now.toEpochMilli();
+        JdbcValues.update(connection, INSERT_BATCH, s -> {
+            JdbcValues.bindBatchKey(s, 1, batch.run(), batch.batchId());
+            s.setLong(6, batch.revision());
+            s.setString(7, batch.state().name());
+            s.setLong(8, createdAtMs);
+            s.setLong(9, nowMs);
+            JdbcValues.setNullableInstantMs(s, 10, batch.readyAt());
+        });
         if (batch.items().isEmpty()) {
             return;
         }
         try (PreparedStatement insertItem = connection.prepareStatement(INSERT_ITEM)) {
             for (SuspensionItem item : batch.items()) {
-                JdbcValues.bindRunKey(insertItem, 1, batch.run());
-                insertItem.setString(5, batch.batchId());
+                JdbcValues.bindBatchKey(insertItem, 1, batch.run(), batch.batchId());
                 insertItem.setString(6, item.itemId());
                 insertItem.setInt(7, item.ordinal());
                 JdbcValues.setNullableString(insertItem, 8, item.intentId());
@@ -211,14 +173,12 @@ public final class JdbcSuspensionDao {
                 JdbcValues.setNullableInstantMs(insertItem, 11, item.effectiveExpiresAt());
                 insertItem.setString(12, codec.encodeSuspensionRequest(item.request()));
                 JdbcValues.setNullableString(
-                        insertItem,
-                        13,
-                        item.answer() == null ? null : codec.encodeSuspensionAnswer(item.answer()));
+                        insertItem, 13, item.answer() == null ? null : codec.encodeSuspensionAnswer(item.answer()));
                 JdbcValues.setNullableString(insertItem, 14, item.actor());
                 JdbcValues.setNullableString(insertItem, 15, item.operationKey());
-                insertItem.setLong(16, batch.createdAt().toEpochMilli());
+                insertItem.setLong(16, createdAtMs);
                 JdbcValues.setNullableInstantMs(insertItem, 17, item.decidedAt());
-                insertItem.setLong(18, now.toEpochMilli());
+                insertItem.setLong(18, nowMs);
                 insertItem.addBatch();
             }
             insertItem.executeBatch();
@@ -230,83 +190,64 @@ public final class JdbcSuspensionDao {
             throws SQLException {
         Objects.requireNonNull(batch, "batch");
         Objects.requireNonNull(now, "now");
-        try (PreparedStatement statement = connection.prepareStatement(UPDATE_BATCH)) {
-            statement.setLong(1, batch.revision());
-            statement.setString(2, batch.state().name());
-            statement.setLong(3, now.toEpochMilli());
-            JdbcValues.setNullableInstantMs(statement, 4, batch.readyAt());
-            JdbcValues.bindRunKey(statement, 5, batch.run());
-            statement.setString(9, batch.batchId());
-            if (statement.executeUpdate() != 1) {
-                throw new IllegalStateException(
-                        "Suspension batch disappeared during update: " + batch.batchId());
-            }
-        }
+        JdbcValues.updateOne(
+                connection,
+                UPDATE_BATCH,
+                s -> {
+                    s.setLong(1, batch.revision());
+                    s.setString(2, batch.state().name());
+                    s.setLong(3, now.toEpochMilli());
+                    JdbcValues.setNullableInstantMs(s, 4, batch.readyAt());
+                    JdbcValues.bindBatchKey(s, 5, batch.run(), batch.batchId());
+                },
+                "Suspension batch disappeared during update: " + batch.batchId());
     }
 
     /** Updates a single suspension item's state, answer, actor, operation key, and timestamp. */
     public void updateItem(
-            Connection connection,
-            RunKey runKey,
-            String batchId,
-            SuspensionItem item,
-            Instant now) throws SQLException {
+            Connection connection, RunKey runKey, String batchId, SuspensionItem item, Instant now)
+            throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(batchId, "batchId");
         Objects.requireNonNull(item, "item");
         Objects.requireNonNull(now, "now");
-        try (PreparedStatement statement = connection.prepareStatement(UPDATE_ITEM)) {
-            statement.setString(1, item.state().name());
-            JdbcValues.setNullableString(
-                    statement,
-                    2,
-                    item.answer() == null ? null : codec.encodeSuspensionAnswer(item.answer()));
-            JdbcValues.setNullableString(statement, 3, item.actor());
-            JdbcValues.setNullableString(statement, 4, item.operationKey());
-            JdbcValues.setNullableInstantMs(statement, 5, item.decidedAt());
-            statement.setLong(6, now.toEpochMilli());
-            JdbcValues.bindRunKey(statement, 7, runKey);
-            statement.setString(11, batchId);
-            statement.setString(12, item.itemId());
-            if (statement.executeUpdate() != 1) {
-                throw new IllegalStateException(
-                        "Suspension item disappeared during update: " + item.itemId());
-            }
-        }
+        JdbcValues.updateOne(
+                connection,
+                UPDATE_ITEM,
+                s -> {
+                    s.setString(1, item.state().name());
+                    JdbcValues.setNullableString(
+                            s, 2, item.answer() == null ? null : codec.encodeSuspensionAnswer(item.answer()));
+                    JdbcValues.setNullableString(s, 3, item.actor());
+                    JdbcValues.setNullableString(s, 4, item.operationKey());
+                    JdbcValues.setNullableInstantMs(s, 5, item.decidedAt());
+                    s.setLong(6, now.toEpochMilli());
+                    JdbcValues.bindBatchKey(s, 7, runKey, batchId);
+                    s.setString(12, item.itemId());
+                },
+                "Suspension item disappeared during update: " + item.itemId());
     }
 
     /** Finds the run's currently open ({@code OPEN} or {@code READY}) suspension batch. */
-    public Optional<SuspensionBatch> findOpen(
-            Connection connection, RunKey runKey, boolean forUpdate) throws SQLException {
+    public Optional<SuspensionBatch> findOpen(Connection connection, RunKey runKey, boolean forUpdate)
+            throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        String sql = forUpdate ? SELECT_OPEN_BATCH_FOR_UPDATE : SELECT_OPEN_BATCH;
-        BatchHeader header;
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    return Optional.empty();
-                }
-                header = readHeader(rows);
-            }
-        }
-        return Optional.of(hydrate(connection, header, forUpdate));
+        return findSingleBatch(
+                connection,
+                forUpdate ? SELECT_OPEN_BATCH_FOR_UPDATE : SELECT_OPEN_BATCH,
+                s -> JdbcValues.bindRunKey(s, 1, runKey),
+                forUpdate);
     }
 
     /** Finds all non-terminal ({@code OPEN} or {@code READY}) batches belonging to one run. */
     public List<SuspensionBatch> findOpenOrReadyForRun(
             Connection connection, RunKey runKey, boolean forUpdate) throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        String sql = forUpdate ? SELECT_ALL_OPEN_BATCHES_FOR_UPDATE : SELECT_ALL_OPEN_BATCHES;
-        List<BatchHeader> headers = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    headers.add(readHeader(rows));
-                }
-            }
-        }
+        List<BatchHeader> headers = JdbcValues.queryList(
+                connection,
+                forUpdate ? SELECT_ALL_OPEN_BATCHES_FOR_UPDATE : SELECT_ALL_OPEN_BATCHES,
+                s -> JdbcValues.bindRunKey(s, 1, runKey),
+                JdbcSuspensionDao::readHeader);
         List<SuspensionBatch> batches = new ArrayList<>(headers.size());
         for (BatchHeader header : headers) {
             batches.add(hydrate(connection, header, forUpdate));
@@ -320,162 +261,176 @@ public final class JdbcSuspensionDao {
             throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(batchId, "batchId");
-        String sql = forUpdate ? SELECT_BATCH_BY_ID_FOR_UPDATE : SELECT_BATCH_BY_ID;
-        BatchHeader header;
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            statement.setString(5, batchId);
-            try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    return Optional.empty();
-                }
-                header = readHeader(rows);
-            }
-        }
-        return Optional.of(hydrate(connection, header, forUpdate));
+        return findSingleBatch(
+                connection,
+                forUpdate ? SELECT_BATCH_BY_ID_FOR_UPDATE : SELECT_BATCH_BY_ID,
+                s -> JdbcValues.bindBatchKey(s, 1, runKey, batchId),
+                forUpdate);
     }
 
-    /**
-     * Returns {@code true} when {@code runKey} has at least one {@code READY} or {@code CANCELLED}
-     * suspension batch and no remaining {@code OPEN} batch.
-     */
+    /** Returns {@code true} when {@code runKey} has a claimable {@code READY}/{@code CANCELLED} batch and no {@code OPEN} batch. */
     public boolean hasClaimableSuspension(Connection connection, RunKey runKey) throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        try (PreparedStatement statement = connection.prepareStatement(EXISTS_CLAIMABLE_FOR_RUN)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next();
-            }
-        }
+        return JdbcValues.exists(
+                connection, EXISTS_CLAIMABLE_FOR_RUN, s -> JdbcValues.bindRunKey(s, 1, runKey));
     }
 
     /** Returns {@code true} when the session has any non-terminal ({@code OPEN}/{@code READY}) batch. */
     public boolean hasNonTerminalSuspension(Connection connection, SessionKey sessionKey)
             throws SQLException {
         Objects.requireNonNull(sessionKey, "sessionKey");
-        try (PreparedStatement statement = connection.prepareStatement(EXISTS_NON_TERMINAL_FOR_SESSION)) {
-            JdbcValues.bindSessionKey(statement, 1, sessionKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next();
-            }
-        }
+        return JdbcValues.exists(
+                connection, EXISTS_NON_TERMINAL_FOR_SESSION, s -> JdbcValues.bindSessionKey(s, 1, sessionKey));
     }
 
-    /**
-     * Scans overdue pending items inside {@code OPEN} batches ordered deterministically by
-     * {@code (item_id, tenant_id, user_id, session_id, run_id, batch_id)} with composite keyset
-     * pagination so colliding local item IDs across partitions never skip rows.
-     */
+    /** Scans overdue pending items inside {@code OPEN} batches with composite keyset pagination. */
     public List<DueSuspension> findDue(
             Connection connection, Instant now, int limit, DueSuspensionCursor after)
             throws SQLException {
         Objects.requireNonNull(now, "now");
-        if (limit < 0) {
-            throw JaException.invalidArgument("limit cannot be negative");
-        }
-        if (limit == 0) {
-            return List.of();
-        }
-        String sql = after == null ? SELECT_DUE : SELECT_DUE_AFTER;
-        List<DueSuspension> due = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setLong(1, now.toEpochMilli());
-            int limitParamIndex = after == null ? 2 : bindCursorAfter(statement, 2, after);
-            statement.setInt(limitParamIndex, limit);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    RunKey runKey = JdbcValues.readRunKey(rows);
-                    String batchId = rows.getString("batch_id");
-                    SuspensionItem item = readItem(rows);
-                    due.add(new DueSuspension(runKey, batchId, item));
-                }
-            }
-        }
-        return List.copyOf(due);
+        long nowMs = now.toEpochMilli();
+        return scanPendingItems(
+                connection,
+                after == null ? SELECT_DUE : SELECT_DUE_AFTER,
+                limit,
+                after,
+                s -> s.setLong(1, nowMs));
     }
 
-    /**
-     * Scans pending items of {@code kind} inside {@code OPEN} suspension batches via the
-     * {@code idx_ja_suspension_item_kind_state} composite index without touching {@code ja_session}.
-     */
+    /** Scans pending items of {@code kind} inside {@code OPEN} batches via the kind/state composite index. */
     public List<DueSuspension> findOpenByKind(
             Connection connection, SuspensionKind kind, int limit, DueSuspensionCursor after)
             throws SQLException {
         Objects.requireNonNull(kind, "kind");
+        return scanPendingItems(
+                connection,
+                after == null ? SELECT_OPEN_BY_KIND : SELECT_OPEN_BY_KIND_AFTER,
+                limit,
+                after,
+                s -> s.setString(1, kind.name()));
+    }
+
+    /** Validates and applies one suspension submission or clock-driven expiry via {@link SuspensionTransitionRules}. */
+    public SuspensionSubmitResult submit(
+            Connection connection,
+            RunKey runKey,
+            String batchId,
+            SuspensionSubmission submission,
+            Instant now,
+            boolean forUpdate) throws SQLException {
+        SuspensionBatch batch = findBatch(connection, runKey, batchId, forUpdate).orElse(null);
+        SuspensionSubmitResult result =
+                SuspensionTransitionRules.applySubmit(runKey, batchId, batch, submission, now);
+        if (!result.idempotentReplay()) {
+            Instant decidedAt = result.item().decidedAt();
+            updateItem(connection, runKey, batchId, result.item(), decidedAt);
+            updateBatch(connection, result.batch(), decidedAt);
+        }
+        return result;
+    }
+
+    /** Cancels one non-terminal suspension batch and all of its {@code PENDING} items in place. */
+    public SuspensionBatch cancelBatch(
+            Connection connection, SuspensionBatch batch, String actor, Instant now)
+            throws SQLException {
+        String effectiveActor = actor != null && !actor.isBlank() ? actor : null;
+        List<SuspensionItem> cancelledItems = new ArrayList<>(batch.items().size());
+        for (SuspensionItem item : batch.items()) {
+            if (item.state() == ItemState.PENDING) {
+                SuspensionItem cancelled = new SuspensionItem(
+                        item.itemId(), item.ordinal(), item.intentId(), item.request(),
+                        item.expiresAt(), ItemState.CANCELLED, item.answer(),
+                        effectiveActor != null ? effectiveActor : item.actor(),
+                        item.operationKey(), now);
+                updateItem(connection, batch.run(), batch.batchId(), cancelled, now);
+                cancelledItems.add(cancelled);
+            } else {
+                cancelledItems.add(item);
+            }
+        }
+        SuspensionBatch cancelledBatch = new SuspensionBatch(
+                batch.batchId(), batch.run(), Math.addExact(batch.revision(), 1L),
+                SuspensionState.CANCELLED, cancelledItems, batch.createdAt(), batch.readyAt());
+        updateBatch(connection, cancelledBatch, now);
+        return cancelledBatch;
+    }
+
+    /** Cancels every non-terminal ({@code OPEN} or {@code READY}) batch owned by {@code runKey}. */
+    public void cancelAllOpen(
+            Connection connection, RunKey runKey, String actor, Instant now, boolean forUpdate)
+            throws SQLException {
+        for (SuspensionBatch batch : findOpenOrReadyForRun(connection, runKey, forUpdate)) {
+            cancelBatch(connection, batch, actor, now);
+        }
+    }
+
+    /** Loads and transitions a {@code READY} suspension batch to {@code CONSUMED} without writing yet. */
+    public SuspensionBatch prepareConsumeReadyBatch(
+            Connection connection, RunKey runKey, String batchId, boolean forUpdate)
+            throws SQLException {
+        SuspensionBatch suspension = findBatch(connection, runKey, batchId, forUpdate)
+                .orElseThrow(() -> JaException.suspensionConflict(
+                        "Suspension batch '" + batchId + "' must be READY before consumption"));
+        if (suspension.state() != SuspensionState.READY) {
+            throw JaException.suspensionConflict(
+                    "Suspension batch '" + batchId + "' must be READY before consumption");
+        }
+        suspension.state().transitionTo(SuspensionState.CONSUMED);
+        return new SuspensionBatch(
+                suspension.batchId(), suspension.run(), Math.addExact(suspension.revision(), 1L),
+                SuspensionState.CONSUMED, suspension.items(), suspension.createdAt(), suspension.readyAt());
+    }
+
+    private Optional<SuspensionBatch> findSingleBatch(
+            Connection connection, String sql, JdbcValues.StatementBinder binder, boolean forUpdate)
+            throws SQLException {
+        Optional<BatchHeader> header = JdbcValues.queryOne(
+                connection, sql, binder, JdbcSuspensionDao::readHeader);
+        if (header.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(hydrate(connection, header.get(), forUpdate));
+    }
+
+    private List<DueSuspension> scanPendingItems(
+            Connection connection,
+            String sql,
+            int limit,
+            DueSuspensionCursor after,
+            JdbcValues.StatementBinder firstParamBinder) throws SQLException {
         if (limit < 0) {
             throw JaException.invalidArgument("limit cannot be negative");
         }
         if (limit == 0) {
             return List.of();
         }
-        String sql = after == null ? SELECT_OPEN_BY_KIND : SELECT_OPEN_BY_KIND_AFTER;
-        List<DueSuspension> matches = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, kind.name());
-            int limitParamIndex = after == null ? 2 : bindCursorAfter(statement, 2, after);
-            statement.setInt(limitParamIndex, limit);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    RunKey runKey = JdbcValues.readRunKey(rows);
-                    String batchId = rows.getString("batch_id");
-                    SuspensionItem item = readItem(rows);
-                    matches.add(new DueSuspension(runKey, batchId, item));
-                }
-            }
-        }
-        return List.copyOf(matches);
-    }
-
-    /** Binds the 21 composite cursor parameters and returns the next available parameter index. */
-    private static int bindCursorAfter(
-            PreparedStatement statement, int startIndex, DueSuspensionCursor after)
-            throws SQLException {
-        int i = startIndex;
-        statement.setString(i++, after.itemId());
-        statement.setString(i++, after.itemId());
-        statement.setString(i++, after.tenantId());
-        statement.setString(i++, after.itemId());
-        statement.setString(i++, after.tenantId());
-        statement.setString(i++, after.userId());
-        statement.setString(i++, after.itemId());
-        statement.setString(i++, after.tenantId());
-        statement.setString(i++, after.userId());
-        statement.setString(i++, after.sessionId());
-        statement.setString(i++, after.itemId());
-        statement.setString(i++, after.tenantId());
-        statement.setString(i++, after.userId());
-        statement.setString(i++, after.sessionId());
-        statement.setString(i++, after.runId());
-        statement.setString(i++, after.itemId());
-        statement.setString(i++, after.tenantId());
-        statement.setString(i++, after.userId());
-        statement.setString(i++, after.sessionId());
-        statement.setString(i++, after.runId());
-        statement.setString(i++, after.batchId());
-        return i;
+        return JdbcValues.queryList(
+                connection,
+                sql,
+                s -> {
+                    firstParamBinder.bind(s);
+                    int limitParam = after == null
+                            ? 2
+                            : JdbcValues.bindCompositeAfter(
+                                    s, 2,
+                                    after.itemId(), after.tenantId(), after.userId(),
+                                    after.sessionId(), after.runId(), after.batchId());
+                    s.setInt(limitParam, limit);
+                },
+                rows -> new DueSuspension(
+                        JdbcValues.readRunKey(rows), rows.getString("batch_id"), readItem(rows)));
     }
 
     private SuspensionBatch hydrate(Connection connection, BatchHeader header, boolean forUpdate)
             throws SQLException {
-        String sql = forUpdate ? SELECT_ITEMS_BY_BATCH_FOR_UPDATE : SELECT_ITEMS_BY_BATCH;
-        List<SuspensionItem> items = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            JdbcValues.bindRunKey(statement, 1, header.runKey());
-            statement.setString(5, header.batchId());
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    items.add(readItem(rows));
-                }
-            }
-        }
+        List<SuspensionItem> items = JdbcValues.queryList(
+                connection,
+                forUpdate ? SELECT_ITEMS_BY_BATCH_FOR_UPDATE : SELECT_ITEMS_BY_BATCH,
+                s -> JdbcValues.bindBatchKey(s, 1, header.runKey(), header.batchId()),
+                this::readItem);
         return new SuspensionBatch(
-                header.batchId(),
-                header.runKey(),
-                header.revision(),
-                header.state(),
-                items,
-                header.createdAt(),
-                header.readyAt());
+                header.batchId(), header.runKey(), header.revision(), header.state(),
+                items, header.createdAt(), header.readyAt());
     }
 
     private static BatchHeader readHeader(ResultSet row) throws SQLException {
@@ -504,97 +459,6 @@ public final class JdbcSuspensionDao {
                 JdbcValues.getNullableInstantMs(row, "decided_at_ms"));
     }
 
-    /**
-     * Validates and applies one suspension submission or clock-driven expiry under the caller's
-     * {@code ja_session -> ja_run} row lock, delegating business rules to
-     * {@link SuspensionTransitionRules}.
-     */
-    public SuspensionSubmitResult submit(
-            Connection connection,
-            RunKey runKey,
-            String batchId,
-            SuspensionSubmission submission,
-            Instant now,
-            boolean forUpdate) throws SQLException {
-        SuspensionBatch batch = findBatch(connection, runKey, batchId, forUpdate).orElse(null);
-        SuspensionSubmitResult result =
-                SuspensionTransitionRules.applySubmit(runKey, batchId, batch, submission, now);
-        if (!result.idempotentReplay()) {
-            Instant decidedAt = result.item().decidedAt();
-            updateItem(connection, runKey, batchId, result.item(), decidedAt);
-            updateBatch(connection, result.batch(), decidedAt);
-        }
-        return result;
-    }
-
-    /** Cancels one non-terminal suspension batch and all of its {@code PENDING} items in place. */
-    public SuspensionBatch cancelBatch(
-            Connection connection, SuspensionBatch batch, String actor, Instant now)
-            throws SQLException {
-        List<SuspensionItem> cancelledItems = new ArrayList<>(batch.items().size());
-        for (SuspensionItem item : batch.items()) {
-            if (item.state() == ItemState.PENDING) {
-                SuspensionItem cancelled = new SuspensionItem(
-                        item.itemId(),
-                        item.ordinal(),
-                        item.intentId(),
-                        item.request(),
-                        item.expiresAt(),
-                        ItemState.CANCELLED,
-                        item.answer(),
-                        actor != null && !actor.isBlank() ? actor : item.actor(),
-                        item.operationKey(),
-                        now);
-                updateItem(connection, batch.run(), batch.batchId(), cancelled, now);
-                cancelledItems.add(cancelled);
-            } else {
-                cancelledItems.add(item);
-            }
-        }
-        SuspensionBatch cancelledBatch = new SuspensionBatch(
-                batch.batchId(),
-                batch.run(),
-                Math.addExact(batch.revision(), 1L),
-                SuspensionState.CANCELLED,
-                cancelledItems,
-                batch.createdAt(),
-                batch.readyAt());
-        updateBatch(connection, cancelledBatch, now);
-        return cancelledBatch;
-    }
-
-    /** Cancels every non-terminal ({@code OPEN} or {@code READY}) batch owned by {@code runKey}. */
-    public void cancelAllOpen(
-            Connection connection, RunKey runKey, String actor, Instant now, boolean forUpdate)
-            throws SQLException {
-        for (SuspensionBatch batch : findOpenOrReadyForRun(connection, runKey, forUpdate)) {
-            cancelBatch(connection, batch, actor, now);
-        }
-    }
-
-    /** Loads and transitions a {@code READY} suspension batch to {@code CONSUMED} without writing yet. */
-    public SuspensionBatch prepareConsumeReadyBatch(
-            Connection connection, RunKey runKey, String batchId, boolean forUpdate)
-            throws SQLException {
-        SuspensionBatch suspension = findBatch(connection, runKey, batchId, forUpdate)
-                .orElseThrow(() -> JaException.suspensionConflict(
-                        "Suspension batch '" + batchId + "' must be READY before consumption"));
-        if (suspension.state() != SuspensionState.READY) {
-            throw JaException.suspensionConflict(
-                    "Suspension batch '" + batchId + "' must be READY before consumption");
-        }
-        suspension.state().transitionTo(SuspensionState.CONSUMED);
-        return new SuspensionBatch(
-                suspension.batchId(),
-                suspension.run(),
-                Math.addExact(suspension.revision(), 1L),
-                SuspensionState.CONSUMED,
-                suspension.items(),
-                suspension.createdAt(),
-                suspension.readyAt());
-    }
-
-    /** Lightweight header projection fetched before hydrating child items in ordinal order. */
     private record BatchHeader(
             RunKey runKey,
             String batchId,

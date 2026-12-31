@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.delivery.wire;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonGenerator;
 import io.github.kongweiguang.ja.agent.context.CompactionOutcome;
 import io.github.kongweiguang.ja.agent.context.ContextUsage;
 import io.github.kongweiguang.ja.agent.delivery.DeliveryMode;
@@ -45,8 +43,6 @@ import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
-import java.io.IOException;
-import java.io.Writer;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -61,8 +57,9 @@ import java.util.Objects;
  * <p>Composes {@link StoreRecordCodec} and {@link MessageCodec} as the single source of truth for
  * domain record serialization, applying recursive {@link SensitiveDataSanitizer} redaction and
  * binary/replay-signature omission only on the public SSE wire projection. Hot-path streaming
- * deltas ({@code TextDelta}, {@code ThinkingDelta}, {@code ToolCallDelta}) stream directly through
- * Jackson's {@link JsonGenerator} to avoid intermediate {@link JsonObject} tree allocation.
+ * deltas ({@code TextDelta}, {@code ThinkingDelta}, {@code ToolCallDelta}) emit directly through
+ * a reusable thread-local {@link StringBuilder} with single-pass RFC 8259 escaping to avoid
+ * intermediate {@link JsonObject} trees and generator overhead.
  *
  * @author kongweiguang
  */
@@ -72,7 +69,11 @@ public final class AgentEventWireCodec {
     private static final String GAP_EVENT = "stream.gap";
     private static final String EMPTY_JSON_OBJECT = "{}";
     private static final int MAX_ERROR_MESSAGE_CHARS = 1_024;
-    private static final JsonFactory JSON_FACTORY = new JsonFactory();
+    private static final int DEFAULT_DELTA_BUFFER_CHARS = 512;
+    private static final int MAX_RETAINED_DELTA_BUFFER_CHARS = 65_536;
+    private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
+    private static final ThreadLocal<StringBuilder> DELTA_BUFFER =
+            ThreadLocal.withInitial(() -> new StringBuilder(DEFAULT_DELTA_BUFFER_CHARS));
 
     private final JsonCodec jsonCodec;
 
@@ -93,7 +94,7 @@ public final class AgentEventWireCodec {
 
     /**
      * Encodes one live or replayed {@link AgentEvent} with dual-channel cursor fields and explicit
-     * {@link DeliveryMode}, taking the streaming {@link JsonGenerator} fast path for deltas.
+     * {@link DeliveryMode}, taking the direct thread-local JSON emitter fast path for deltas.
      */
     public String encodeEvent(
             AgentEvent event,
@@ -361,7 +362,7 @@ public final class AgentEventWireCodec {
         return journalCursor + ":" + streamEpoch + ":" + liveSequence;
     }
 
-    /** Returns whether a delta event is eligible for the zero-tree {@link JsonGenerator} fast path. */
+    /** Returns whether a delta event is eligible for the direct thread-local JSON emitter fast path. */
     private static boolean isFastDelta(AssistantMessageEvent delta) {
         return delta instanceof AssistantMessageEvent.TextDelta
                 || delta instanceof AssistantMessageEvent.ThinkingDelta
@@ -369,8 +370,9 @@ public final class AgentEventWireCodec {
     }
 
     /**
-     * Streams a {@code MessageDelta} wire frame directly through Jackson's {@link JsonGenerator},
-     * bypassing {@link JsonObject}, {@link java.util.LinkedHashMap}, and {@link StringWriter} locks.
+     * Emits a {@code MessageDelta} wire frame directly into a reusable thread-local
+     * {@link StringBuilder}, matching Jackson's RFC 8259 field order and escaping byte-for-byte
+     * while bypassing {@link JsonObject}, {@link java.util.LinkedHashMap}, and {@code JsonGenerator}.
      */
     private static String encodeFastMessageDelta(
             AgentEvent.MessageDelta event,
@@ -402,35 +404,87 @@ public final class AgentEventWireCodec {
         }
         String safeDelta = sanitizeText(rawDelta);
         RunKey runKey = event.runKey();
-        StringBuilderWriter writer = new StringBuilderWriter(256 + safeDelta.length());
-        try (JsonGenerator gen = JSON_FACTORY.createGenerator(writer)) {
-            gen.writeStartObject();
-            gen.writeStringField("event", "message.delta");
-            gen.writeStringField("id", formatFrameId(journalCursor, streamEpoch, liveSequence));
-            gen.writeStringField("deliveryMode", deliveryMode.name());
-            gen.writeNumberField("journalCursor", journalCursor);
-            gen.writeNumberField("streamEpoch", streamEpoch);
-            gen.writeNumberField("liveSequence", liveSequence);
-            gen.writeObjectFieldStart("runKey");
-            gen.writeStringField("tenantId", runKey.tenantId());
-            gen.writeStringField("userId", runKey.userId());
-            gen.writeStringField("sessionId", runKey.sessionId());
-            gen.writeStringField("runId", runKey.runId());
-            gen.writeEndObject();
-            gen.writeBooleanField("milestone", false);
-            gen.writeObjectFieldStart("payload");
-            gen.writeStringField("attemptId", event.attemptId());
-            gen.writeObjectFieldStart("delta");
-            gen.writeStringField("kind", kind);
-            gen.writeNumberField("contentIndex", contentIndex);
-            gen.writeStringField("delta", safeDelta);
-            gen.writeEndObject();
-            gen.writeEndObject();
-            gen.writeEndObject();
-        } catch (IOException error) {
-            throw JaException.internalError("Failed to encode MessageDelta JSON frame", error);
+        StringBuilder sb = DELTA_BUFFER.get();
+        sb.setLength(0);
+        try {
+            sb.append("{\"event\":\"message.delta\",\"id\":\"")
+                    .append(journalCursor)
+                    .append(':')
+                    .append(streamEpoch)
+                    .append(':')
+                    .append(liveSequence)
+                    .append("\",\"deliveryMode\":\"")
+                    .append(deliveryMode.name())
+                    .append("\",\"journalCursor\":")
+                    .append(journalCursor)
+                    .append(",\"streamEpoch\":")
+                    .append(streamEpoch)
+                    .append(",\"liveSequence\":")
+                    .append(liveSequence)
+                    .append(",\"runKey\":{\"tenantId\":");
+            appendJsonStringOrNull(sb, runKey.tenantId());
+            sb.append(",\"userId\":");
+            appendJsonStringOrNull(sb, runKey.userId());
+            sb.append(",\"sessionId\":");
+            appendJsonStringOrNull(sb, runKey.sessionId());
+            sb.append(",\"runId\":");
+            appendJsonStringOrNull(sb, runKey.runId());
+            sb.append("},\"milestone\":false,\"payload\":{\"attemptId\":");
+            appendJsonStringOrNull(sb, event.attemptId());
+            sb.append(",\"delta\":{\"kind\":\"")
+                    .append(kind)
+                    .append("\",\"contentIndex\":")
+                    .append(contentIndex)
+                    .append(",\"delta\":");
+            appendJsonStringOrNull(sb, safeDelta);
+            sb.append("}}}");
+            return sb.toString();
+        } finally {
+            if (sb.capacity() > MAX_RETAINED_DELTA_BUFFER_CHARS) {
+                DELTA_BUFFER.remove();
+            } else {
+                sb.setLength(0);
+            }
         }
-        return writer.toString();
+    }
+
+    /** Appends a JSON string literal escaped per RFC 8259 (uppercase hex matching Jackson), or {@code null}. */
+    private static void appendJsonStringOrNull(StringBuilder sb, String value) {
+        if (value == null) {
+            sb.append("null");
+            return;
+        }
+        sb.append('"');
+        int len = value.length();
+        int segmentStart = 0;
+        for (int i = 0; i < len; i++) {
+            char c = value.charAt(i);
+            if (c >= 0x20 && c != '"' && c != '\\') {
+                continue;
+            }
+            if (i > segmentStart) {
+                sb.append(value, segmentStart, i);
+            }
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    sb.append("\\u00");
+                    sb.append(HEX_DIGITS[(c >>> 4) & 0x0F]);
+                    sb.append(HEX_DIGITS[c & 0x0F]);
+                }
+            }
+            segmentStart = i + 1;
+        }
+        if (segmentStart < len) {
+            sb.append(value, segmentStart, len);
+        }
+        sb.append('"');
     }
 
     /** Encodes all 31 {@link AgentEvent} variants using either redacted SSE or lossless relay mode. */
@@ -1327,50 +1381,6 @@ public final class AgentEventWireCodec {
             builder.putNull(key);
         } else {
             builder.put(key, value.toString());
-        }
-    }
-
-    /** Lightweight unsynchronized {@link Writer} backed by a pre-sized {@link StringBuilder}. */
-    private static final class StringBuilderWriter extends Writer {
-        private final StringBuilder buffer;
-
-        private StringBuilderWriter(int initialCapacity) {
-            this.buffer = new StringBuilder(initialCapacity);
-        }
-
-        @Override
-        public void write(int c) {
-            buffer.append((char) c);
-        }
-
-        @Override
-        public void write(char[] cbuf, int off, int len) {
-            buffer.append(cbuf, off, len);
-        }
-
-        @Override
-        public void write(String str) {
-            buffer.append(str);
-        }
-
-        @Override
-        public void write(String str, int off, int len) {
-            buffer.append(str, off, off + len);
-        }
-
-        @Override
-        public void flush() {
-            return;
-        }
-
-        @Override
-        public void close() {
-            return;
-        }
-
-        @Override
-        public String toString() {
-            return buffer.toString();
         }
     }
 }

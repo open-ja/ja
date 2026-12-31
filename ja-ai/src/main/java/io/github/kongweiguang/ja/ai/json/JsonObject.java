@@ -23,8 +23,10 @@ public record JsonObject(Map<String, JsonValue> fields) implements JsonValue {
         Objects.requireNonNull(fields, "fields");
         if (fields instanceof TrustedFieldsMap trusted) {
             fields = trusted.unmodifiable;
+        } else if (fields.isEmpty()) {
+            fields = Map.of();
         } else {
-            LinkedHashMap<String, JsonValue> copy = new LinkedHashMap<>();
+            LinkedHashMap<String, JsonValue> copy = LinkedHashMap.newLinkedHashMap(fields.size());
             fields.forEach((key, value) -> copy.put(
                     Objects.requireNonNull(key, "field name"),
                     Objects.requireNonNull(value, "field value")));
@@ -150,7 +152,10 @@ public record JsonObject(Map<String, JsonValue> fields) implements JsonValue {
      */
     @Override
     public Object toJava() {
-        LinkedHashMap<String, Object> copy = new LinkedHashMap<>();
+        if (fields.isEmpty()) {
+            return Map.of();
+        }
+        LinkedHashMap<String, Object> copy = LinkedHashMap.newLinkedHashMap(fields.size());
         fields.forEach((key, value) -> copy.put(key, value.toJava()));
         return Collections.unmodifiableMap(copy);
     }
@@ -181,14 +186,16 @@ public record JsonObject(Map<String, JsonValue> fields) implements JsonValue {
      * @author kongweiguang
      */
     public static final class Builder {
-        private LinkedHashMap<String, JsonValue> fields = new LinkedHashMap<>();
+        private LinkedHashMap<String, JsonValue> fields;
         private boolean sharedWithBuilt;
 
         /** Adds or replaces a JSON value without changing the original insertion position. */
         public Builder put(String key, JsonValue value) {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(value, "value");
-            if (sharedWithBuilt) {
+            if (fields == null) {
+                fields = LinkedHashMap.newLinkedHashMap(4);
+            } else if (sharedWithBuilt) {
                 fields = new LinkedHashMap<>(fields);
                 sharedWithBuilt = false;
             }
@@ -226,7 +233,7 @@ public record JsonObject(Map<String, JsonValue> fields) implements JsonValue {
          * accumulated entries via copy-on-write if the caller mutates this builder after building.
          */
         public JsonObject build() {
-            if (fields.isEmpty()) {
+            if (fields == null || fields.isEmpty()) {
                 return EMPTY;
             }
             sharedWithBuilt = true;

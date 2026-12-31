@@ -55,7 +55,6 @@ public final class SuspensionTransitionRules {
         if (batch == null || !batch.run().equals(runKey)) {
             throw JaException.suspensionConflict("Unknown suspension batch: " + batchId);
         }
-
         for (SuspensionItem existing : batch.items()) {
             if (submission.operationKey().equals(existing.operationKey())) {
                 if (existing.itemId().equals(submission.itemId())
@@ -68,37 +67,30 @@ public final class SuspensionTransitionRules {
                                 + "' was already used with different submission payload");
             }
         }
-
         if (batch.state() != SuspensionState.OPEN) {
             throw JaException.suspensionConflict(
-                    "Suspension batch '" + batchId + "' is not accepting submissions in state "
-                            + batch.state());
+                    "Suspension batch '" + batchId + "' is not accepting submissions in state " + batch.state());
         }
         if (submission.expectedRevision() != batch.revision()) {
             throw JaException.suspensionConflict(
                     "Suspension batch revision conflict: expected " + submission.expectedRevision()
                             + " but actual is " + batch.revision());
         }
-
         int targetIndex = findItemIndex(batch.items(), submission.itemId());
         if (targetIndex < 0) {
             throw JaException.suspensionConflict(
                     "Unknown suspension item '" + submission.itemId() + "' in batch " + batchId);
         }
-
         SuspensionItem current = batch.items().get(targetIndex);
         if (current.isResolved()) {
             throw JaException.suspensionConflict(
-                    "Suspension item '" + current.itemId() + "' is already resolved as "
-                            + current.state());
+                    "Suspension item '" + current.itemId() + "' is already resolved as " + current.state());
         }
         SuspensionAnswer answer = submission.answer();
         if (answer.kind() != current.kind()) {
             throw JaException.invalidArgument(
-                    "Answer kind " + answer.kind() + " does not match item request kind "
-                            + current.kind());
+                    "Answer kind " + answer.kind() + " does not match item request kind " + current.kind());
         }
-
         Instant effectiveExpiry = current.effectiveExpiresAt();
         boolean expired = effectiveExpiry != null && !effectiveExpiry.isAfter(now);
         boolean isExpiryActor = SYSTEM_EXPIRY_ACTOR.equals(submission.actor());
@@ -108,42 +100,25 @@ public final class SuspensionTransitionRules {
         }
         if (!expired && isExpiryActor) {
             throw JaException.suspensionConflict(
-                    "Cannot expire suspension item '" + current.itemId() + "' before "
-                            + effectiveExpiry);
+                    "Cannot expire suspension item '" + current.itemId() + "' before " + effectiveExpiry);
         }
-
         ItemState nextItemState = resolveNextItemState(expired, answer);
         current.state().transitionTo(nextItemState);
         Instant decidedAt = now.truncatedTo(ChronoUnit.MILLIS);
         SuspensionItem updatedItem = new SuspensionItem(
-                current.itemId(),
-                current.ordinal(),
-                current.intentId(),
-                current.request(),
-                current.expiresAt(),
-                nextItemState,
-                answer,
-                submission.actor(),
-                submission.operationKey(),
-                decidedAt);
-
+                current.itemId(), current.ordinal(), current.intentId(), current.request(),
+                current.expiresAt(), nextItemState, answer, submission.actor(),
+                submission.operationKey(), decidedAt);
         List<SuspensionItem> updatedItems = new ArrayList<>(batch.items());
         updatedItems.set(targetIndex, updatedItem);
         boolean allResolved = updatedItems.stream().allMatch(SuspensionItem::isResolved);
-        SuspensionState nextBatchState = allResolved ? SuspensionState.READY : SuspensionState.OPEN;
-        Instant readyAt = allResolved ? decidedAt : batch.readyAt();
         SuspensionBatch updatedBatch = new SuspensionBatch(
-                batch.batchId(),
-                batch.run(),
-                Math.addExact(batch.revision(), 1L),
-                nextBatchState,
-                updatedItems,
-                batch.createdAt(),
-                readyAt);
+                batch.batchId(), batch.run(), Math.addExact(batch.revision(), 1L),
+                allResolved ? SuspensionState.READY : SuspensionState.OPEN,
+                updatedItems, batch.createdAt(), allResolved ? decidedAt : batch.readyAt());
         return new SuspensionSubmitResult(updatedBatch, updatedItem, false, allResolved);
     }
 
-    /** Finds the ordinal slot matching {@code itemId}, or {@code -1} when absent. */
     private static int findItemIndex(List<SuspensionItem> items, String itemId) {
         for (int index = 0; index < items.size(); index++) {
             if (items.get(index).itemId().equals(itemId)) {
@@ -153,7 +128,6 @@ public final class SuspensionTransitionRules {
         return -1;
     }
 
-    /** Maps expiry or answer variant to its target item lifecycle state. */
     private static ItemState resolveNextItemState(boolean expired, SuspensionAnswer answer) {
         if (expired) {
             return ItemState.EXPIRED;

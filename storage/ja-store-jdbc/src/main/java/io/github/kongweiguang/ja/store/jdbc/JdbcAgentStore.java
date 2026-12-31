@@ -6,6 +6,7 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.OperationKeys;
 import io.github.kongweiguang.ja.agent.session.SessionBusyException;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
@@ -23,6 +24,7 @@ import io.github.kongweiguang.ja.agent.store.CancelResult;
 import io.github.kongweiguang.ja.agent.store.CancellationIntent;
 import io.github.kongweiguang.ja.agent.store.DueSuspensionCursor;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
+import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
 import io.github.kongweiguang.ja.agent.store.RenewResult;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
@@ -38,6 +40,15 @@ import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
+import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
+import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
+import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
+import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.store.jdbc.execution.JdbcCheckpointDao;
 import io.github.kongweiguang.ja.store.jdbc.execution.JdbcRunCommandDao;
 import io.github.kongweiguang.ja.store.jdbc.execution.JdbcRunCommitExecutor;
@@ -49,17 +60,7 @@ import io.github.kongweiguang.ja.store.jdbc.session.JdbcAttachmentDao;
 import io.github.kongweiguang.ja.store.jdbc.session.JdbcEntryDao;
 import io.github.kongweiguang.ja.store.jdbc.session.JdbcSessionDao;
 import io.github.kongweiguang.ja.store.jdbc.suspension.JdbcSuspensionDao;
-import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
-import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
-import io.github.kongweiguang.ja.agent.suspension.DueSuspension;
-import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
-import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
-import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
-import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -81,27 +82,22 @@ import javax.sql.DataSource;
  * <p>Enforces the strict lock order {@code Session -> Run -> Checkpoint -> Intent/Suspension ->
  * Journal} across every mutation, and locks parent/child sessions in canonical key order during
  * {@link #admitChildRun(ChildRunAdmission)} so concurrent workers never deadlock. Subpackage DAOs
- * and {@link JdbcRunCommitExecutor} never commit or roll back; this coordinator owns every
- * connection and transaction lifecycle.
+ * and {@link JdbcRunCommitExecutor} never commit or roll back.
  *
  * @author kongweiguang
  */
 public final class JdbcAgentStore implements AgentStore {
-    private static final System.Logger LOGGER =
-            System.getLogger(JdbcAgentStore.class.getName());
+    private static final System.Logger LOGGER = System.getLogger(JdbcAgentStore.class.getName());
     private static final Comparator<SessionKey> SESSION_KEY_ORDER = Comparator
             .comparing(SessionKey::tenantId)
             .thenComparing(SessionKey::userId)
             .thenComparing(SessionKey::sessionId);
     private static final String SELECT_SESSION_EXISTS =
-            "SELECT session_id FROM ja_session "
-                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
-    private static final String SELECT_SESSION_EXISTS_FOR_UPDATE =
-            SELECT_SESSION_EXISTS + " FOR UPDATE";
+            "SELECT session_id FROM ja_session WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
+    private static final String SELECT_SESSION_EXISTS_FOR_UPDATE = SELECT_SESSION_EXISTS + " FOR UPDATE";
     private static final String SELECT_RUN_RENEW_SNAPSHOT =
             "SELECT run_state, owner_id, generation, lease_until_ms, cancellation_json "
-                    + "FROM ja_run "
-                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
+                    + "FROM ja_run WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
     private static final String SELECT_RUN_RENEW_SNAPSHOT_FOR_UPDATE =
             SELECT_RUN_RENEW_SNAPSHOT + " FOR UPDATE";
 
@@ -122,51 +118,29 @@ public final class JdbcAgentStore implements AgentStore {
     private final JdbcRunCommitExecutor commitExecutor;
     private volatile JdbcDialect cachedDialect;
 
-    /**
-     * Creates a JDBC store using the default Jackson JSON codec, UTC system clock, and an
-     * ephemeral {@link InMemoryAttachmentBlobStore}.
-     *
-     * <p>Intended for unit tests and ephemeral runs; production deployments should supply a
-     * durable {@link AttachmentBlobStore} such as {@code LocalFileAttachmentBlobStore} or
-     * {@code S3AttachmentBlobStore}.
-     */
+    /** Creates a JDBC store using default Jackson codec, UTC clock, and ephemeral in-memory blob store. */
     public JdbcAgentStore(DataSource dataSource) {
         this(dataSource, new JacksonJsonCodec(), Clock.systemUTC(), new InMemoryAttachmentBlobStore());
     }
 
-    /**
-     * Creates a JDBC store using the default Jackson JSON codec, UTC system clock, and the
-     * supplied {@link AttachmentBlobStore}.
-     */
+    /** Creates a JDBC store using default Jackson codec, UTC clock, and supplied {@link AttachmentBlobStore}. */
     public JdbcAgentStore(DataSource dataSource, AttachmentBlobStore blobStore) {
         this(dataSource, new JacksonJsonCodec(), Clock.systemUTC(), blobStore);
     }
 
-    /**
-     * Creates a JDBC store using a caller-configured JSON codec, UTC system clock, and an
-     * ephemeral {@link InMemoryAttachmentBlobStore}.
-     */
+    /** Creates a JDBC store using caller-configured codec, UTC clock, and ephemeral in-memory blob store. */
     public JdbcAgentStore(DataSource dataSource, JsonCodec jsonCodec) {
         this(dataSource, jsonCodec, Clock.systemUTC(), new InMemoryAttachmentBlobStore());
     }
 
-    /**
-     * Creates a JDBC store using caller-supplied data source, JSON codec, clock, and an
-     * ephemeral {@link InMemoryAttachmentBlobStore}.
-     */
+    /** Creates a JDBC store using caller-supplied data source, codec, clock, and ephemeral blob store. */
     public JdbcAgentStore(DataSource dataSource, JsonCodec jsonCodec, Clock clock) {
         this(dataSource, jsonCodec, clock, new InMemoryAttachmentBlobStore());
     }
 
-    /**
-     * Creates a JDBC store using caller-supplied data source, JSON codec, clock, and required
-     * {@link AttachmentBlobStore}.
-     */
+    /** Creates a JDBC store using caller-supplied data source, JSON codec, clock, and blob store. */
     public JdbcAgentStore(
-            DataSource dataSource,
-            JsonCodec jsonCodec,
-            Clock clock,
-            AttachmentBlobStore blobStore) {
+            DataSource dataSource, JsonCodec jsonCodec, Clock clock, AttachmentBlobStore blobStore) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.codec = new JdbcCodec(Objects.requireNonNull(jsonCodec, "jsonCodec"));
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -182,114 +156,86 @@ public final class JdbcAgentStore implements AgentStore {
         this.commandDao = new JdbcRunCommandDao(this.codec);
         this.maintenanceDao = new JdbcMaintenanceDao(sessionDao);
         this.commitExecutor = new JdbcRunCommitExecutor(
-                sessionDao,
-                entryDao,
-                attachmentDao,
-                runDao,
-                checkpointDao,
-                intentDao,
-                suspensionDao,
-                journalDao);
+                sessionDao, entryDao, attachmentDao, runDao,
+                checkpointDao, intentDao, suspensionDao, journalDao);
     }
 
-    /** Creates an empty session header or rejects duplicate tenant-scoped identities. */
     @Override
     public SessionSnapshot create(SessionKey key, String title, Map<String, String> metadata) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(metadata, "metadata");
-        return JdbcTransactions.execute(
-                dataSource,
-                "create session",
-                connection -> sessionDao.create(
-                        connection, key, title, metadata, JdbcTransactions.nowMillis(clock)));
+        return JdbcTransactions.execute(dataSource, "create session",
+                c -> sessionDao.create(c, key, title, metadata, nowMillis()));
     }
 
-    /** Finds a session header by its full tenant-scoped identity. */
     @Override
     public Optional<SessionSnapshot> find(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        return JdbcTransactions.read(
-                dataSource, "find session", connection -> sessionDao.find(connection, key));
+        return JdbcTransactions.read(dataSource, "find session", c -> sessionDao.find(c, key));
     }
 
-    /** Reads the session header and active path back to the effective compaction boundary in one snapshot. */
     @Override
     public SessionReadView readActive(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        return JdbcTransactions.readSnapshot(dataSource, "read active session", connection -> {
-            SessionSnapshot session = sessionDao.requireSession(connection, key, false);
-            return entryDao.readActive(connection, session);
-        });
+        return JdbcTransactions.readSnapshot(dataSource, "read active session",
+                c -> entryDao.readActive(c, sessionDao.requireSession(c, key, false)));
     }
 
-    /** Loads the complete session tree including dead branches in one consistent read-only snapshot. */
     @Override
     public SessionTree readTree(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        return JdbcTransactions.readSnapshot(dataSource, "read session tree", connection -> {
-            SessionSnapshot session = sessionDao.requireSession(connection, key, false);
-            List<SessionEntry> entries = entryDao.readTree(connection, key);
-            return new SessionTree(session, entries);
+        return JdbcTransactions.readSnapshot(dataSource, "read session tree", c -> {
+            SessionSnapshot session = sessionDao.requireSession(c, key, false);
+            return new SessionTree(session, entryDao.readTree(c, key));
         });
     }
 
-    /** Moves only the active tip pointer without copying history, guarding against active runs/suspensions. */
     @Override
     public SessionSnapshot branch(SessionKey key, long expectedVersion, String targetEntryId) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(targetEntryId, "targetEntryId");
-        return JdbcTransactions.execute(dataSource, "branch session", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            SessionSnapshot session = sessionDao.requireSession(connection, key, forUpdate);
-            ensureNotBusyForHeaderMutation(connection, session);
+        return JdbcTransactions.execute(dataSource, "branch session", c -> {
+            SessionSnapshot session = sessionDao.requireSession(c, key, supportsForUpdate(c));
+            ensureNotBusyForHeaderMutation(c, session);
             RunTransitionRules.verifyVersion(session, expectedVersion);
-            if (!entryDao.exists(connection, key, targetEntryId)) {
+            if (!entryDao.exists(c, key, targetEntryId)) {
                 throw JaException.invalidArgument("Unknown target entry: " + targetEntryId);
             }
-            return sessionDao.updateTip(
-                    connection, session, targetEntryId, JdbcTransactions.nowMillis(clock));
+            return sessionDao.updateTip(c, session, targetEntryId, nowMillis());
         });
     }
 
-    /** Updates session title and metadata using optimistic-lock compare-and-set. */
     @Override
     public SessionSnapshot updateMetadata(
             SessionKey key, long expectedVersion, String title, Map<String, String> metadata) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(metadata, "metadata");
-        return JdbcTransactions.execute(dataSource, "update session metadata", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            SessionSnapshot session = sessionDao.requireSession(connection, key, forUpdate);
-            ensureNotBusyForHeaderMutation(connection, session);
+        return JdbcTransactions.execute(dataSource, "update session metadata", c -> {
+            SessionSnapshot session = sessionDao.requireSession(c, key, supportsForUpdate(c));
+            ensureNotBusyForHeaderMutation(c, session);
             RunTransitionRules.verifyVersion(session, expectedVersion);
-            return sessionDao.updateMetadata(
-                    connection, session, title, metadata, JdbcTransactions.nowMillis(clock));
+            return sessionDao.updateMetadata(c, session, title, metadata, nowMillis());
         });
     }
 
-    /** Finds one stored binary attachment payload scoped by session and attachment identity. */
     @Override
     public Optional<StoredAttachment> findAttachment(SessionKey key, String attachmentId) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(attachmentId, "attachmentId");
-        return JdbcTransactions.read(
-                dataSource,
-                "find attachment",
-                connection -> attachmentDao.find(connection, key, attachmentId));
+        return JdbcTransactions.read(dataSource, "find attachment",
+                c -> attachmentDao.find(c, key, attachmentId));
     }
 
-    /** Deletes an idle session and cascades all dependent records; rejects busy or unknown-outcome sessions. */
     @Override
     public void delete(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        boolean deleted = Boolean.TRUE.equals(JdbcTransactions.execute(dataSource, "delete session", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            Optional<SessionSnapshot> existing = sessionDao.lock(connection, key, forUpdate);
+        boolean deleted = Boolean.TRUE.equals(JdbcTransactions.execute(dataSource, "delete session", c -> {
+            Optional<SessionSnapshot> existing = sessionDao.lock(c, key, supportsForUpdate(c));
             if (existing.isEmpty()) {
                 return false;
             }
-            ensureIdleForMaintenance(connection, existing.get());
-            sessionDao.delete(connection, key);
+            ensureIdleForMaintenance(c, existing.get());
+            sessionDao.delete(c, key);
             return true;
         }));
         if (deleted) {
@@ -297,141 +243,99 @@ public final class JdbcAgentStore implements AgentStore {
         }
     }
 
-    /** Atomically creates a child session populated with a frozen context seed and attachments. */
     @Override
     public SessionSnapshot createSeededSession(
-            SessionKey childKey,
-            String title,
-            Map<String, String> metadata,
-            InitialContextSeed seed,
-            List<StoredAttachment> attachments) {
+            SessionKey childKey, String title, Map<String, String> metadata,
+            InitialContextSeed seed, List<StoredAttachment> attachments) {
         Objects.requireNonNull(childKey, "childKey");
         Objects.requireNonNull(metadata, "metadata");
         Objects.requireNonNull(seed, "seed");
         Objects.requireNonNull(attachments, "attachments");
         seed.validateTargetSession(childKey);
-        Instant now = JdbcTransactions.nowMillis(clock);
+        Instant now = nowMillis();
         JdbcEntryDao.SeededData seeded = JdbcEntryDao.buildSeededData(childKey, seed, attachments);
         return attachmentDao.runWithCompensation(() ->
-                JdbcTransactions.execute(dataSource, "create seeded session", connection -> {
-                    SessionSnapshot initial = sessionDao.create(connection, childKey, title, metadata, now);
-                    entryDao.insertEntries(connection, childKey, seeded.entries());
-                    attachmentDao.validateAndInsert(
-                            connection, childKey, seeded.entries(), seeded.attachments(), now);
-                    SessionSnapshot updated = JdbcSessionDao.applyEntriesAndSlot(
-                            initial, seeded.entries(), null, now);
+                JdbcTransactions.execute(dataSource, "create seeded session", c -> {
+                    SessionSnapshot initial = sessionDao.create(c, childKey, title, metadata, now);
+                    entryDao.insertEntries(c, childKey, seeded.entries());
+                    attachmentDao.validateAndInsert(c, childKey, seeded.entries(), seeded.attachments(), now);
+                    SessionSnapshot updated = JdbcSessionDao.applyEntriesAndSlot(initial, seeded.entries(), null, now);
                     if (!updated.equals(initial)) {
-                        sessionDao.updateHeader(connection, updated);
+                        sessionDao.updateHeader(c, updated);
                     }
                     return updated;
                 }));
     }
 
-    /** Atomically starts a new run or replays an already-bound idempotent operation. */
     @Override
     public CommitResult start(StartRunCommand command) {
         Objects.requireNonNull(command, "command");
         OperationKeys.requireValidOperationKey(command.operationKey());
         return attachmentDao.runWithCompensation(() ->
-                JdbcTransactions.execute(dataSource, "start run", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
+                JdbcTransactions.execute(dataSource, "start run", c -> {
             SessionKey sessionKey = command.sessionKey();
-            SessionSnapshot session = sessionDao.requireSession(connection, sessionKey, forUpdate);
-
+            SessionSnapshot session = sessionDao.requireSession(c, sessionKey, supportsForUpdate(c));
             // Operation-key replay intentionally precedes slot, version, and tip checks.
             Optional<JdbcRunDao.OperationBinding> existingOp =
-                    runDao.findOperation(connection, sessionKey, command.operationKey());
+                    runDao.findOperation(c, sessionKey, command.operationKey());
             if (existingOp.isPresent()) {
                 return commitExecutor.replayOperation(
-                        connection,
-                        session,
-                        command.operationKey(),
-                        command.requestFingerprint(),
-                        existingOp.get());
+                        c, session, command.operationKey(), command.requestFingerprint(), existingOp.get());
             }
-
             if (session.activeRunId() != null) {
                 throw new SessionBusyException(session.sessionId());
             }
             RunTransitionRules.verifyVersion(session, command.expectedSessionVersion());
             RunTransitionRules.verifyTip(session, command.expectedTipEntryId());
             StoredRun incoming = command.run();
-            if (runDao.findRun(connection, incoming.key()).isPresent()) {
-                throw new SessionConflictException(
-                        session.sessionId(), "Run already exists: " + incoming.runId());
+            if (runDao.findRun(c, incoming.key()).isPresent()) {
+                throw new SessionConflictException(session.sessionId(), "Run already exists: " + incoming.runId());
             }
             if (session.archivedAt() != null) {
                 throw JaException.executionRejected(
                         "Cannot start a run in archived session: " + session.sessionId());
             }
-
             List<SessionEntry> entries = entryDao.validateEntries(
-                    connection,
-                    session,
-                    command.expectedSessionVersion(),
-                    command.expectedTipEntryId(),
+                    c, session, command.expectedSessionVersion(), command.expectedTipEntryId(),
                     command.initialBatch().entries());
-            Instant now = JdbcTransactions.nowMillis(clock);
+            Instant now = nowMillis();
             String firstEntryId = incoming.firstEntryId() != null
                     ? incoming.firstEntryId()
                     : (entries.isEmpty() ? null : entries.getFirst().id());
-            StoredRun storedRun = JdbcRunDao.withStartBinding(
-                    incoming, command.fence(), firstEntryId, now);
-
-            entryDao.insertEntries(connection, sessionKey, entries);
-            attachmentDao.validateAndInsert(
-                    connection, sessionKey, entries, command.initialBatch().attachments(), now);
+            StoredRun storedRun = JdbcRunDao.withStartBinding(incoming, command.fence(), firstEntryId, now);
             SessionSnapshot updatedSession = JdbcSessionDao.applyEntriesAndSlot(
                     session, entries, storedRun.runId(), now);
-            sessionDao.updateHeader(connection, updatedSession);
-            runDao.insertRun(connection, storedRun);
-            runDao.insertOperation(
-                    connection,
-                    sessionKey,
-                    command.operationKey(),
-                    command.requestFingerprint(),
-                    storedRun.runId(),
-                    now);
-            checkpointDao.upsert(connection, command.checkpoint(), now);
-            JdbcJournalDao.AppendResult journal = journalDao.append(
-                    connection, storedRun.key(), command.events(), now);
-            return new CommitResult(
-                    updatedSession,
-                    storedRun,
-                    command.checkpoint(),
-                    journal.highWatermark(),
-                    journal.appendedEvents(),
-                    false);
+            sessionDao.updateHeader(c, updatedSession);
+            return persistAdmittedRun(
+                    c, sessionKey, updatedSession, entries, command.initialBatch(),
+                    storedRun, command.operationKey(), command.requestFingerprint(),
+                    command.checkpoint(), command.events(), now);
         }));
     }
 
-    /** Attempts to claim execution ownership of a recoverable run with a strictly higher generation. */
     @Override
-    public Optional<ExecutionFence> claim(
-            RunKey runKey, String ownerId, Instant now, Instant leaseUntil) {
+    public Optional<ExecutionFence> claim(RunKey runKey, String ownerId, Instant now, Instant leaseUntil) {
         Objects.requireNonNull(runKey, "runKey");
         if (ownerId == null || ownerId.isBlank()) {
             throw JaException.invalidArgument("ownerId cannot be blank");
         }
         Objects.requireNonNull(now, "now");
         Objects.requireNonNull(leaseUntil, "leaseUntil");
-        return JdbcTransactions.execute(dataSource, "claim run", connection -> {
-            JdbcDialect dialect = dialect(connection);
+        return JdbcTransactions.execute(dataSource, "claim run", c -> {
+            JdbcDialect dialect = dialect(c);
             boolean forUpdate = JdbcTransactions.supportsForUpdate(dialect);
             boolean skipLocked = forUpdate && dialect.supportsSkipLocked();
-            // Skip rows already locked by a competing replica on dialects supporting SKIP LOCKED
-            // so recovery claims fail fast without blocking worker connection pool threads.
-            if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate, skipLocked).isEmpty()) {
+            if (sessionDao.lock(c, runKey.sessionKey(), forUpdate, skipLocked).isEmpty()) {
                 return Optional.empty();
             }
             Optional<JdbcRunDao.RunRecord> maybeRecord =
-                    runDao.lockRunSkipLocked(connection, runKey, forUpdate, skipLocked);
+                    runDao.lockRunSkipLocked(c, runKey, forUpdate, skipLocked);
             if (maybeRecord.isEmpty()) {
                 return Optional.empty();
             }
             JdbcRunDao.RunRecord record = maybeRecord.get();
             StoredRun run = record.run();
-            if (!commitExecutor.isClaimable(connection, run, now)) {
+            if (!commitExecutor.isClaimable(c, run, now)) {
                 return Optional.empty();
             }
             long nextGeneration = Math.addExact(record.rawGeneration(), 1L);
@@ -439,215 +343,108 @@ public final class JdbcAgentStore implements AgentStore {
             RunState nextState = switch (run.state()) {
                 case ACCEPTED, SUSPENDED, PAUSED, RUNNING -> RunState.RUNNING;
                 case CANCEL_REQUESTED -> RunState.CANCEL_REQUESTED;
-                default -> throw JaException.internalError(
-                        "Unexpected claimable run state: " + run.state(), null);
+                default -> throw JaException.internalError("Unexpected claimable run state: " + run.state(), null);
             };
-            StoredRun updated = JdbcRunDao.copyRun(
-                    run,
-                    nextState,
-                    run.phase(),
-                    run.revision(),
-                    newFence,
-                    run.firstEntryId(),
-                    run.finalEntryId(),
-                    run.accounting(),
-                    run.errorCode(),
-                    run.errorMessage(),
-                    run.terminalResultJson(),
-                    now.truncatedTo(ChronoUnit.MILLIS),
-                    run.completedAt());
-            runDao.updateRun(connection, updated, nextGeneration);
+            runDao.updateRun(c, JdbcRunDao.copyRun(
+                    run, nextState, run.phase(), run.revision(), newFence,
+                    run.firstEntryId(), run.finalEntryId(), run.accounting(),
+                    run.errorCode(), run.errorMessage(), run.terminalResultJson(),
+                    now.truncatedTo(ChronoUnit.MILLIS), run.completedAt()), nextGeneration);
             return Optional.of(newFence);
         });
     }
 
     /**
-     * Renews an active execution lease only when {@code fence} matches owner and generation,
-     * still extending the lease when cancellation has been requested so the owner finishes cleanup
-     * safely without losing exclusive ownership.
-     *
-     * <p>Reads only the minimal lifecycle, fence, and cancellation columns instead of hydrating a
-     * full {@link StoredRun}, avoiding {@code profile_json}, {@code accounting_json}, and
-     * {@code terminal_result_json} CLOB reads and JSON decoding on every heartbeat.
+     * Renews an active lease via a lightweight column projection without hydrating full run JSON
+     * CLOBs ({@code profile_json}, {@code accounting_json}, {@code terminal_result_json}).
      */
     @Override
     public RenewResult renew(RunKey runKey, ExecutionFence fence, Instant newLeaseUntil) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(newLeaseUntil, "newLeaseUntil");
-        return JdbcTransactions.execute(dataSource, "renew run lease", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            if (!lockSessionExists(connection, runKey.sessionKey(), forUpdate)) {
+        return JdbcTransactions.execute(dataSource, "renew run lease", c -> {
+            boolean forUpdate = supportsForUpdate(c);
+            boolean sessionExists = JdbcValues.exists(
+                    c,
+                    forUpdate ? SELECT_SESSION_EXISTS_FOR_UPDATE : SELECT_SESSION_EXISTS,
+                    s -> JdbcValues.bindSessionKey(s, 1, runKey.sessionKey()));
+            if (!sessionExists) {
                 return RenewResult.fenceLost();
             }
-            Instant now;
-            RenewResult evaluation;
-            String sql = forUpdate
-                    ? SELECT_RUN_RENEW_SNAPSHOT_FOR_UPDATE
-                    : SELECT_RUN_RENEW_SNAPSHOT;
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                JdbcValues.bindRunKey(statement, 1, runKey);
-                try (ResultSet rows = statement.executeQuery()) {
-                    if (!rows.next()) {
-                        return RenewResult.fenceLost();
-                    }
-                    RunState state = RunState.valueOf(rows.getString("run_state"));
-                    String ownerId = rows.getString("owner_id");
-                    long rawGeneration = rows.getLong("generation");
-                    Instant leaseUntil = JdbcValues.getNullableInstantMs(rows, "lease_until_ms");
-                    ExecutionFence persisted = ownerId != null && leaseUntil != null
-                            ? new ExecutionFence(ownerId, rawGeneration, leaseUntil)
-                            : null;
-                    now = JdbcTransactions.nowMillis(clock);
-                    // Mirrors RunTransitionRules.evaluateRenew without constructing a full StoredRun.
-                    if (state.isTerminal()
-                            || persisted == null
-                            || !persisted.matches(fence.ownerId(), fence.generation())
-                            || persisted.isExpiredAt(now)) {
-                        return RenewResult.fenceLost();
-                    }
-                    ExecutionFence renewed = new ExecutionFence(
-                            persisted.ownerId(),
-                            persisted.generation(),
-                            newLeaseUntil.truncatedTo(ChronoUnit.MILLIS));
-                    String cancellationJson = JdbcValues.readLargeText(rows, "cancellation_json");
-                    CancellationIntent cancellation = cancellationJson == null
-                            ? null
-                            : codec.decodeCancellationIntent(cancellationJson);
-                    boolean cancelRequested =
-                            cancellation != null || state == RunState.CANCEL_REQUESTED;
-                    if (cancelRequested && cancellation == null) {
-                        throw JaException.protocolError(
-                                "Run '" + runKey.runId()
-                                        + "' is in CANCEL_REQUESTED state without a durable CancellationIntent");
-                    }
-                    evaluation = cancelRequested
-                            ? RenewResult.cancelRequested(renewed, cancellation)
-                            : RenewResult.renewed(renewed);
-                }
+            Instant now = nowMillis();
+            Optional<RenewResult> evaluation = JdbcValues.queryOne(
+                    c,
+                    forUpdate ? SELECT_RUN_RENEW_SNAPSHOT_FOR_UPDATE : SELECT_RUN_RENEW_SNAPSHOT,
+                    s -> JdbcValues.bindRunKey(s, 1, runKey),
+                    rows -> evaluateRenewRow(runKey, fence, newLeaseUntil, now, rows));
+            if (evaluation.isEmpty() || !evaluation.get().isOwned()) {
+                return RenewResult.fenceLost();
             }
-            boolean extended = runDao.renew(
-                    connection, runKey, fence, evaluation.fence().leaseUntil(), now);
-            return extended ? evaluation : RenewResult.fenceLost();
+            RenewResult result = evaluation.get();
+            return runDao.renew(c, runKey, fence, result.fence().leaseUntil(), now)
+                    ? result
+                    : RenewResult.fenceLost();
         });
     }
 
-    /**
-     * Checks session presence and acquires the leading {@code ja_session} row lock without
-     * fetching or JSON-decoding {@code metadata_json}.
-     */
-    private boolean lockSessionExists(
-            Connection connection, SessionKey sessionKey, boolean forUpdate) throws SQLException {
-        String sql = forUpdate ? SELECT_SESSION_EXISTS_FOR_UPDATE : SELECT_SESSION_EXISTS;
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            JdbcValues.bindSessionKey(statement, 1, sessionKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next();
-            }
-        }
-    }
-
-    /**
-     * Durably records a monotonic {@link CancellationIntent} without mutating {@code owner_id},
-     * {@code generation}, or {@code run_revision} while another owner holds a live lease.
-     */
     @Override
     public CancelResult requestCancel(CancelRequest request) {
         Objects.requireNonNull(request, "request");
-        return JdbcTransactions.execute(dataSource, "request run cancel", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            RunKey runKey = request.runKey();
-            SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
-            JdbcRunDao.RunRecord record = runDao.lockRun(connection, runKey, forUpdate)
-                    .orElseThrow(() -> new SessionConflictException(
-                            session.sessionId(), "Unknown run: " + runKey.runId()));
+        return withLockedRun("request run cancel", request.runKey(), (c, session, record, forUpdate) -> {
             StoredRun run = record.run();
-            Instant now = JdbcTransactions.nowMillis(clock);
+            Instant now = nowMillis();
             RunTransitionRules.CancelPlan plan = RunTransitionRules.planCancel(run, request, now);
             if (run.state().isTerminal()) {
-                return plan.toResult(runKey);
+                return plan.toResult(run.key());
             }
             CancellationIntent effective = plan.effectiveIntent();
             if (plan.closeOpenSuspension()) {
-                suspensionDao.cancelAllOpen(connection, runKey, effective.actor(), now, forUpdate);
+                suspensionDao.cancelAllOpen(c, run.key(), effective.actor(), now, forUpdate);
             }
             if (plan.targetState() == RunState.CANCELLED) {
-                runDao.convergeCancelled(connection, runKey, effective, now);
-                checkpointDao.delete(connection, runKey);
-                sessionDao.releaseActiveRunIfMatches(connection, session, run.runId(), now);
+                runDao.convergeCancelled(c, run.key(), effective, now);
+                checkpointDao.delete(c, run.key());
+                sessionDao.releaseActiveRunIfMatches(c, session, run.runId(), now);
                 journalDao.appendCancelEvent(
-                        connection,
-                        runKey,
-                        effective,
-                        RunTransitionRules.EVENT_RUN_CANCELLED,
-                        plan.targetState(),
-                        now);
+                        c, run.key(), effective, RunTransitionRules.EVENT_RUN_CANCELLED, plan.targetState(), now);
             } else if (plan.newlyRequested()) {
-                runDao.updateCancellationIntent(connection, runKey, effective, now);
+                runDao.updateCancellationIntent(c, run.key(), effective, now);
                 journalDao.appendCancelEvent(
-                        connection,
-                        runKey,
-                        effective,
-                        RunTransitionRules.EVENT_RUN_CANCEL_REQUESTED,
-                        plan.targetState(),
-                        now);
+                        c, run.key(), effective, RunTransitionRules.EVENT_RUN_CANCEL_REQUESTED, plan.targetState(), now);
             }
-            return plan.toResult(runKey);
+            return plan.toResult(run.key());
         });
     }
 
-    /** Batch-loads lightweight {@link RunStatus} projections without large JSON columns. */
     @Override
     public Map<RunKey, RunStatus> findRunStatuses(Collection<RunKey> keys) {
         Objects.requireNonNull(keys, "keys");
-        if (keys.isEmpty()) {
-            return Map.of();
-        }
-        return JdbcTransactions.read(
-                dataSource,
-                "find run statuses",
-                connection -> runDao.findRunStatuses(connection, keys));
+        return keys.isEmpty()
+                ? Map.of()
+                : JdbcTransactions.read(dataSource, "find run statuses", c -> runDao.findRunStatuses(c, keys));
     }
 
-    /**
-     * Summarizes effective run state counts via a single SQL aggregation over {@code ja_run} and
-     * aggregates persisted {@code estimatedCost} values by normalized currency within one
-     * read-only snapshot transaction so counts and costs reflect the same database view.
-     */
     @Override
     public RunStateSummary summarizeRunStates() {
-        return JdbcTransactions.readSnapshot(
-                dataSource,
-                "summarize run states",
-                runDao::summarizeRunStates);
+        return JdbcTransactions.readSnapshot(dataSource, "summarize run states", runDao::summarizeRunStates);
     }
 
-    /** Executes one atomic {@link RunCommit} transaction across all affected store tables. */
     @Override
     public CommitResult commit(RunCommit commit) {
         Objects.requireNonNull(commit, "commit");
         return attachmentDao.runWithCompensation(() ->
-                JdbcTransactions.execute(dataSource, "commit run transition", connection -> {
-                    boolean forUpdate = supportsForUpdate(connection);
-                    RunKey runKey = commit.runKey();
-                    SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
-                    JdbcRunDao.RunRecord record = runDao.lockRun(connection, runKey, forUpdate)
-                            .orElseThrow(() -> new SessionConflictException(
-                                    session.sessionId(), "Unknown run: " + runKey.runId()));
-                    return commitExecutor.execute(
-                            connection, session, record, commit, JdbcTransactions.nowMillis(clock), forUpdate);
-                }));
+                withLockedRun("commit run transition", commit.runKey(),
+                        (c, session, record, forUpdate) ->
+                                commitExecutor.execute(c, session, record, commit, nowMillis(), forUpdate)));
     }
 
-    /** Finds one durable run record by full tenant-scoped run identity. */
     @Override
     public Optional<StoredRun> findRun(RunKey runKey) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource, "find run", connection -> runDao.findRun(connection, runKey));
+        return JdbcTransactions.read(dataSource, "find run", c -> runDao.findRun(c, runKey));
     }
 
-    /** Looks up a persisted start- or resolution-operation binding scoped to {@code sessionKey}. */
     @Override
     public Optional<StoredOperation> findOperation(SessionKey sessionKey, String operationKey) {
         Objects.requireNonNull(sessionKey, "sessionKey");
@@ -656,191 +453,115 @@ public final class JdbcAgentStore implements AgentStore {
                 ? JdbcRunCommitExecutor.hashedResolutionOperationKey(
                         operationKey.substring(RunTransitionRules.RESOLUTION_OPERATION_PREFIX.length()))
                 : operationKey;
-        return JdbcTransactions.read(
-                dataSource,
-                "find operation",
-                connection -> runDao.findOperation(connection, sessionKey, lookupKey)
-                        .map(op -> new StoredOperation(
-                                operationKey, op.requestFingerprint(), op.runId())));
+        return JdbcTransactions.read(dataSource, "find operation",
+                c -> runDao.findOperation(c, sessionKey, lookupKey)
+                        .map(op -> new StoredOperation(operationKey, op.requestFingerprint(), op.runId())));
     }
 
-    /** Lists durable runs belonging to one session in deterministic creation order. */
     @Override
     public List<StoredRun> listRuns(SessionKey sessionKey) {
         Objects.requireNonNull(sessionKey, "sessionKey");
-        return JdbcTransactions.read(
-                dataSource, "list runs", connection -> runDao.listRuns(connection, sessionKey));
+        return JdbcTransactions.read(dataSource, "list runs", c -> runDao.listRuns(c, sessionKey));
     }
 
-    /** Lists child runs spawned by {@code parentRun} in deterministic creation order. */
     @Override
     public List<StoredRun> findChildren(RunKey parentRun) {
         Objects.requireNonNull(parentRun, "parentRun");
-        return JdbcTransactions.read(
-                dataSource, "find child runs", connection -> runDao.findChildren(connection, parentRun));
+        return JdbcTransactions.read(dataSource, "find child runs", c -> runDao.findChildren(c, parentRun));
     }
 
-    /** Finds the latest durable checkpoint for {@code runKey}, if present. */
     @Override
     public Optional<RunCheckpoint> findCheckpoint(RunKey runKey) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource, "find checkpoint", connection -> checkpointDao.find(connection, runKey));
+        return JdbcTransactions.read(dataSource, "find checkpoint", c -> checkpointDao.find(c, runKey));
     }
 
-    /** Lists frozen tool intents for one batch in original call order. */
     @Override
     public List<ToolIntent> findIntents(RunKey runKey, String batchId) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(batchId, "batchId");
-        return JdbcTransactions.read(
-                dataSource,
-                "find tool intents",
-                connection -> intentDao.findBatch(connection, runKey, batchId));
+        return JdbcTransactions.read(dataSource, "find tool intents",
+                c -> intentDao.findBatch(c, runKey, batchId));
     }
 
-    /** Lists all tool intents persisted for {@code runKey}. */
     @Override
     public List<ToolIntent> findAllIntents(RunKey runKey) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource,
-                "find all tool intents",
-                connection -> intentDao.findAllForRun(connection, runKey));
+        return JdbcTransactions.read(dataSource, "find all tool intents",
+                c -> intentDao.findAllForRun(c, runKey));
     }
 
-    /** Scans recoverable runs ordered deterministically by composite {@link RecoveryCursor}. */
     @Override
     public List<StoredRun> findRecoverable(Instant now, int limit, RecoveryCursor after) {
         Objects.requireNonNull(now, "now");
-        return JdbcTransactions.read(
-                dataSource,
-                "find recoverable runs",
-                connection -> runDao.findRecoverable(connection, now, limit, after));
+        return JdbcTransactions.read(dataSource, "find recoverable runs",
+                c -> runDao.findRecoverable(c, now, limit, after));
     }
 
-    /**
-     * Atomically locks the parent session boundary, checks durable active-child capacity, and
-     * publishes the prepared child aggregate inside one transaction.
-     */
     @Override
     public Optional<CommitResult> admitChildRun(ChildRunAdmission admission) {
         Objects.requireNonNull(admission, "admission");
         return attachmentDao.runWithCompensation(() ->
-                JdbcTransactions.execute(dataSource, "admit child run", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            SessionKey parentKey = admission.parentKey();
+                JdbcTransactions.execute(dataSource, "admit child run", c -> {
+            boolean forUpdate = supportsForUpdate(c);
             SessionKey childKey = admission.childKey();
-            SessionSnapshot existingChild = lockParentAndChild(
-                    connection, parentKey, childKey, forUpdate);
+            SessionSnapshot existingChild = lockParentAndChild(c, admission.parentKey(), childKey, forUpdate);
             if (existingChild != null) {
                 Optional<JdbcRunDao.OperationBinding> op =
-                        runDao.findOperation(connection, childKey, admission.operationKey());
-                if (op.isPresent()
-                        && op.get().requestFingerprint().equals(admission.requestFingerprint())) {
+                        runDao.findOperation(c, childKey, admission.operationKey());
+                if (op.isPresent() && op.get().requestFingerprint().equals(admission.requestFingerprint())) {
                     return Optional.of(commitExecutor.replayOperation(
-                            connection,
-                            existingChild,
-                            admission.operationKey(),
-                            admission.requestFingerprint(),
-                            op.get()));
+                            c, existingChild, admission.operationKey(), admission.requestFingerprint(), op.get()));
                 }
-                throw new SessionConflictException(
-                        childKey.sessionId(), 0L, existingChild.version());
+                throw new SessionConflictException(childKey.sessionId(), 0L, existingChild.version());
             }
-
-            StoredRun parentRun = runDao.lockRun(connection, admission.parentRun(), forUpdate)
-                    .map(JdbcRunDao.RunRecord::run)
-                    .orElse(null);
-            RunTransitionRules.verifyParentForChildAdmission(
-                    parentRun, JdbcTransactions.nowMillis(clock));
-            int activeChildren = runDao.countActiveChildren(connection, admission.parentRun());
-            if (activeChildren >= admission.maxConcurrentChildren()) {
+            StoredRun parentRun = runDao.lockRun(c, admission.parentRun(), forUpdate)
+                    .map(JdbcRunDao.RunRecord::run).orElse(null);
+            RunTransitionRules.verifyParentForChildAdmission(parentRun, nowMillis());
+            if (runDao.countActiveChildren(c, admission.parentRun()) >= admission.maxConcurrentChildren()) {
                 return Optional.empty();
             }
-
             SessionSnapshot target = admission.snapshot();
             SessionSnapshot initialHeader = new SessionSnapshot(
-                    childKey,
-                    0L,
-                    null,
-                    null,
-                    target.title(),
-                    target.metadata(),
-                    target.createdAt(),
-                    target.createdAt(),
-                    null);
+                    childKey, 0L, null, null, target.title(), target.metadata(),
+                    target.createdAt(), target.createdAt(), null);
             List<SessionEntry> validatedEntries = entryDao.validateEntries(
-                    connection,
-                    initialHeader,
-                    0L,
-                    null,
-                    admission.initialBatch().entries());
+                    c, initialHeader, 0L, null, admission.initialBatch().entries());
             SessionSnapshot updatedHeader = JdbcSessionDao.applyEntriesAndSlot(
                     initialHeader, validatedEntries, admission.initialRun().runId(), target.updatedAt());
             if (!updatedHeader.equals(target)) {
-                throw JaException.protocolError(
-                        "Prepared child snapshot does not match its entry chain");
+                throw JaException.protocolError("Prepared child snapshot does not match its entry chain");
             }
             try {
-                sessionDao.insert(connection, target);
+                sessionDao.insert(c, target);
             } catch (SQLException error) {
                 if (JdbcValues.isDuplicateKey(error)) {
                     throw new SessionConflictException(childKey.sessionId(), 0L, 0L);
                 }
                 throw error;
             }
-            entryDao.insertEntries(connection, childKey, validatedEntries);
-            attachmentDao.validateAndInsert(
-                    connection,
-                    childKey,
-                    validatedEntries,
-                    admission.initialBatch().attachments(),
-                    target.updatedAt());
-            StoredRun childRun = admission.initialRun();
-            runDao.insertRun(connection, childRun);
-            runDao.insertOperation(
-                    connection,
-                    childKey,
-                    admission.operationKey(),
-                    admission.requestFingerprint(),
-                    childRun.runId(),
-                    target.updatedAt());
-            checkpointDao.upsert(connection, admission.initialCheckpoint(), target.updatedAt());
-            JdbcJournalDao.AppendResult journal = journalDao.append(
-                    connection, childRun.key(), admission.events(), target.updatedAt());
-            return Optional.of(new CommitResult(
-                    target,
-                    childRun,
-                    admission.initialCheckpoint(),
-                    journal.highWatermark(),
-                    journal.appendedEvents(),
-                    false));
+            return Optional.of(persistAdmittedRun(
+                    c, childKey, target, validatedEntries, admission.initialBatch(),
+                    admission.initialRun(), admission.operationKey(), admission.requestFingerprint(),
+                    admission.initialCheckpoint(), admission.events(), target.updatedAt()));
         }));
     }
 
-    /** Finds the run's currently open ({@code OPEN} or {@code READY}) suspension batch, if any. */
     @Override
     public Optional<SuspensionBatch> findOpen(RunKey runKey) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource,
-                "find open suspension",
-                connection -> suspensionDao.findOpen(connection, runKey, false));
+        return JdbcTransactions.read(dataSource, "find open suspension",
+                c -> suspensionDao.findOpen(c, runKey, false));
     }
 
-    /** Finds one suspension batch by run and batch identity in any lifecycle state. */
     @Override
     public Optional<SuspensionBatch> findBatch(RunKey runKey, String batchId) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(batchId, "batchId");
-        return JdbcTransactions.read(
-                dataSource,
-                "find suspension batch",
-                connection -> suspensionDao.findBatch(connection, runKey, batchId, false));
+        return JdbcTransactions.read(dataSource, "find suspension batch",
+                c -> suspensionDao.findBatch(c, runKey, batchId, false));
     }
 
-    /** Atomically records one submission or clock-driven expiry against {@code batchId}. */
     @Override
     public SuspensionSubmitResult submit(
             RunKey runKey, String batchId, SuspensionSubmission submission, Instant now) {
@@ -848,77 +569,54 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(batchId, "batchId");
         Objects.requireNonNull(submission, "submission");
         Objects.requireNonNull(now, "now");
-        return JdbcTransactions.execute(dataSource, "submit suspension answer", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
-            runDao.lockRun(connection, runKey, forUpdate)
-                    .orElseThrow(() -> JaException.suspensionConflict(
-                            "Unknown suspension run: " + runKey.runId()));
-            return suspensionDao.submit(connection, runKey, batchId, submission, now, forUpdate);
+        return JdbcTransactions.execute(dataSource, "submit suspension answer", c -> {
+            boolean forUpdate = supportsForUpdate(c);
+            sessionDao.requireSession(c, runKey.sessionKey(), forUpdate);
+            runDao.lockRun(c, runKey, forUpdate)
+                    .orElseThrow(() -> JaException.suspensionConflict("Unknown suspension run: " + runKey.runId()));
+            return suspensionDao.submit(c, runKey, batchId, submission, now, forUpdate);
         });
     }
 
-    /** Atomically cancels an open ({@code OPEN} or {@code READY}) suspension batch for {@code runKey}. */
     @Override
-    public Optional<SuspensionBatch> cancelOpen(
-            RunKey runKey, String actor, String reason, Instant now) {
+    public Optional<SuspensionBatch> cancelOpen(RunKey runKey, String actor, String reason, Instant now) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(now, "now");
         Instant timestamp = now.truncatedTo(ChronoUnit.MILLIS);
-        return JdbcTransactions.execute(dataSource, "cancel open suspension", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate).isEmpty()) {
+        return JdbcTransactions.execute(dataSource, "cancel open suspension", c -> {
+            boolean forUpdate = supportsForUpdate(c);
+            if (sessionDao.lock(c, runKey.sessionKey(), forUpdate).isEmpty()
+                    || runDao.lockRun(c, runKey, forUpdate).isEmpty()) {
                 return Optional.empty();
             }
-            if (runDao.lockRun(connection, runKey, forUpdate).isEmpty()) {
-                return Optional.empty();
-            }
-            Optional<SuspensionBatch> open = suspensionDao.findOpen(connection, runKey, forUpdate);
+            Optional<SuspensionBatch> open = suspensionDao.findOpen(c, runKey, forUpdate);
             if (open.isEmpty()) {
                 return Optional.empty();
             }
-            return Optional.of(suspensionDao.cancelBatch(connection, open.get(), actor, timestamp));
+            return Optional.of(suspensionDao.cancelBatch(c, open.get(), actor, timestamp));
         });
     }
 
-    /** Scans expired pending suspension items ordered deterministically by composite {@link DueSuspensionCursor}. */
     @Override
     public List<DueSuspension> findDue(Instant now, int limit, DueSuspensionCursor after) {
         Objects.requireNonNull(now, "now");
-        return JdbcTransactions.read(
-                dataSource,
-                "find due suspensions",
-                connection -> suspensionDao.findDue(connection, now, limit, after));
+        return JdbcTransactions.read(dataSource, "find due suspensions",
+                c -> suspensionDao.findDue(c, now, limit, after));
     }
 
-    /**
-     * Scans pending items of {@code kind} inside {@code OPEN} batches via the
-     * {@code idx_ja_suspension_item_kind_state} composite index without scanning {@code ja_session}.
-     */
     @Override
-    public List<DueSuspension> findOpenByKind(
-            SuspensionKind kind, int limit, DueSuspensionCursor after) {
+    public List<DueSuspension> findOpenByKind(SuspensionKind kind, int limit, DueSuspensionCursor after) {
         Objects.requireNonNull(kind, "kind");
-        return JdbcTransactions.read(
-                dataSource,
-                "find open suspensions by kind",
-                connection -> suspensionDao.findOpenByKind(connection, kind, limit, after));
+        return JdbcTransactions.read(dataSource, "find open suspensions by kind",
+                c -> suspensionDao.findOpenByKind(c, kind, limit, after));
     }
 
-    /** Enqueues a durable per-run command idempotently by {@code (runKey, operationKey)}. */
     @Override
     public RunCommandAck enqueueCommand(RunCommand command) {
         Objects.requireNonNull(command, "command");
-        return JdbcTransactions.execute(dataSource, "enqueue run command", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            RunKey runKey = command.runKey();
-            SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
-            StoredRun run = runDao.lockRun(connection, runKey, forUpdate)
-                    .orElseThrow(() -> new SessionConflictException(
-                            session.sessionId(), "Unknown run: " + runKey.runId()))
-                    .run();
-            Optional<RunCommand> existing =
-                    commandDao.findByOperationKey(connection, runKey, command.operationKey());
+        return withLockedRun("enqueue run command", command.runKey(), (c, session, record, forUpdate) -> {
+            StoredRun run = record.run();
+            Optional<RunCommand> existing = commandDao.findByOperationKey(c, command.runKey(), command.operationKey());
             if (existing.isPresent()) {
                 RunCommand prior = existing.get();
                 if (prior.kind() == command.kind()
@@ -933,31 +631,24 @@ public final class JdbcAgentStore implements AgentStore {
                                 + "' was already bound with a different command payload");
             }
             if ((command.kind() == RunCommandKind.STEER || command.kind() == RunCommandKind.FOLLOW_UP)
-                    && (run.state().isTerminal()
-                            || run.isCancelRequested()
-                            || run.state() == RunState.SUSPENDED
-                            || run.state() == RunState.OUTCOME_UNKNOWN)) {
+                    && (run.state().isTerminal() || run.isCancelRequested()
+                            || run.state() == RunState.SUSPENDED || run.state() == RunState.OUTCOME_UNKNOWN)) {
                 throw new SessionConflictException(
                         session.sessionId(),
                         "Cannot enqueue " + command.kind() + " command for run in state "
-                                + run.effectiveState() + ": " + runKey.runId());
+                                + run.effectiveState() + ": " + command.runKey().runId());
             }
-            RunCommand stored = commandDao.insert(connection, command);
-            return new RunCommandAck(stored, false, run.state());
+            return new RunCommandAck(commandDao.insert(c, command), false, run.state());
         });
     }
 
-    /** Lists unconsumed commands for {@code runKey} in deterministic creation order. */
     @Override
     public List<RunCommand> pollPendingCommands(RunKey runKey, RunCommandKind kind, int limit) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource,
-                "poll pending run commands",
-                connection -> commandDao.pollPending(connection, runKey, kind, limit));
+        return JdbcTransactions.read(dataSource, "poll pending run commands",
+                c -> commandDao.pollPending(c, runKey, kind, limit));
     }
 
-    /** Marks the supplied command IDs consumed under an active verified execution fence. */
     @Override
     public void markCommandsConsumed(
             RunKey runKey, ExecutionFence fence, List<String> commandIds, Instant now) {
@@ -968,92 +659,60 @@ public final class JdbcAgentStore implements AgentStore {
         if (commandIds.isEmpty()) {
             return;
         }
-        JdbcTransactions.execute(dataSource, "mark run commands consumed", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            SessionSnapshot session = sessionDao.requireSession(connection, runKey.sessionKey(), forUpdate);
-            StoredRun run = runDao.lockRun(connection, runKey, forUpdate)
-                    .orElseThrow(() -> new SessionConflictException(
-                            session.sessionId(), "Unknown run: " + runKey.runId()))
-                    .run();
-            RunTransitionRules.verifyActiveFence(session, run, fence, now);
-            commandDao.markConsumed(connection, runKey, commandIds, now);
+        withLockedRun("mark run commands consumed", runKey, (c, session, record, forUpdate) -> {
+            RunTransitionRules.verifyActiveFence(session, record.run(), fence, now);
+            commandDao.markConsumed(c, runKey, commandIds, now);
             return null;
         });
     }
 
-    /** Reads up to {@code limit} milestone journal events strictly after {@code afterCursor}. */
     @Override
     public List<JournalEvent> readAfter(RunKey runKey, long afterCursor, int limit) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource,
-                "read journal events",
-                connection -> journalDao.readAfter(connection, runKey, afterCursor, limit));
+        return JdbcTransactions.read(dataSource, "read journal events",
+                c -> journalDao.readAfter(c, runKey, afterCursor, limit));
     }
 
-    /** Returns the highest committed journal cursor for {@code runKey}, or {@code 0L} when absent. */
     @Override
     public long highWatermark(RunKey runKey) {
         Objects.requireNonNull(runKey, "runKey");
-        return JdbcTransactions.read(
-                dataSource,
-                "read journal watermark",
-                connection -> journalDao.highWatermark(connection, runKey));
+        return JdbcTransactions.read(dataSource, "read journal watermark",
+                c -> journalDao.highWatermark(c, runKey));
     }
 
-    /** Returns the latest persisted {@link StoredRun} snapshot for reconnect reconciliation. */
     @Override
     public Optional<StoredRun> snapshot(RunKey runKey) {
         return findRun(runKey);
     }
 
-    /** Lists all sessions within one tenant/user partition using bounded pagination. */
     @Override
     public List<SessionSnapshot> listSessions(String tenantId, String userId, int limit, int offset) {
-        return JdbcTransactions.read(
-                dataSource,
-                "list sessions",
-                connection -> maintenanceDao.listSessions(connection, tenantId, userId, limit, offset));
+        return JdbcTransactions.read(dataSource, "list sessions",
+                c -> maintenanceDao.listSessions(c, tenantId, userId, limit, offset));
     }
 
-    /** Lists all sessions across every partition using bounded pagination. */
     @Override
     public List<SessionSnapshot> listAllSessions(int limit, int offset) {
-        return JdbcTransactions.read(
-                dataSource,
-                "list all sessions",
-                connection -> maintenanceDao.listAllSessions(connection, limit, offset));
+        return JdbcTransactions.read(dataSource, "list all sessions",
+                c -> maintenanceDao.listAllSessions(c, limit, offset));
     }
 
-    /** Marks an idle session as archived at {@code now}; rejects busy or unknown-outcome sessions. */
     @Override
     public SessionSnapshot archive(SessionKey key, Instant now) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(now, "now");
-        return JdbcTransactions.execute(dataSource, "archive session", connection -> {
-            boolean forUpdate = supportsForUpdate(connection);
-            SessionSnapshot session = sessionDao.requireSession(connection, key, forUpdate);
-            ensureIdleForMaintenance(connection, session);
-            return sessionDao.archiveHeader(connection, session, now);
+        return JdbcTransactions.execute(dataSource, "archive session", c -> {
+            SessionSnapshot session = sessionDao.requireSession(c, key, supportsForUpdate(c));
+            ensureIdleForMaintenance(c, session);
+            return sessionDao.archiveHeader(c, session, now);
         });
     }
 
-    /** Permanently deletes an idle or archived session and all dependent records. */
     @Override
     public void purge(SessionKey key) {
         delete(key);
     }
 
-    /**
-     * Safely purges up to {@code batchSize} archived sessions whose {@code archived_at_ms} is
-     * strictly before {@code cutoff}.
-     *
-     * <p>Each page locks candidates in canonical {@link #SESSION_KEY_ORDER} inside its own bounded
-     * transaction (eliminating cross-page AB-BA deadlocks with
-     * {@link #admitChildRun(ChildRunAdmission)}), evaluates and deletes eligible rows in original
-     * cursor order up to the remaining budget, advances the cursor strictly to the last inspected
-     * entry, and deletes external blobs post-commit.
-     */
     @Override
     public RetentionBatchResult purgeArchivedSessionsBefore(Instant cutoff, int batchSize) {
         Objects.requireNonNull(cutoff, "cutoff");
@@ -1074,10 +733,8 @@ public final class JdbcAgentStore implements AgentStore {
                     JdbcMaintenanceDao.MAX_RETENTION_PAGE_SIZE);
             JdbcMaintenanceDao.ArchivedSessionCursor pageCursor = cursor;
             List<JdbcMaintenanceDao.ArchivedSessionCursor> page = JdbcTransactions.read(
-                    dataSource,
-                    "scan archived sessions",
-                    connection -> maintenanceDao.findArchivedSessionsPage(
-                            connection, cutoff, pageCursor, pageSize));
+                    dataSource, "scan archived sessions",
+                    c -> maintenanceDao.findArchivedSessionsPage(c, cutoff, pageCursor, pageSize));
             if (page.isEmpty()) {
                 break;
             }
@@ -1087,24 +744,14 @@ public final class JdbcAgentStore implements AgentStore {
             }
             lockOrder.sort(SESSION_KEY_ORDER);
             JdbcMaintenanceDao.PurgeOutcome outcome = JdbcTransactions.execute(
-                    dataSource,
-                    "purge archived session batch",
-                    connection -> maintenanceDao.purgeCandidatePage(
-                            connection,
-                            cutoff,
-                            page,
-                            lockOrder,
-                            remaining,
-                            supportsForUpdate(connection),
-                            runDao,
-                            suspensionDao,
-                            intentDao));
+                    dataSource, "purge archived session batch",
+                    c -> maintenanceDao.purgeCandidatePage(
+                            c, cutoff, page, lockOrder, remaining, supportsForUpdate(c),
+                            runDao, suspensionDao, intentDao));
             inspected += outcome.result().inspected();
             purged += outcome.result().purged();
             skipped += outcome.result().skipped();
-            for (SessionKey purgedKey : outcome.purgedSessions()) {
-                deleteSessionBlobsBestEffort(purgedKey);
-            }
+            outcome.purgedSessions().forEach(this::deleteSessionBlobsBestEffort);
             JdbcMaintenanceDao.ArchivedSessionCursor lastInspected = outcome.lastInspected();
             if (lastInspected == null || (cursor != null && cursor.equals(lastInspected))) {
                 break;
@@ -1118,7 +765,59 @@ public final class JdbcAgentStore implements AgentStore {
         return new RetentionBatchResult(inspected, purged, skipped);
     }
 
-    /** Detects and caches the relational dialect once per store instance to avoid per-tx metadata RPCs. */
+    private <T> T withLockedRun(String action, RunKey runKey, LockedRunWork<T> work) {
+        return JdbcTransactions.execute(dataSource, action, c -> {
+            boolean forUpdate = supportsForUpdate(c);
+            SessionSnapshot session = sessionDao.requireSession(c, runKey.sessionKey(), forUpdate);
+            JdbcRunDao.RunRecord record = runDao.lockRun(c, runKey, forUpdate)
+                    .orElseThrow(() -> new SessionConflictException(
+                            session.sessionId(), "Unknown run: " + runKey.runId()));
+            return work.run(c, session, record, forUpdate);
+        });
+    }
+
+    private CommitResult persistAdmittedRun(
+            Connection c, SessionKey sessionKey, SessionSnapshot updatedSession,
+            List<SessionEntry> entries, EntryBatch batch, StoredRun run, String operationKey,
+            String requestFingerprint, RunCheckpoint checkpoint, List<JournalEventDraft> events,
+            Instant now) throws SQLException {
+        entryDao.insertEntries(c, sessionKey, entries);
+        attachmentDao.validateAndInsert(c, sessionKey, entries, batch.attachments(), now);
+        runDao.insertRun(c, run);
+        runDao.insertOperation(c, sessionKey, operationKey, requestFingerprint, run.runId(), now);
+        checkpointDao.upsert(c, checkpoint, now);
+        JdbcJournalDao.AppendResult journal = journalDao.append(c, run.key(), events, now);
+        return new CommitResult(
+                updatedSession, run, checkpoint, journal.highWatermark(), journal.appendedEvents(), false);
+    }
+
+    private RenewResult evaluateRenewRow(
+            RunKey runKey, ExecutionFence fence, Instant newLeaseUntil, Instant now,
+            ResultSet rows) throws SQLException {
+        RunState state = RunState.valueOf(rows.getString("run_state"));
+        long rawGeneration = rows.getLong("generation");
+        ExecutionFence persisted = JdbcValues.readFence(rows, rawGeneration);
+        if (state.isTerminal()
+                || persisted == null
+                || !persisted.matches(fence.ownerId(), fence.generation())
+                || persisted.isExpiredAt(now)) {
+            return RenewResult.fenceLost();
+        }
+        ExecutionFence renewed = new ExecutionFence(
+                persisted.ownerId(), persisted.generation(), newLeaseUntil.truncatedTo(ChronoUnit.MILLIS));
+        CancellationIntent cancellation = JdbcValues.readCancellation(rows, codec);
+        boolean cancelRequested = cancellation != null || state == RunState.CANCEL_REQUESTED;
+        if (cancelRequested && cancellation == null) {
+            throw JaException.protocolError(
+                    "Run '" + runKey.runId() + "' is in CANCEL_REQUESTED state without a durable CancellationIntent");
+        }
+        return cancelRequested ? RenewResult.cancelRequested(renewed, cancellation) : RenewResult.renewed(renewed);
+    }
+
+    private Instant nowMillis() {
+        return JdbcTransactions.nowMillis(clock);
+    }
+
     private JdbcDialect dialect(Connection connection) throws SQLException {
         JdbcDialect dialect = cachedDialect;
         if (dialect == null) {
@@ -1128,12 +827,10 @@ public final class JdbcAgentStore implements AgentStore {
         return dialect;
     }
 
-    /** Reports whether this store's dialect supports {@code SELECT ... FOR UPDATE} row locks. */
     private boolean supportsForUpdate(Connection connection) throws SQLException {
         return JdbcTransactions.supportsForUpdate(dialect(connection));
     }
 
-    /** Deletes external blobs for a session strictly after its DB deletion has committed. */
     private void deleteSessionBlobsBestEffort(SessionKey key) {
         try {
             blobStore.deleteSession(key);
@@ -1146,16 +843,12 @@ public final class JdbcAgentStore implements AgentStore {
     }
 
     private SessionSnapshot lockParentAndChild(
-            Connection connection,
-            SessionKey parentKey,
-            SessionKey childKey,
-            boolean forUpdate) throws SQLException {
+            Connection connection, SessionKey parentKey, SessionKey childKey, boolean forUpdate)
+            throws SQLException {
         int order = SESSION_KEY_ORDER.compare(parentKey, childKey);
         if (order <= 0) {
             sessionDao.requireSession(connection, parentKey, forUpdate);
-            return order == 0
-                    ? null
-                    : sessionDao.lock(connection, childKey, forUpdate).orElse(null);
+            return order == 0 ? null : sessionDao.lock(connection, childKey, forUpdate).orElse(null);
         }
         SessionSnapshot child = sessionDao.lock(connection, childKey, forUpdate).orElse(null);
         sessionDao.requireSession(connection, parentKey, forUpdate);
@@ -1164,8 +857,7 @@ public final class JdbcAgentStore implements AgentStore {
 
     private void ensureNotBusyForHeaderMutation(Connection connection, SessionSnapshot session)
             throws SQLException {
-        if (session.activeRunId() != null
-                || suspensionDao.hasNonTerminalSuspension(connection, session.key())) {
+        if (session.activeRunId() != null || suspensionDao.hasNonTerminalSuspension(connection, session.key())) {
             throw new SessionBusyException(session.sessionId());
         }
     }
@@ -1175,5 +867,11 @@ public final class JdbcAgentStore implements AgentStore {
         if (session.activeRunId() != null || runDao.hasNonTerminalRun(connection, session.key())) {
             throw new SessionBusyException(session.sessionId());
         }
+    }
+
+    @FunctionalInterface
+    private interface LockedRunWork<T> {
+        T run(Connection connection, SessionSnapshot session, JdbcRunDao.RunRecord record, boolean forUpdate)
+                throws SQLException;
     }
 }

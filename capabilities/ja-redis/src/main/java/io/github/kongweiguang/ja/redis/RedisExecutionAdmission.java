@@ -33,9 +33,8 @@ import redis.clients.jedis.JedisPool;
  *
  * <p>Permits are always acquired narrow-scope-first ({@code tenant -> global} for runs and
  * {@code per-run -> global} for tools) so saturated tenants or runs cannot hoard global capacity.
- * A single daemon scheduler renews active leases so crashed nodes expire automatically without
- * leaking cluster-wide permits. A {@link ReentrantReadWriteLock} fences {@link #close()} against
- * in-flight bridge operations so owned pools cannot be closed mid-call.
+ * A single daemon scheduler renews active leases, and a {@link ReentrantReadWriteLock} fences
+ * {@link #close()} against in-flight bridge calls.
  *
  * @author kongweiguang
  */
@@ -63,59 +62,27 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     private final ScheduledThreadPoolExecutor renewScheduler;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    /**
-     * Creates a distributed admission controller owning its internally created {@link JedisPool}.
-     *
-     * @param options validated Redis connection, prefix, and lease settings
-     * @param policy concurrency limits and wait timeout
-     */
     public RedisExecutionAdmission(RedisOptions options, ExecutionAdmissionPolicy policy) {
         this(options, policy, OperationalMetrics.noop());
     }
 
-    /**
-     * Creates a distributed admission controller owning its internally created {@link JedisPool}
-     * and reporting admission wait metrics.
-     *
-     * @param options validated Redis connection, prefix, and lease settings
-     * @param policy concurrency limits and wait timeout
-     * @param operationalMetrics optional metrics sink; {@code null} falls back to no-op
-     */
     public RedisExecutionAdmission(
             RedisOptions options,
             ExecutionAdmissionPolicy policy,
             OperationalMetrics operationalMetrics) {
         this(
-                new JedisAdmissionBridge(
-                        Objects.requireNonNull(options, "options").createPool(),
-                        true),
+                new JedisAdmissionBridge(Objects.requireNonNull(options, "options").createPool(), true),
                 options,
                 policy,
                 operationalMetrics,
                 defaultNodeId());
     }
 
-    /**
-     * Creates a distributed admission controller sharing a caller-owned {@link JedisPool}.
-     *
-     * @param jedisPool caller-managed Jedis pool (never closed by {@link #close()})
-     * @param options validated Redis prefix and lease settings
-     * @param policy concurrency limits and wait timeout
-     */
     public RedisExecutionAdmission(
             JedisPool jedisPool, RedisOptions options, ExecutionAdmissionPolicy policy) {
         this(jedisPool, options, policy, OperationalMetrics.noop());
     }
 
-    /**
-     * Creates a distributed admission controller sharing a caller-owned {@link JedisPool} and
-     * reporting admission wait metrics.
-     *
-     * @param jedisPool caller-managed Jedis pool (never closed by {@link #close()})
-     * @param options validated Redis prefix and lease settings
-     * @param policy concurrency limits and wait timeout
-     * @param operationalMetrics optional metrics sink; {@code null} falls back to no-op
-     */
     public RedisExecutionAdmission(
             JedisPool jedisPool,
             RedisOptions options,
@@ -139,9 +106,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
         this.bridge = Objects.requireNonNull(bridge, "bridge");
         this.options = Objects.requireNonNull(options, "options");
         this.policy = Objects.requireNonNull(policy, "policy");
-        this.operationalMetrics = operationalMetrics == null
-                ? OperationalMetrics.noop()
-                : operationalMetrics;
+        this.operationalMetrics = operationalMetrics == null ? OperationalMetrics.noop() : operationalMetrics;
         this.nodeId = requireNonBlank(nodeId, "nodeId");
         this.permitTtlMs = Math.max(1L, options.permitTtl().toMillis());
         this.pexpireMs = saturatingAdd(permitTtlMs, PEXPIRE_GRACE_MS);
@@ -150,26 +115,19 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
         this.renewScheduler = new ScheduledThreadPoolExecutor(1, runnable -> {
             Thread thread = new Thread(runnable);
             thread.setDaemon(true);
-            thread.setName(
-                    "ja-redis-admission-renew-"
-                            + Integer.toHexString(System.identityHashCode(this)));
+            thread.setName("ja-redis-admission-renew-" + Integer.toHexString(System.identityHashCode(this)));
             return thread;
         });
         this.renewScheduler.setRemoveOnCancelPolicy(true);
         this.renewScheduler.scheduleAtFixedRate(
-                this::renewActiveLeasesSafely,
-                renewIntervalMs,
-                renewIntervalMs,
-                TimeUnit.MILLISECONDS);
+                this::renewActiveLeasesSafely, renewIntervalMs, renewIntervalMs, TimeUnit.MILLISECONDS);
     }
 
-    /** Returns the admission policy enforced by this controller. */
     @Override
     public ExecutionAdmissionPolicy policy() {
         return policy;
     }
 
-    /** Acquires both tenant-scoped and global run execution permits. */
     @Override
     public AdmissionPermit acquireRun(String tenantId, CancellationToken cancellation) {
         return acquireRun(tenantId, cancellation, null);
@@ -180,103 +138,57 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
      * {@link ExecutionAdmissionPolicy#acquireTimeout()} and {@code maxWait}.
      */
     @Override
-    public AdmissionPermit acquireRun(
-            String tenantId, CancellationToken cancellation, Duration maxWait) {
+    public AdmissionPermit acquireRun(String tenantId, CancellationToken cancellation, Duration maxWait) {
         validateTenantId(tenantId);
         if (maxWait != null && (maxWait.isZero() || maxWait.isNegative())) {
             recordAdmissionWaitQuietly(Duration.ZERO, false);
-            throw JaException.budgetExceeded(
-                    "Budget deadline exceeded while waiting for run admission permit");
+            throw JaException.budgetExceeded("Budget deadline exceeded while waiting for run admission permit");
         }
         if (closed.get()) {
             recordAdmissionWaitQuietly(Duration.ZERO, false);
             throw JaException.executionRejected("RedisExecutionAdmission is closed");
         }
-        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
-        Duration policyTimeout = policy.acquireTimeout();
-        boolean callerBound = maxWait != null && maxWait.compareTo(policyTimeout) <= 0;
-        Duration effectiveTimeout = callerBound ? maxWait : policyTimeout;
         long startNanos = System.nanoTime();
-        long deadlineNanos = computeDeadlineNanos(effectiveTimeout);
-
-        String tenantKey = RedisKeyLayout.tenantRunsKey(options.keyPrefix(), tenantId);
-        String globalKey = RedisKeyLayout.globalRunsKey(options.keyPrefix());
-        String member = newMemberId();
-        ActiveLease tenantLease = new ActiveLease(tenantKey, member, permitTtlMs, pexpireMs);
-        ActiveLease globalLease = new ActiveLease(globalKey, member, permitTtlMs, pexpireMs);
-
-        boolean tenantAcquired = false;
         boolean admitted = false;
         try {
-            acquireLease(
-                    tenantLease,
+            AdmissionPermit permit = acquirePair(
+                    tenantId,
+                    RedisKeyLayout.tenantRunsKey(options.keyPrefix(), tenantId),
                     policy.maxTenantConcurrentRuns(),
-                    token,
-                    deadlineNanos,
                     "tenant run",
-                    callerBound,
-                    false,
-                    false,
-                    () -> incrementCount(activeTenantCounts, tenantId));
-            tenantAcquired = true;
-
-            acquireLease(
-                    globalLease,
+                    RedisKeyLayout.globalRunsKey(options.keyPrefix()),
                     policy.maxGlobalConcurrentRuns(),
-                    token,
-                    deadlineNanos,
                     "global run",
-                    callerBound,
-                    true,
-                    false,
-                    null);
+                    cancellation,
+                    maxWait,
+                    activeTenantCounts,
+                    localActiveRuns);
             admitted = true;
-        } catch (RuntimeException failure) {
-            if (tenantAcquired) {
-                releasePermitLease(tenantLease);
-                decrementCount(activeTenantCounts, tenantId);
-            }
-            throw failure;
+            return permit;
         } finally {
-            recordAdmissionWaitQuietly(
-                    Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos)), admitted);
+            recordAdmissionWaitQuietly(Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos)), admitted);
         }
-        return runPermit(tenantId, tenantLease, globalLease);
     }
 
     /** Attempts a non-blocking acquisition of tenant-scoped then global run permits. */
     @Override
     public Optional<AdmissionPermit> tryAcquireRun(String tenantId) {
         validateTenantId(tenantId);
-        String tenantKey = RedisKeyLayout.tenantRunsKey(options.keyPrefix(), tenantId);
-        String globalKey = RedisKeyLayout.globalRunsKey(options.keyPrefix());
         String member = newMemberId();
-        ActiveLease tenantLease = new ActiveLease(tenantKey, member, permitTtlMs, pexpireMs);
-        ActiveLease globalLease = new ActiveLease(globalKey, member, permitTtlMs, pexpireMs);
+        ActiveLease tenantLease = new ActiveLease(
+                RedisKeyLayout.tenantRunsKey(options.keyPrefix(), tenantId), member, permitTtlMs, pexpireMs);
+        ActiveLease globalLease = new ActiveLease(
+                RedisKeyLayout.globalRunsKey(options.keyPrefix()), member, permitTtlMs, pexpireMs);
 
-        // Hold readLock across both non-blocking steps so close() cannot tear down the bridge
-        // between acquiring tenant and global permits.
+        // Hold readLock across both steps so close() cannot tear down the bridge mid-acquisition.
         lifecycleLock.readLock().lock();
         try {
-            if (closed.get()) {
-                return Optional.empty();
-            }
-            if (!bridge.tryAcquire(
-                    tenantLease.key(),
-                    tenantLease.ttlMs(),
-                    tenantLease.pexpireMs(),
-                    policy.maxTenantConcurrentRuns(),
-                    tenantLease.member())) {
+            if (closed.get() || !tryAcquireBridge(tenantLease, policy.maxTenantConcurrentRuns())) {
                 return Optional.empty();
             }
             boolean globalAcquired;
             try {
-                globalAcquired = bridge.tryAcquire(
-                        globalLease.key(),
-                        globalLease.ttlMs(),
-                        globalLease.pexpireMs(),
-                        policy.maxGlobalConcurrentRuns(),
-                        globalLease.member());
+                globalAcquired = tryAcquireBridge(globalLease, policy.maxGlobalConcurrentRuns());
             } catch (RuntimeException failure) {
                 releaseUnderReadLock(tenantLease);
                 throw failure;
@@ -289,13 +201,12 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             activeLeases.put(leaseMapKey(globalLease), globalLease);
             incrementCount(activeTenantCounts, tenantId);
             localActiveRuns.incrementAndGet();
-            return Optional.of(runPermit(tenantId, tenantLease, globalLease));
+            return Optional.of(createPermit(tenantId, tenantLease, globalLease, activeTenantCounts, localActiveRuns));
         } finally {
             lifecycleLock.readLock().unlock();
         }
     }
 
-    /** Acquires both per-run and global tool execution permits. */
     @Override
     public AdmissionPermit acquireTool(RunKey runKey, CancellationToken cancellation) {
         return acquireTool(runKey, cancellation, null);
@@ -309,121 +220,106 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     public AdmissionPermit acquireTool(
             RunKey runKey, CancellationToken cancellation, Duration remainingBudget) {
         Objects.requireNonNull(runKey, "runKey");
-        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
-        Duration timeout = policy.acquireTimeout();
-        boolean budgetBound = false;
-        if (remainingBudget != null) {
-            if (remainingBudget.isZero() || remainingBudget.isNegative()) {
-                throw JaException.budgetExceeded("Run deadline exceeded before tool admission");
-            }
-            if (remainingBudget.compareTo(timeout) <= 0) {
-                timeout = remainingBudget;
-                budgetBound = true;
-            }
+        if (remainingBudget != null && (remainingBudget.isZero() || remainingBudget.isNegative())) {
+            throw JaException.budgetExceeded("Run deadline exceeded before tool admission");
         }
         if (closed.get()) {
             throw JaException.executionRejected("RedisExecutionAdmission is closed");
         }
-        long deadlineNanos = computeDeadlineNanos(timeout);
-        String runKeyName = RedisKeyLayout.runToolsKey(options.keyPrefix(), runKey);
-        String globalKey = RedisKeyLayout.globalToolsKey(options.keyPrefix());
+        return acquirePair(
+                runKey,
+                RedisKeyLayout.runToolsKey(options.keyPrefix(), runKey),
+                policy.maxConcurrentToolsPerRun(),
+                "per-run tool",
+                RedisKeyLayout.globalToolsKey(options.keyPrefix()),
+                policy.maxGlobalConcurrentTools(),
+                "global tool",
+                cancellation,
+                remainingBudget,
+                activeRunToolCounts,
+                localActiveTools);
+    }
+
+    /** Shared narrow-scope-first acquisition used by both run and tool admission. */
+    private <K> AdmissionPermit acquirePair(
+            K scopeKey,
+            String narrowRedisKey,
+            int maxNarrow,
+            String narrowLabel,
+            String globalRedisKey,
+            int maxGlobal,
+            String globalLabel,
+            CancellationToken cancellation,
+            Duration callerTimeout,
+            ConcurrentHashMap<K, AtomicInteger> scopeCounts,
+            AtomicInteger localCounter) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
+        Duration policyTimeout = policy.acquireTimeout();
+        boolean callerBound = callerTimeout != null && callerTimeout.compareTo(policyTimeout) <= 0;
+        long deadlineNanos = computeDeadlineNanos(callerBound ? callerTimeout : policyTimeout);
         String member = newMemberId();
-        ActiveLease runToolLease = new ActiveLease(runKeyName, member, permitTtlMs, pexpireMs);
-        ActiveLease globalToolLease = new ActiveLease(globalKey, member, permitTtlMs, pexpireMs);
+        ActiveLease narrowLease = new ActiveLease(narrowRedisKey, member, permitTtlMs, pexpireMs);
+        ActiveLease globalLease = new ActiveLease(globalRedisKey, member, permitTtlMs, pexpireMs);
 
-        boolean runToolAcquired = false;
+        boolean narrowAcquired = false;
         try {
-            acquireLease(
-                    runToolLease,
-                    policy.maxConcurrentToolsPerRun(),
-                    token,
-                    deadlineNanos,
-                    "per-run tool",
-                    budgetBound,
-                    false,
-                    false,
-                    () -> incrementCount(activeRunToolCounts, runKey));
-            runToolAcquired = true;
-
-            acquireLease(
-                    globalToolLease,
-                    policy.maxGlobalConcurrentTools(),
-                    token,
-                    deadlineNanos,
-                    "global tool",
-                    budgetBound,
-                    false,
-                    true,
-                    null);
+            acquireLease(narrowLease, maxNarrow, token, deadlineNanos, narrowLabel, callerBound,
+                    null, () -> incrementCount(scopeCounts, scopeKey));
+            narrowAcquired = true;
+            acquireLease(globalLease, maxGlobal, token, deadlineNanos, globalLabel, callerBound,
+                    localCounter, null);
         } catch (RuntimeException failure) {
-            if (runToolAcquired) {
-                releasePermitLease(runToolLease);
-                decrementCount(activeRunToolCounts, runKey);
+            if (narrowAcquired) {
+                releasePermitLease(narrowLease);
+                decrementCount(scopeCounts, scopeKey);
             }
             throw failure;
         }
-        return toolPermit(runKey, runToolLease, globalToolLease);
+        return createPermit(scopeKey, narrowLease, globalLease, scopeCounts, localCounter);
     }
 
-    /** Returns the pruned count of active global run permits in Redis, or {@code 0} when closed. */
     @Override
     public int activeGlobalRuns() {
-        lifecycleLock.readLock().lock();
-        try {
-            if (closed.get()) {
-                return 0;
-            }
-            return bridge.count(RedisKeyLayout.globalRunsKey(options.keyPrefix()));
-        } finally {
-            lifecycleLock.readLock().unlock();
-        }
+        return countGlobal(RedisKeyLayout.globalRunsKey(options.keyPrefix()));
     }
 
-    /** Returns the pruned count of active global tool permits in Redis, or {@code 0} when closed. */
     @Override
     public int activeGlobalTools() {
+        return countGlobal(RedisKeyLayout.globalToolsKey(options.keyPrefix()));
+    }
+
+    private int countGlobal(String key) {
         lifecycleLock.readLock().lock();
         try {
-            if (closed.get()) {
-                return 0;
-            }
-            return bridge.count(RedisKeyLayout.globalToolsKey(options.keyPrefix()));
+            return closed.get() ? 0 : bridge.count(key);
         } finally {
             lifecycleLock.readLock().unlock();
         }
     }
 
-    /** Returns the O(1) count of run permits currently held by this JVM node. */
     @Override
     public int activeLocalRuns() {
         return Math.max(0, localActiveRuns.get());
     }
 
-    /** Returns the O(1) count of tool permits currently held by this JVM node. */
     @Override
     public int activeLocalTools() {
         return Math.max(0, localActiveTools.get());
     }
 
-    /** Returns the count of tenant keys currently tracked as holding active run permits locally. */
     @Override
     public int activeTenantSlots() {
         return activeTenantCounts.size();
     }
 
-    /** Clears local per-run tool tracking when a run reaches a terminal state with no holders. */
     @Override
     public void releaseRun(RunKey runKey) {
         if (runKey != null) {
-            activeRunToolCounts.computeIfPresent(
-                    runKey, (ignored, count) -> count.get() == 0 ? null : count);
+            activeRunToolCounts.computeIfPresent(runKey, (ignored, count) -> count.get() == 0 ? null : count);
         }
     }
 
-    /**
-     * Stops renewal, waits for in-flight bridge operations to finish under write lock, best-effort
-     * releases still-active permits, and closes owned pools.
-     */
+    /** Stops renewal, fences in-flight ops, releases held permits best-effort, and closes owned pools. */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
@@ -468,12 +364,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             for (var entry : activeLeases.entrySet()) {
                 ActiveLease lease = entry.getValue();
                 try {
-                    boolean renewed = bridge.renew(
-                            lease.key(),
-                            lease.ttlMs(),
-                            lease.pexpireMs(),
-                            lease.member());
-                    if (!renewed) {
+                    if (!bridge.renew(lease.key(), lease.ttlMs(), lease.pexpireMs(), lease.member())) {
                         activeLeases.remove(entry.getKey(), lease);
                         lease.evict();
                         LOGGER.warn(
@@ -502,13 +393,8 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     }
 
     /**
-     * Polls Redis with bounded exponential backoff and equal jitter until acquired, cancelled,
-     * closed, or deadline expires.
-     *
-     * <p>The lifecycle read lock is acquired only per Redis attempt and registration, never across
-     * {@code sleep()}, so {@link #close()} is never stalled by waiting callers. Equal jitter
-     * across {@code [backoff/2, backoff]} (5ms to 80ms cap) prevents synchronized {@code EVALSHA}
-     * thundering herds under contention while avoiding zero-length spins.
+     * Polls Redis with bounded exponential backoff and equal jitter ({@code [backoff/2, backoff]},
+     * 5ms to 80ms cap) without holding the lifecycle read lock across sleeps.
      */
     private void acquireLease(
             ActiveLease lease,
@@ -517,8 +403,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             long deadlineNanos,
             String scope,
             boolean budgetBound,
-            boolean incrementLocalRun,
-            boolean incrementLocalTool,
+            AtomicInteger localCounter,
             Runnable onRegistered) {
         boolean attempted = false;
         long backoffNanos = INITIAL_BACKOFF_NANOS;
@@ -527,21 +412,13 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                 throw JaException.cancelled(cancellationReason(cancellation, scope));
             }
             long remainingNanos = deadlineNanos - System.nanoTime();
-            // Always attempt at least once for non-budget waits so a cold-JVM or GC pause before
-            // the first poll cannot falsely time out an uncontended semaphore; already-expired
-            // run budgets still fail fast before acquiring any permit.
+            // Always try once for non-budget waits so a GC pause cannot spuriously time out an
+            // uncontended semaphore; expired run budgets still fail fast before touching Redis.
             if (remainingNanos <= 0L && (attempted || budgetBound)) {
                 throwTimeoutOrClosed(scope, budgetBound);
             }
             attempted = true;
-            if (tryAcquireAndRegister(
-                    lease,
-                    maxPermits,
-                    cancellation,
-                    scope,
-                    incrementLocalRun,
-                    incrementLocalTool,
-                    onRegistered)) {
+            if (tryAcquireAndRegister(lease, maxPermits, cancellation, scope, localCounter, onRegistered)) {
                 return;
             }
             remainingNanos = deadlineNanos - System.nanoTime();
@@ -555,16 +432,12 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw JaException.cancelled(
-                        "Interrupted while waiting for " + scope + " admission permit",
-                        interrupted);
+                        "Interrupted while waiting for " + scope + " admission permit", interrupted);
             }
         }
     }
 
-    /**
-     * Computes an equal-jittered sleep duration in {@code [backoff/2, backoff]} clamped to
-     * {@code remainingNanos} so contending callers disperse Redis polls without oversleeping.
-     */
+    /** Computes equal-jittered backoff in {@code [backoff/2, backoff]} clamped to {@code remainingNanos}. */
     static long computeBackoffSleepNanos(long backoffNanos, long remainingNanos) {
         if (remainingNanos <= 0L) {
             return 0L;
@@ -574,11 +447,9 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
         if (half == 0L) {
             return Math.min(remainingNanos, bounded);
         }
-        long jitter = ThreadLocalRandom.current().nextLong(bounded - half + 1L);
-        return Math.min(remainingNanos, half + jitter);
+        return Math.min(remainingNanos, half + ThreadLocalRandom.current().nextLong(bounded - half + 1L));
     }
 
-    /** Throws the appropriate closed, budget-exceeded, or admission-timeout error. */
     private void throwTimeoutOrClosed(String scope, boolean budgetBound) {
         if (closed.get()) {
             throw JaException.executionRejected("RedisExecutionAdmission is closed");
@@ -587,8 +458,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             throw JaException.budgetExceeded(
                     "Budget deadline exceeded while waiting for " + scope + " admission permit");
         }
-        throw JaException.executionRejected(
-                "Timed out waiting for " + scope + " admission permit");
+        throw JaException.executionRejected("Timed out waiting for " + scope + " admission permit");
     }
 
     private boolean tryAcquireAndRegister(
@@ -596,16 +466,14 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             int maxPermits,
             CancellationToken cancellation,
             String scope,
-            boolean incrementLocalRun,
-            boolean incrementLocalTool,
+            AtomicInteger localCounter,
             Runnable onRegistered) {
         lifecycleLock.readLock().lock();
         try {
             if (closed.get()) {
                 throw JaException.executionRejected("RedisExecutionAdmission is closed");
             }
-            if (!bridge.tryAcquire(
-                    lease.key(), lease.ttlMs(), lease.pexpireMs(), maxPermits, lease.member())) {
+            if (!tryAcquireBridge(lease, maxPermits)) {
                 return false;
             }
             if (cancellation.isCancelled()) {
@@ -616,11 +484,8 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             if (onRegistered != null) {
                 onRegistered.run();
             }
-            if (incrementLocalRun) {
-                localActiveRuns.incrementAndGet();
-            }
-            if (incrementLocalTool) {
-                localActiveTools.incrementAndGet();
+            if (localCounter != null) {
+                localCounter.incrementAndGet();
             }
             return true;
         } finally {
@@ -628,19 +493,27 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
         }
     }
 
-    /** Creates an idempotent permit releasing global run quota before tenant quota. */
-    private AdmissionPermit runPermit(
-            String tenantId, ActiveLease tenantLease, ActiveLease globalLease) {
+    private boolean tryAcquireBridge(ActiveLease lease, int maxPermits) {
+        return bridge.tryAcquire(lease.key(), lease.ttlMs(), lease.pexpireMs(), maxPermits, lease.member());
+    }
+
+    /** Creates an idempotent permit releasing global quota before narrow quota and wiring eviction. */
+    private <K> AdmissionPermit createPermit(
+            K scopeKey,
+            ActiveLease narrowLease,
+            ActiveLease globalLease,
+            ConcurrentHashMap<K, AtomicInteger> scopeCounts,
+            AtomicInteger localCounter) {
         AtomicBoolean released = new AtomicBoolean(false);
         Runnable reconcileLocal = () -> {
             if (released.compareAndSet(false, true)) {
                 activeLeases.remove(leaseMapKey(globalLease), globalLease);
-                activeLeases.remove(leaseMapKey(tenantLease), tenantLease);
-                decrementCount(activeTenantCounts, tenantId);
-                decrementFloorZero(localActiveRuns);
+                activeLeases.remove(leaseMapKey(narrowLease), narrowLease);
+                decrementCount(scopeCounts, scopeKey);
+                decrementFloorZero(localCounter);
             }
         };
-        tenantLease.onEvicted(reconcileLocal);
+        narrowLease.onEvicted(reconcileLocal);
         globalLease.onEvicted(reconcileLocal);
         return () -> {
             if (released.compareAndSet(false, true)) {
@@ -648,40 +521,10 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                     releasePermitLease(globalLease);
                 } finally {
                     try {
-                        releasePermitLease(tenantLease);
+                        releasePermitLease(narrowLease);
                     } finally {
-                        decrementCount(activeTenantCounts, tenantId);
-                        decrementFloorZero(localActiveRuns);
-                    }
-                }
-            }
-        };
-    }
-
-    /** Creates an idempotent permit releasing global tool quota before per-run quota. */
-    private AdmissionPermit toolPermit(
-            RunKey runKey, ActiveLease runToolLease, ActiveLease globalToolLease) {
-        AtomicBoolean released = new AtomicBoolean(false);
-        Runnable reconcileLocal = () -> {
-            if (released.compareAndSet(false, true)) {
-                activeLeases.remove(leaseMapKey(globalToolLease), globalToolLease);
-                activeLeases.remove(leaseMapKey(runToolLease), runToolLease);
-                decrementCount(activeRunToolCounts, runKey);
-                decrementFloorZero(localActiveTools);
-            }
-        };
-        runToolLease.onEvicted(reconcileLocal);
-        globalToolLease.onEvicted(reconcileLocal);
-        return () -> {
-            if (released.compareAndSet(false, true)) {
-                try {
-                    releasePermitLease(globalToolLease);
-                } finally {
-                    try {
-                        releasePermitLease(runToolLease);
-                    } finally {
-                        decrementCount(activeRunToolCounts, runKey);
-                        decrementFloorZero(localActiveTools);
+                        decrementCount(scopeCounts, scopeKey);
+                        decrementFloorZero(localCounter);
                     }
                 }
             }
@@ -691,10 +534,9 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     private void releasePermitLease(ActiveLease lease) {
         lifecycleLock.readLock().lock();
         try {
-            if (closed.get()) {
-                return;
+            if (!closed.get()) {
+                releaseUnderReadLock(lease);
             }
-            releaseUnderReadLock(lease);
         } finally {
             lifecycleLock.readLock().unlock();
         }
@@ -744,10 +586,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     }
 
     private static void validateTenantId(String tenantId) {
-        Objects.requireNonNull(tenantId, "tenantId");
-        if (tenantId.isBlank()) {
-            throw JaException.invalidArgument("tenantId cannot be blank");
-        }
+        requireNonBlank(tenantId, "tenantId");
     }
 
     private static String requireNonBlank(String value, String fieldName) {
@@ -769,10 +608,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     }
 
     private static long saturatingAdd(long a, long b) {
-        if (b > 0L && a > Long.MAX_VALUE - b) {
-            return Long.MAX_VALUE;
-        }
-        return a + b;
+        return b > 0L && a > Long.MAX_VALUE - b ? Long.MAX_VALUE : a + b;
     }
 
     private static String cancellationReason(CancellationToken cancellation, String scope) {

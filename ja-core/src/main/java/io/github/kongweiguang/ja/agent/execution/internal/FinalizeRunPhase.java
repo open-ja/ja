@@ -209,6 +209,19 @@ final class FinalizeRunPhase {
         segment.finished = true;
     }
 
+    /** Exits cleanly for runtime shutdown or finalizes cancellation when the segment is cancelled. */
+    boolean exitIfCancelled(RunSegmentContext segment) {
+        if (!segment.isCancelled()) {
+            return false;
+        }
+        if (segment.isRuntimeShutdown()) {
+            exitForRuntimeShutdown(segment);
+        } else {
+            transitionToFinalizeCancelled(segment);
+        }
+        return true;
+    }
+
     /** Marks cancellation and commits terminal state directly when permitted by {@link RunState}. */
     void transitionToFinalizeCancelled(RunSegmentContext segment) {
         String reason = RunSupport.defaultReason(

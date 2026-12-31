@@ -3,13 +3,13 @@ package io.github.kongweiguang.ja.sandbox.backend;
 
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
+import io.github.kongweiguang.ja.ai.error.JaErrorCode;
+import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.sandbox.Sandbox;
 import io.github.kongweiguang.ja.sandbox.SandboxException;
 import io.github.kongweiguang.ja.sandbox.SandboxPolicy;
 import io.github.kongweiguang.ja.sandbox.SandboxProvider;
-import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -24,16 +24,17 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * Reusable {@link SandboxProvider} managing sandbox lifecycle across any {@link SandboxBackend}.
  *
- * <p>Centralizes tenant-hashed workspace ID derivation, per-session locking, concurrent sandbox
- * quotas, idle TTL and LRU eviction, active-handle reference counting, policy fingerprint drift
- * detection, persistent state resume via {@link SandboxStateStore}, and clean {@code stop} vs
- * {@code destroy} semantics so individual container or cloud backends stay minimal.
+ * <p>Centralizes tenant-hashed workspace ID derivation, per-session locking, concurrent quotas,
+ * idle TTL and LRU eviction, active-handle reference counting, policy fingerprint drift detection,
+ * persistent state resume via {@link SandboxStateStore}, and {@code stop} vs {@code destroy}
+ * semantics. Lock ordering is always {@code sessionLock -> stateLock}.
  *
  * @author kongweiguang
  */
@@ -58,23 +59,17 @@ public final class ManagedSandboxProvider implements SandboxProvider {
     private int detachedActiveSandboxes;
     private volatile boolean closed;
 
-    /** Creates a reusable provider with an {@link InMemorySandboxStateStore} and default options. */
     public ManagedSandboxProvider(SandboxBackend backend, SandboxPolicy policy) {
         this(backend, new InMemorySandboxStateStore(), policy, Options.defaults());
     }
 
-    /** Creates a reusable provider using the caller-supplied {@link SandboxStateStore}. */
     public ManagedSandboxProvider(
             SandboxBackend backend, SandboxStateStore stateStore, SandboxPolicy policy) {
         this(backend, stateStore, policy, Options.defaults());
     }
 
-    /** Creates a reusable provider configured with explicit lifecycle {@link Options}. */
     public ManagedSandboxProvider(
-            SandboxBackend backend,
-            SandboxStateStore stateStore,
-            SandboxPolicy policy,
-            Options options) {
+            SandboxBackend backend, SandboxStateStore stateStore, SandboxPolicy policy, Options options) {
         this(backend, stateStore, policy, options, System::nanoTime);
     }
 
@@ -96,32 +91,24 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                 : SandboxSessionIdentity.sha256Hex("v1|" + backend.backendType() + "|" + policy.fingerprint());
     }
 
-    /** Returns the effective {@link SandboxPolicy} enforced across managed sandboxes. */
     @Override
     public SandboxPolicy policy() {
         return policy;
     }
 
-    /** Returns the lifecycle options governing this provider. */
     public Options options() {
         return options;
     }
 
-    /** Returns the underlying {@link SandboxBackend} adapter. */
     public SandboxBackend backend() {
         return backend;
     }
 
-    /** Returns the configured {@link SandboxStateStore}. */
     public SandboxStateStore stateStore() {
         return stateStore;
     }
 
-    /**
-     * Returns the count of managed sandboxes currently occupying quota capacity, including entries
-     * being created, active, idle, detached while still held, pending destroy, or awaiting backend
-     * create-cleanup confirmation.
-     */
+    /** Returns total sandboxes currently occupying quota (creating, active, idle, detached, or pending). */
     public int activeSandboxCount() {
         int backendPending = backend.pendingCleanupCount();
         synchronized (stateLock) {
@@ -129,7 +116,6 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
-    /** Acquires a tenant-isolated {@link ManagedSandbox}, reusing or creating as needed. */
     @Override
     public Sandbox acquire(ToolCallContext context, CancellationToken cancellation) {
         Objects.requireNonNull(context, "context");
@@ -140,9 +126,9 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         SessionKey sessionKey = context.sessionKey();
         String sessionHash = SandboxSessionIdentity.sessionHash(sessionKey);
         String workspaceId = options.workspaceIdPrefix(backend.backendType()) + sessionHash;
+        ensureOpen();
+        reapPendingDestroys();
         if (options.reuseSandbox()) {
-            ensureOpen();
-            reapPendingDestroys();
             AcquiredHandle handle = acquireReusable(sessionKey, sessionHash, workspaceId, paramToken);
             return new ManagedSandbox(
                     workspaceId,
@@ -152,32 +138,20 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                     () -> releaseReusableHandle(handle.entry(), handle.session()));
         }
 
-        ensureOpen();
-        reapPendingDestroys();
         reserveCreateSlot();
-        SandboxSession session;
-        try {
-            session = createSession(sessionKey, workspaceId);
-        } catch (RuntimeException error) {
-            synchronized (stateLock) {
-                creatingSandboxes = Math.max(0, creatingSandboxes - 1);
-            }
-            throw error;
-        }
+        SandboxSession session = createSessionWithSlot(sessionKey, workspaceId);
         boolean closedAfterCreate;
         synchronized (stateLock) {
             creatingSandboxes = Math.max(0, creatingSandboxes - 1);
             closedAfterCreate = closed;
             if (closedAfterCreate) {
-                PendingDestroy pending = new PendingDestroy(sessionKey, session.state(), session);
-                pendingDestroys.put(session.state().sandboxId(), pending);
+                queuePendingDestroyLocked(sessionKey, session.state(), session);
             } else {
                 detachedActiveSandboxes++;
             }
         }
         if (closedAfterCreate) {
-            destroyAllAndReleaseCapacity(
-                    List.of(new PendingDestroy(sessionKey, session.state(), session)));
+            destroyAllAndReleaseCapacity(List.of(new PendingDestroy(sessionKey, session.state(), session)));
             throw new IllegalStateException("ManagedSandboxProvider is closed");
         }
         return new ManagedSandbox(
@@ -206,18 +180,14 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         List<PendingDestroy> toDestroy = new ArrayList<>();
         List<SandboxSession> toStop = new ArrayList<>();
         synchronized (stateLock) {
-            collectIdleAndOverflowLocked(
-                    nanoClock.getAsLong(), toDestroy, toStop, availableReusableTargetLocked());
+            collectIdleAndOverflowLocked(nanoClock.getAsLong(), toDestroy, toStop, availableReusableTargetLocked());
         }
         stopAllQuietly(toStop);
         destroyAllAndReleaseCapacity(toDestroy);
         backend.reapPendingCleanups();
     }
 
-    /**
-     * Removes externally confirmed destroyed sandbox IDs from the local cache and pending-destroy
-     * queue so maintenance operations do not retain stale capacity reservations.
-     */
+    /** Removes externally confirmed destroyed sandbox IDs from cache and pending-destroy queue. */
     public void forgetDestroyed(Collection<String> sandboxIds) {
         if (sandboxIds == null || sandboxIds.isEmpty()) {
             return;
@@ -225,9 +195,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         Set<String> idSet = Set.copyOf(sandboxIds);
         List<PendingDestroy> removedEntries = new ArrayList<>();
         synchronized (stateLock) {
-            for (String sandboxId : idSet) {
-                pendingDestroys.remove(sandboxId);
-            }
+            idSet.forEach(pendingDestroys::remove);
             Iterator<ManagedEntry> iterator = reusableEntries.values().iterator();
             while (iterator.hasNext()) {
                 ManagedEntry entry = iterator.next();
@@ -244,7 +212,6 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
-    /** Returns a per-session fingerprint combining policy digest and hashed session partition. */
     @Override
     public String environmentFingerprint(ToolCallContext context) {
         Objects.requireNonNull(context, "context");
@@ -252,17 +219,14 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                 policyFingerprint + "|" + SandboxSessionIdentity.sessionHash(context.sessionKey()));
     }
 
-    /** Returns the static digest representing backend configuration and {@link SandboxPolicy}. */
     @Override
     public String policyFingerprint() {
         return policyFingerprint;
     }
 
     /**
-     * Stops new acquisitions, either destroys every cached reusable sandbox ({@code destroyOnClose=true})
-     * or drops local cache entries and stops idle handles without deleting remote sandboxes or
-     * {@link SandboxStateStore} bindings ({@code destroyOnClose=false}), retries pending destroys,
-     * and optionally closes the underlying {@link SandboxBackend}.
+     * Stops new acquisitions and either destroys cached sandboxes ({@code destroyOnClose=true}) or
+     * drops local entries and stops idle handles without deleting remote state ({@code false}).
      */
     @Override
     public void close() {
@@ -274,17 +238,9 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                 if (options.destroyOnClose()) {
                     for (ManagedEntry entry : reusableEntries.values()) {
                         entry.tainted = true;
-                        if (!entry.destroyScheduled) {
-                            entry.destroyScheduled = true;
-                            PendingDestroy pending =
-                                    new PendingDestroy(entry.sessionKey, entry.state, entry.session);
-                            pendingDestroys.put(entry.state.sandboxId(), pending);
-                        }
+                        enqueueDestroyLocked(entry, null);
                     }
                 } else {
-                    // Multi-replica shutdown: drop cache entries without destroying remote sandboxes
-                    // or deleting shared stateStore bindings. Only idle handles are stopped here;
-                    // in-flight handles are stopped when released.
                     List<SandboxSession> idleSessions = new ArrayList<>();
                     for (ManagedEntry entry : reusableEntries.values()) {
                         if (entry.activeHandles == 0 && entry.session != null) {
@@ -310,10 +266,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
     }
 
     private AcquiredHandle acquireReusable(
-            SessionKey sessionKey,
-            String sessionHash,
-            String workspaceId,
-            CancellationToken cancellation) {
+            SessionKey sessionKey, String sessionHash, String workspaceId, CancellationToken cancellation) {
         SessionLockSlot slot = lockSession(sessionHash);
         try {
             ManagedEntry candidate = null;
@@ -327,10 +280,8 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                 ManagedEntry existing = reusableEntries.get(sessionHash);
                 if (existing != null) {
                     if (isUnusable(existing, now)) {
-                        if (existing.activeHandles == 0
-                                && !existing.isTainted()
-                                && matchesPolicy(existing.state)
-                                && !existing.detachedActive) {
+                        if (existing.activeHandles == 0 && !existing.isTainted()
+                                && matchesPolicy(existing.state) && !existing.detachedActive) {
                             reusableEntries.remove(sessionHash, existing);
                             evictHealthyIdleLocked(existing, staleDestroys, staleStops);
                         } else {
@@ -340,9 +291,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                             }
                         }
                     } else {
-                        // Reserve handle count before dropping stateLock so concurrent eviction cannot
-                        // destroy it. Do not add existing.session to openSessions until tryResume returns
-                        // the actual session leased by this handle.
+                        // Reserve handle count before dropping stateLock so eviction cannot destroy it.
                         existing.activeHandles++;
                         existing.lastUsedNanos = now;
                         candidate = existing;
@@ -357,126 +306,36 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             destroyAllAndReleaseCapacity(staleDestroys);
 
             if (candidate != null) {
-                SandboxSession resumed;
-                try {
-                    resumed = tryResume(candidate.state, cancellation);
-                } catch (RuntimeException error) {
-                    synchronized (stateLock) {
-                        decrementActiveHandlesLocked(candidate);
-                        if (candidate.activeHandles == 0) {
-                            candidate.clearOpenSessions();
-                        }
-                    }
-                    throw error;
+                AcquiredHandle reused = resumeCandidate(sessionKey, candidate, cancellation);
+                if (reused != null) {
+                    return reused;
                 }
-                List<PendingDestroy> postResumeDestroys = new ArrayList<>();
-                SandboxSession postResumeStopCandidate = null;
-                SandboxState resumedState = null;
-                boolean providerClosed = false;
-                boolean reuse = false;
-                synchronized (stateLock) {
-                    if (closed) {
-                        boolean wasDetachedActive = candidate.detachedActive;
-                        decrementActiveHandlesLocked(candidate);
-                        if (candidate.activeHandles == 0) {
-                            candidate.clearOpenSessions();
-                            if (options.destroyOnClose()
-                                    || candidate.isTainted()
-                                    || candidate.destroyScheduled
-                                    || wasDetachedActive
-                                    || !matchesPolicy(candidate.state)) {
-                                enqueueDestroyLocked(candidate, postResumeDestroys);
-                            } else {
-                                postResumeStopCandidate = candidate.session;
-                            }
-                        }
-                        providerClosed = true;
-                    } else if (resumed != null && !candidate.isTainted()) {
-                        candidate.session = resumed;
-                        candidate.state = resumed.state();
-                        resumedState = candidate.state;
-                        candidate.addOpenSession(resumed);
-                        candidate.lastUsedNanos = nanoClock.getAsLong();
-                        reuse = true;
-                    } else {
-                        decrementActiveHandlesLocked(candidate);
-                        if (candidate.activeHandles == 0) {
-                            candidate.clearOpenSessions();
-                        }
-                        candidate.tainted = true;
-                        detachLocked(candidate, postResumeDestroys);
-                    }
-                }
-                if (providerClosed) {
-                    stopQuietly(resumed);
-                    if (postResumeStopCandidate != null && postResumeStopCandidate != resumed) {
-                        stopQuietly(postResumeStopCandidate);
-                    }
-                    destroyAllAndReleaseCapacity(postResumeDestroys);
-                    throw new IllegalStateException("ManagedSandboxProvider is closed");
-                }
-                if (reuse) {
-                    return new AcquiredHandle(candidate, resumed, resumedState);
-                }
-                stopQuietly(resumed);
-                if (postResumeDestroys.isEmpty()) {
-                    // Destruction is deferred while an existing handle stays open; clear the stale
-                    // state binding now so the replacement claim does not contend with it.
-                    deleteStoreIfMatching(sessionKey, candidate.state.sandboxId());
-                }
-                destroyAllAndReleaseCapacity(postResumeDestroys);
             } else {
-                // Attempt cross-node resume when stateStore already holds a binding for this session.
                 Optional<SandboxState> stored = stateStore.find(sessionKey);
                 if (stored.isPresent()) {
                     SandboxState persisted = stored.get();
-                    if (matchesPolicy(persisted)) {
-                        SandboxSession resumed = tryResume(persisted, cancellation);
-                        if (resumed != null && !resumed.isTainted()) {
-                            ManagedEntry adopted = tryAdoptResumed(sessionKey, sessionHash, resumed);
-                            if (adopted != null) {
-                                return new AcquiredHandle(adopted, resumed, resumed.state());
-                            }
-                            stopQuietly(resumed);
-                            throw SandboxException.limitExceeded(
-                                    "Sandbox capacity exhausted (maxActiveSandboxes="
-                                            + options.maxActiveSandboxes() + ")");
-                        }
+                    AcquiredHandle adopted = tryResumeAndAdopt(sessionKey, sessionHash, persisted, cancellation);
+                    if (adopted != null) {
+                        return adopted;
                     }
-                    // Policy drifted or resume failed: destroy old instance and delete matching store entry.
                     destroyOrTrackPending(sessionKey, persisted, null);
                 }
             }
 
-            // One bounded retry handles the rare case where a concurrent replica wrote a stale
-            // binding between our miss and putIfAbsent claim.
+            // One bounded retry handles rare contention where a peer replica wrote a stale binding.
             for (int attempt = 0; attempt < 2; attempt++) {
                 reserveCreateSlot();
-
-                SandboxSession created;
-                try {
-                    created = createSession(sessionKey, workspaceId);
-                } catch (RuntimeException error) {
-                    synchronized (stateLock) {
-                        creatingSandboxes = Math.max(0, creatingSandboxes - 1);
-                    }
-                    throw error;
-                }
-
-                // Check closed before calling putIfAbsent so a closing provider does not leave a
-                // new dangling binding in the shared stateStore.
+                SandboxSession created = createSessionWithSlot(sessionKey, workspaceId);
                 boolean closedBeforeClaim;
                 synchronized (stateLock) {
                     closedBeforeClaim = closed;
                     if (closedBeforeClaim) {
                         creatingSandboxes = Math.max(0, creatingSandboxes - 1);
-                        PendingDestroy pending = new PendingDestroy(sessionKey, created.state(), created);
-                        pendingDestroys.put(created.state().sandboxId(), pending);
+                        queuePendingDestroyLocked(sessionKey, created.state(), created);
                     }
                 }
                 if (closedBeforeClaim) {
-                    destroyAllAndReleaseCapacity(
-                            List.of(new PendingDestroy(sessionKey, created.state(), created)));
+                    destroyAllAndReleaseCapacity(List.of(new PendingDestroy(sessionKey, created.state(), created)));
                     throw new IllegalStateException("ManagedSandboxProvider is closed");
                 }
 
@@ -484,39 +343,23 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                 try {
                     existingWinner = stateStore.putIfAbsent(sessionKey, created.state());
                 } catch (RuntimeException error) {
-                    // Use destroyOne so if the store committed before throwing, only our matching
-                    // sandboxId is deleted and another replica's binding is never touched.
                     boolean destroyed = destroyOne(new PendingDestroy(sessionKey, created.state(), created));
                     releaseCreatingAfterLostRace(sessionKey, created, destroyed);
                     throw error;
                 }
-
                 if (existingWinner.isEmpty()) {
                     return registerCreatedWinner(sessionKey, sessionHash, created);
                 }
 
                 SandboxState winner = existingWinner.get();
-                // Destroy our losing orphan directly without touching the winner's store binding.
-                boolean orphanDestroyed = destroySessionOnly(created);
-                releaseCreatingAfterLostRace(sessionKey, created, orphanDestroyed);
+                releaseCreatingAfterLostRace(sessionKey, created, destroySessionOnly(created));
                 synchronized (stateLock) {
                     ensureOpen();
                 }
-
-                if (matchesPolicy(winner)) {
-                    SandboxSession resumed = tryResume(winner, cancellation);
-                    if (resumed != null && !resumed.isTainted()) {
-                        ManagedEntry adopted = tryAdoptResumed(sessionKey, sessionHash, resumed);
-                        if (adopted != null) {
-                            return new AcquiredHandle(adopted, resumed, resumed.state());
-                        }
-                        stopQuietly(resumed);
-                        throw SandboxException.limitExceeded(
-                                "Sandbox capacity exhausted (maxActiveSandboxes="
-                                        + options.maxActiveSandboxes() + ")");
-                    }
+                AcquiredHandle adopted = tryResumeAndAdopt(sessionKey, sessionHash, winner, cancellation);
+                if (adopted != null) {
+                    return adopted;
                 }
-
                 destroyOrTrackPending(sessionKey, winner, null);
                 if (attempt == 1) {
                     throw SandboxException.ioFailure(
@@ -531,84 +374,143 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
-    /**
-     * Adopts a resumed cross-node sandbox using the same two-phase eviction pattern as
-     * {@link #reserveCreateSlot()}: collect idle/overflow evictions under {@code stateLock},
-     * execute stop/destroy outside the lock so confirmed destroys release {@code pendingDestroys},
-     * and only then re-check capacity and register the adopted entry.
-     */
-    private ManagedEntry tryAdoptResumed(
-            SessionKey sessionKey,
-            String sessionHash,
-            SandboxSession resumed) {
+    private AcquiredHandle resumeCandidate(
+            SessionKey sessionKey, ManagedEntry candidate, CancellationToken cancellation) {
+        SandboxSession resumed;
+        try {
+            resumed = tryResume(candidate.state, cancellation);
+        } catch (RuntimeException error) {
+            synchronized (stateLock) {
+                decrementActiveHandlesLocked(candidate);
+                if (candidate.activeHandles == 0) {
+                    candidate.clearOpenSessions();
+                }
+            }
+            throw error;
+        }
+        List<PendingDestroy> postResumeDestroys = new ArrayList<>();
+        SandboxSession postResumeStopCandidate = null;
+        SandboxState resumedState = null;
+        boolean providerClosed = false;
+        boolean reuse = false;
+        synchronized (stateLock) {
+            if (closed) {
+                boolean wasDetachedActive = candidate.detachedActive;
+                decrementActiveHandlesLocked(candidate);
+                if (candidate.activeHandles == 0) {
+                    candidate.clearOpenSessions();
+                    if (options.destroyOnClose() || candidate.isTainted() || candidate.destroyScheduled
+                            || wasDetachedActive || !matchesPolicy(candidate.state)) {
+                        enqueueDestroyLocked(candidate, postResumeDestroys);
+                    } else {
+                        postResumeStopCandidate = candidate.session;
+                    }
+                }
+                providerClosed = true;
+            } else if (resumed != null && !candidate.isTainted()) {
+                candidate.session = resumed;
+                candidate.state = resumed.state();
+                resumedState = candidate.state;
+                candidate.addOpenSession(resumed);
+                candidate.lastUsedNanos = nanoClock.getAsLong();
+                reuse = true;
+            } else {
+                decrementActiveHandlesLocked(candidate);
+                if (candidate.activeHandles == 0) {
+                    candidate.clearOpenSessions();
+                }
+                candidate.tainted = true;
+                detachLocked(candidate, postResumeDestroys);
+            }
+        }
+        if (providerClosed) {
+            stopQuietly(resumed);
+            if (postResumeStopCandidate != null && postResumeStopCandidate != resumed) {
+                stopQuietly(postResumeStopCandidate);
+            }
+            destroyAllAndReleaseCapacity(postResumeDestroys);
+            throw new IllegalStateException("ManagedSandboxProvider is closed");
+        }
+        if (reuse) {
+            return new AcquiredHandle(candidate, resumed, resumedState);
+        }
+        stopQuietly(resumed);
+        if (postResumeDestroys.isEmpty()) {
+            deleteStoreIfMatching(sessionKey, candidate.state.sandboxId());
+        }
+        destroyAllAndReleaseCapacity(postResumeDestroys);
+        return null;
+    }
+
+    private AcquiredHandle tryResumeAndAdopt(
+            SessionKey sessionKey, String sessionHash, SandboxState state, CancellationToken cancellation) {
+        if (!matchesPolicy(state)) {
+            return null;
+        }
+        SandboxSession resumed = tryResume(state, cancellation);
+        if (resumed == null || resumed.isTainted()) {
+            return null;
+        }
+        ManagedEntry adopted = tryAdoptResumed(sessionKey, sessionHash, resumed);
+        if (adopted != null) {
+            return new AcquiredHandle(adopted, resumed, resumed.state());
+        }
+        stopQuietly(resumed);
+        throw limitExceeded();
+    }
+
+    /** Two-phase eviction shared by slot reservation and cross-node resume adoption. */
+    private <T> T runWithCapacity(Supplier<T> tryAcquireLocked) {
         List<PendingDestroy> evicted = new ArrayList<>();
         List<SandboxSession> toStop = new ArrayList<>();
-        ManagedEntry adopted = null;
+        T result;
         int backendPending = backend.pendingCleanupCount();
         synchronized (stateLock) {
             ensureOpen();
             int targetSize = Math.max(0, availableReusableTargetLocked(backendPending) - 1);
             collectIdleAndOverflowLocked(nanoClock.getAsLong(), evicted, toStop, targetSize);
-            if (managedCountLocked(backendPending) < options.maxActiveSandboxes()) {
-                adopted = createAdoptedEntryLocked(sessionKey, sessionHash, resumed);
-            }
+            result = managedCountLocked(backendPending) < options.maxActiveSandboxes()
+                    ? tryAcquireLocked.get()
+                    : null;
         }
         stopAllQuietly(toStop);
         destroyAllAndReleaseCapacity(evicted);
-        if (adopted != null) {
-            return adopted;
+        if (result != null) {
+            return result;
         }
         backendPending = backend.pendingCleanupCount();
         synchronized (stateLock) {
             ensureOpen();
-            if (managedCountLocked(backendPending) < options.maxActiveSandboxes()) {
-                return createAdoptedEntryLocked(sessionKey, sessionHash, resumed);
-            }
+            return managedCountLocked(backendPending) < options.maxActiveSandboxes()
+                    ? tryAcquireLocked.get()
+                    : null;
         }
-        return null;
     }
 
-    private ManagedEntry createAdoptedEntryLocked(
-            SessionKey sessionKey, String sessionHash, SandboxSession resumed) {
-        ManagedEntry entry = new ManagedEntry(
-                sessionKey, sessionHash, resumed.state(), resumed, nanoClock.getAsLong());
-        entry.activeHandles = 1;
-        entry.addOpenSession(resumed);
-        reusableEntries.put(sessionHash, entry);
-        return entry;
+    private ManagedEntry tryAdoptResumed(SessionKey sessionKey, String sessionHash, SandboxSession resumed) {
+        return runWithCapacity(() -> {
+            ManagedEntry entry = new ManagedEntry(
+                    sessionKey, sessionHash, resumed.state(), resumed, nanoClock.getAsLong());
+            entry.activeHandles = 1;
+            entry.addOpenSession(resumed);
+            reusableEntries.put(sessionHash, entry);
+            return entry;
+        });
     }
 
     private void reserveCreateSlot() {
-        List<PendingDestroy> evicted = new ArrayList<>();
-        List<SandboxSession> toStop = new ArrayList<>();
-        boolean reserved = false;
-        int backendPending = backend.pendingCleanupCount();
-        synchronized (stateLock) {
-            ensureOpen();
-            int targetSize = Math.max(0, availableReusableTargetLocked(backendPending) - 1);
-            collectIdleAndOverflowLocked(nanoClock.getAsLong(), evicted, toStop, targetSize);
-            if (managedCountLocked(backendPending) < options.maxActiveSandboxes()) {
-                creatingSandboxes++;
-                reserved = true;
-            }
+        Boolean reserved = runWithCapacity(() -> {
+            creatingSandboxes++;
+            return Boolean.TRUE;
+        });
+        if (reserved == null) {
+            throw limitExceeded();
         }
-        stopAllQuietly(toStop);
-        destroyAllAndReleaseCapacity(evicted);
-        if (!reserved) {
-            backendPending = backend.pendingCleanupCount();
-            synchronized (stateLock) {
-                ensureOpen();
-                if (managedCountLocked(backendPending) < options.maxActiveSandboxes()) {
-                    creatingSandboxes++;
-                    reserved = true;
-                }
-            }
-        }
-        if (!reserved) {
-            throw SandboxException.limitExceeded(
-                    "Sandbox capacity exhausted (maxActiveSandboxes="
-                            + options.maxActiveSandboxes() + ")");
-        }
+    }
+
+    private SandboxException limitExceeded() {
+        return SandboxException.limitExceeded(
+                "Sandbox capacity exhausted (maxActiveSandboxes=" + options.maxActiveSandboxes() + ")");
     }
 
     private AcquiredHandle registerCreatedWinner(
@@ -620,8 +522,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             if (closed) {
                 removeCreated = true;
                 if (options.destroyOnClose()) {
-                    PendingDestroy pending = new PendingDestroy(sessionKey, created.state(), created);
-                    pendingDestroys.put(created.state().sandboxId(), pending);
+                    queuePendingDestroyLocked(sessionKey, created.state(), created);
                 }
             } else {
                 createdEntry = new ManagedEntry(
@@ -633,8 +534,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
         if (removeCreated) {
             if (options.destroyOnClose()) {
-                destroyAllAndReleaseCapacity(
-                        List.of(new PendingDestroy(sessionKey, created.state(), created)));
+                destroyAllAndReleaseCapacity(List.of(new PendingDestroy(sessionKey, created.state(), created)));
             } else {
                 stopQuietly(created);
             }
@@ -643,27 +543,21 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         return new AcquiredHandle(createdEntry, created, created.state());
     }
 
-    private void releaseCreatingAfterLostRace(
-            SessionKey sessionKey, SandboxSession orphan, boolean destroyed) {
+    private void releaseCreatingAfterLostRace(SessionKey sessionKey, SandboxSession orphan, boolean destroyed) {
         synchronized (stateLock) {
             creatingSandboxes = Math.max(0, creatingSandboxes - 1);
             if (!destroyed) {
-                PendingDestroy pending = new PendingDestroy(sessionKey, orphan.state(), orphan);
-                pendingDestroys.put(orphan.state().sandboxId(), pending);
+                queuePendingDestroyLocked(sessionKey, orphan.state(), orphan);
             }
         }
     }
 
-    /**
-     * Releases a reusable handle while holding the session lock (acquired before {@code stateLock})
-     * so {@code stop()} on this handle never races with a concurrent {@code tryResume()} for the
-     * same session. Unrelated evicted entries are stopped and destroyed after releasing both locks.
-     */
+    /** Releases a reusable handle under sessionLock so stop() never races with concurrent tryResume(). */
     private void releaseReusableHandle(ManagedEntry entry, SandboxSession handleSession) {
         List<PendingDestroy> toDestroy = new ArrayList<>();
         List<SandboxSession> toStop = new ArrayList<>();
         boolean shouldStop = false;
-        boolean entryDestroyScheduled = false;
+        boolean entryDestroyScheduled;
         SessionLockSlot slot = lockSession(entry.sessionHash);
         try {
             synchronized (stateLock) {
@@ -681,22 +575,14 @@ public final class ManagedSandboxProvider implements SandboxProvider {
                 entry.lastUsedNanos = now;
                 if (entry.activeHandles == 0) {
                     boolean detached = reusableEntries.get(entry.sessionHash) != entry;
-                    boolean healthy = !entry.isTainted()
-                            && !entry.destroyScheduled
-                            && !wasDetachedActive
-                            && matchesPolicy(entry.state);
+                    boolean healthy = !entry.isTainted() && !entry.destroyScheduled
+                            && !wasDetachedActive && matchesPolicy(entry.state);
                     if (!options.destroyOnClose() && healthy) {
                         if (closed || expired) {
-                            // Graceful multi-replica close or idle expiry detaches locally and stops
-                            // only so other replicas can resume the remote sandbox.
                             reusableEntries.remove(entry.sessionHash, entry);
                         }
                         shouldStop = true;
-                    } else if (entry.isTainted()
-                            || closed
-                            || detached
-                            || expired
-                            || !matchesPolicy(entry.state)) {
+                    } else if (entry.isTainted() || closed || detached || expired || !matchesPolicy(entry.state)) {
                         reusableEntries.remove(entry.sessionHash, entry);
                         enqueueDestroyLocked(entry, toDestroy);
                     } else {
@@ -717,7 +603,6 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         destroyAllAndReleaseCapacity(toDestroy);
     }
 
-    /** Transitions a non-reusable active sandbox atomically to pending destroy before destroying it. */
     private void releaseNonReusableHandle(SessionKey sessionKey, SandboxSession session) {
         PendingDestroy pending = new PendingDestroy(sessionKey, session.state(), session);
         synchronized (stateLock) {
@@ -727,37 +612,34 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         destroyAllAndReleaseCapacity(List.of(pending));
     }
 
-    private SandboxSession createSession(SessionKey sessionKey, String workspaceId) {
-        SandboxCreateRequest request = new SandboxCreateRequest(
-                sessionKey, workspaceId, policy, policyFingerprint, options.labels());
-        SandboxSession session = backend.create(request);
-        if (session == null) {
-            throw SandboxException.ioFailure(
-                    "Sandbox backend '" + backend.backendType() + "' returned null session on create", null);
+    private SandboxSession createSessionWithSlot(SessionKey sessionKey, String workspaceId) {
+        try {
+            SandboxCreateRequest request = new SandboxCreateRequest(
+                    sessionKey, workspaceId, policy, policyFingerprint, options.labels());
+            SandboxSession session = backend.create(request);
+            if (session == null) {
+                throw SandboxException.ioFailure(
+                        "Sandbox backend '" + backend.backendType() + "' returned null session on create", null);
+            }
+            return session;
+        } catch (RuntimeException error) {
+            synchronized (stateLock) {
+                creatingSandboxes = Math.max(0, creatingSandboxes - 1);
+            }
+            throw error;
         }
-        return session;
     }
 
     private SandboxSession tryResume(SandboxState state, CancellationToken cancellation) {
         cancellation.throwIfCancelled();
         try {
             return backend.resume(state);
-        } catch (JaException error) {
-            if (error.errorCode() == JaErrorCode.CANCELLED) {
-                throw error;
-            }
-            LOG.debug(
-                    "Sandbox resume failed for backend={} id={}; recreating",
-                    state.backendType(),
-                    state.sandboxId(),
-                    error);
-            return null;
         } catch (RuntimeException error) {
-            LOG.debug(
-                    "Sandbox resume failed for backend={} id={}; recreating",
-                    state.backendType(),
-                    state.sandboxId(),
-                    error);
+            if (error instanceof JaException ja && ja.errorCode() == JaErrorCode.CANCELLED) {
+                throw ja;
+            }
+            LOG.debug("Sandbox resume failed for backend={} id={}; recreating",
+                    state.backendType(), state.sandboxId(), error);
             return null;
         }
     }
@@ -783,9 +665,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
         if (!confirmed.isEmpty()) {
             synchronized (stateLock) {
-                for (String sandboxId : confirmed) {
-                    pendingDestroys.remove(sandboxId);
-                }
+                confirmed.forEach(pendingDestroys::remove);
             }
         }
     }
@@ -800,11 +680,8 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             deleteStoreIfMatching(entry.sessionKey(), entry.state().sandboxId());
             return true;
         } catch (RuntimeException error) {
-            LOG.warn(
-                    "Failed to destroy sandbox backend={} id={}; retaining for retry",
-                    entry.state().backendType(),
-                    entry.state().sandboxId(),
-                    error);
+            LOG.warn("Failed to destroy sandbox backend={} id={}; retaining for retry",
+                    entry.state().backendType(), entry.state().sandboxId(), error);
             return false;
         }
     }
@@ -814,24 +691,17 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             session.destroy();
             return true;
         } catch (RuntimeException error) {
-            LOG.warn(
-                    "Failed to destroy orphan sandbox backend={} id={}; retaining for retry",
-                    session.state().backendType(),
-                    session.state().sandboxId(),
-                    error);
+            LOG.warn("Failed to destroy orphan sandbox backend={} id={}; retaining for retry",
+                    session.state().backendType(), session.state().sandboxId(), error);
             return false;
         }
     }
 
-    /** Atomically removes the state binding only when it still points at {@code destroyedSandboxId}. */
     private void deleteStoreIfMatching(SessionKey sessionKey, String destroyedSandboxId) {
         try {
             stateStore.deleteIfMatches(sessionKey, destroyedSandboxId);
         } catch (RuntimeException error) {
-            LOG.warn(
-                    "Failed to delete sandbox state binding for id={}",
-                    destroyedSandboxId,
-                    error);
+            LOG.warn("Failed to delete sandbox state binding for id={}", destroyedSandboxId, error);
         }
     }
 
@@ -864,10 +734,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
     }
 
     private void collectIdleAndOverflowLocked(
-            long nowNanos,
-            List<PendingDestroy> toDestroy,
-            List<SandboxSession> toStop,
-            int targetSize) {
+            long nowNanos, List<PendingDestroy> toDestroy, List<SandboxSession> toStop, int targetSize) {
         Iterator<ManagedEntry> iterator = reusableEntries.values().iterator();
         while (iterator.hasNext()) {
             ManagedEntry entry = iterator.next();
@@ -902,11 +769,6 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
-    /**
-     * Destroys evicted healthy idle entries when {@code destroyOnClose=true}, or only queues a
-     * local session stop when {@code destroyOnClose=false} so multi-replica sandboxes remain
-     * resumable from the shared state store.
-     */
     private void evictHealthyIdleLocked(
             ManagedEntry entry, List<PendingDestroy> toDestroy, List<SandboxSession> toStop) {
         if (options.destroyOnClose()) {
@@ -938,21 +800,24 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
+    private void queuePendingDestroyLocked(SessionKey sessionKey, SandboxState state, SandboxSession session) {
+        pendingDestroys.put(state.sandboxId(), new PendingDestroy(sessionKey, state, session));
+    }
+
     private void enqueueDestroyLocked(ManagedEntry entry, List<PendingDestroy> toDestroy) {
         if (!entry.destroyScheduled) {
             entry.destroyScheduled = true;
             PendingDestroy pending = new PendingDestroy(entry.sessionKey, entry.state, entry.session);
             pendingDestroys.put(entry.state.sandboxId(), pending);
-            toDestroy.add(pending);
+            if (toDestroy != null) {
+                toDestroy.add(pending);
+            }
         }
     }
 
     private int managedCountLocked(int backendPendingCount) {
-        return reusableEntries.size()
-                + creatingSandboxes
-                + detachedActiveSandboxes
-                + pendingDestroys.size()
-                + backendPendingCount;
+        return reusableEntries.size() + creatingSandboxes + detachedActiveSandboxes
+                + pendingDestroys.size() + backendPendingCount;
     }
 
     private int availableReusableTargetLocked() {
@@ -960,13 +825,8 @@ public final class ManagedSandboxProvider implements SandboxProvider {
     }
 
     private int availableReusableTargetLocked(int backendPendingCount) {
-        return Math.max(
-                0,
-                options.maxActiveSandboxes()
-                        - creatingSandboxes
-                        - detachedActiveSandboxes
-                        - pendingDestroys.size()
-                        - backendPendingCount);
+        return Math.max(0, options.maxActiveSandboxes() - creatingSandboxes
+                - detachedActiveSandboxes - pendingDestroys.size() - backendPendingCount);
     }
 
     private boolean isExpired(ManagedEntry entry, long nowNanos) {
@@ -1007,21 +867,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
-    /**
-     * Immutable lifecycle options governing {@link ManagedSandboxProvider}.
-     *
-     * @author kongweiguang
-     * @param maxActiveSandboxes maximum concurrent sandboxes (active, idle, creating, or pending destroy)
-     * @param idleTtl duration an unused reusable sandbox may remain idle before eviction
-     * @param reuseSandbox whether sandboxes are cached per session ({@code true}) or destroyed on handle close
-     * @param workspaceIdPrefix optional prefix for tenant-hashed workspace IDs; {@code null} uses backend type
-     * @param labels immutable labels forwarded to {@link SandboxCreateRequest}
-     * @param policyFingerprint optional override digest; {@code null} computes from backend type and policy
-     * @param closeBackendOnClose whether {@link #close()} also closes the supplied {@link SandboxBackend}
-     * @param destroyOnClose whether {@link #close()} destroys cached sandboxes and deletes their
-     *     {@link SandboxStateStore} bindings ({@code true} for single-node Docker; set {@code false}
-     *     for multi-replica deployments sharing remote sandboxes)
-     */
+    /** Immutable lifecycle options governing {@link ManagedSandboxProvider}. */
     public record Options(
             int maxActiveSandboxes,
             Duration idleTtl,
@@ -1031,7 +877,6 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             String policyFingerprint,
             boolean closeBackendOnClose,
             boolean destroyOnClose) {
-        /** Validates positive quotas/TTLs and defensively copies labels. */
         public Options {
             if (maxActiveSandboxes <= 0) {
                 throw new IllegalArgumentException("maxActiveSandboxes must be positive");
@@ -1046,42 +891,21 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             labels = labels == null || labels.isEmpty() ? Map.of() : Map.copyOf(labels);
         }
 
-        /**
-         * Returns a copy of these options with {@code policyFingerprint} replaced while preserving
-         * every other lifecycle option (such as {@code destroyOnClose}).
-         */
         public Options withPolicyFingerprint(String value) {
-            return new Options(
-                    maxActiveSandboxes,
-                    idleTtl,
-                    reuseSandbox,
-                    workspaceIdPrefix,
-                    labels,
-                    value,
-                    closeBackendOnClose,
-                    destroyOnClose);
+            return new Options(maxActiveSandboxes, idleTtl, reuseSandbox, workspaceIdPrefix,
+                    labels, value, closeBackendOnClose, destroyOnClose);
         }
 
-        /** Returns an immutable snapshot of labels without exposing the backing field directly. */
         @Override
         public Map<String, String> labels() {
             return Map.copyOf(labels);
         }
 
-        /** Returns conservative reusable defaults matching historical Docker sandbox bounds. */
         public static Options defaults() {
-            return new Options(
-                    DEFAULT_MAX_ACTIVE_SANDBOXES,
-                    DEFAULT_IDLE_TTL,
-                    true,
-                    null,
-                    Map.of(),
-                    null,
-                    true,
-                    true);
+            return new Options(DEFAULT_MAX_ACTIVE_SANDBOXES, DEFAULT_IDLE_TTL, true, null,
+                    Map.of(), null, true, true);
         }
 
-        /** Returns a builder initialized from {@link #defaults()}. */
         public static Builder builder() {
             return new Builder();
         }
@@ -1091,11 +915,7 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         }
     }
 
-    /**
-     * Mutable builder for {@link Options}.
-     *
-     * @author kongweiguang
-     */
+    /** Mutable builder for {@link Options}. */
     public static final class Builder {
         private int maxActiveSandboxes = DEFAULT_MAX_ACTIVE_SANDBOXES;
         private Duration idleTtl = DEFAULT_IDLE_TTL;
@@ -1109,69 +929,50 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         private Builder() {
         }
 
-        /** Sets the maximum concurrent sandboxes allowed across active, idle, and pending states. */
         public Builder maxActiveSandboxes(int value) {
             this.maxActiveSandboxes = value;
             return this;
         }
 
-        /** Sets the idle TTL after which unused reusable sandboxes are evicted. */
         public Builder idleTtl(Duration value) {
             this.idleTtl = value;
             return this;
         }
 
-        /** Controls whether sandboxes are reused per session or destroyed on workspace close. */
         public Builder reuseSandbox(boolean value) {
             this.reuseSandbox = value;
             return this;
         }
 
-        /** Overrides the prefix prepended to tenant-hashed workspace IDs. */
         public Builder workspaceIdPrefix(String value) {
             this.workspaceIdPrefix = value;
             return this;
         }
 
-        /** Replaces labels forwarded to {@link SandboxCreateRequest}. */
         public Builder labels(Map<String, String> value) {
             Objects.requireNonNull(value, "labels");
             this.labels = new LinkedHashMap<>(value);
             return this;
         }
 
-        /** Overrides the computed policy fingerprint (for example to include backend options). */
         public Builder policyFingerprint(String value) {
             this.policyFingerprint = value;
             return this;
         }
 
-        /** Controls whether closing the provider also closes the underlying backend. */
         public Builder closeBackendOnClose(boolean value) {
             this.closeBackendOnClose = value;
             return this;
         }
 
-        /**
-         * Controls whether closing the provider destroys cached reusable sandboxes and deletes
-         * their {@link SandboxStateStore} bindings ({@code true} by default).
-         */
         public Builder destroyOnClose(boolean value) {
             this.destroyOnClose = value;
             return this;
         }
 
-        /** Validates and creates an immutable {@link Options} snapshot. */
         public Options build() {
-            return new Options(
-                    maxActiveSandboxes,
-                    idleTtl,
-                    reuseSandbox,
-                    workspaceIdPrefix,
-                    labels,
-                    policyFingerprint,
-                    closeBackendOnClose,
-                    destroyOnClose);
+            return new Options(maxActiveSandboxes, idleTtl, reuseSandbox, workspaceIdPrefix,
+                    labels, policyFingerprint, closeBackendOnClose, destroyOnClose);
         }
     }
 
@@ -1199,11 +1000,8 @@ public final class ManagedSandboxProvider implements SandboxProvider {
         private boolean detachedActive;
 
         private ManagedEntry(
-                SessionKey sessionKey,
-                String sessionHash,
-                SandboxState state,
-                SandboxSession session,
-                long nowNanos) {
+                SessionKey sessionKey, String sessionHash, SandboxState state,
+                SandboxSession session, long nowNanos) {
             this.sessionKey = sessionKey;
             this.sessionHash = sessionHash;
             this.state = state;
@@ -1211,14 +1009,12 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             this.lastUsedNanos = nowNanos;
         }
 
-        /** Increments the lease count for {@code leasedSession} using reference identity. */
         private void addOpenSession(SandboxSession leasedSession) {
             if (leasedSession != null) {
                 openSessions.merge(leasedSession, 1, Integer::sum);
             }
         }
 
-        /** Decrements the lease count for {@code leasedSession}, removing it when unreferenced. */
         private void removeOpenSession(SandboxSession leasedSession) {
             if (leasedSession == null) {
                 return;
@@ -1234,7 +1030,6 @@ public final class ManagedSandboxProvider implements SandboxProvider {
             }
         }
 
-        /** Clears all tracked leased sessions when no active handles remain. */
         private void clearOpenSessions() {
             openSessions.clear();
         }

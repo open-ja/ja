@@ -20,8 +20,10 @@ import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.ToDoubleFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,79 +44,42 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
     /** Hard cap on cached meter handles to bound memory even under broad tag allowlists. */
     private static final int MAX_CACHED_METERS = 2048;
 
-    /** Counter of terminal runs tagged by outcome. */
     public static final String RUN = "ja.agent.run";
-    /** Timer of active run execution excluding suspension wait time. */
     public static final String RUN_DURATION = "ja.agent.run.duration";
-    /** Gauge of actively executing runs. */
     public static final String RUN_ACTIVE = "ja.agent.run.active";
-    /** Gauge of runs waiting on a suspension batch. */
     public static final String RUN_WAITING = "ja.agent.run.waiting";
-    /** Counter of completed turns tagged by outcome. */
     public static final String TURN = "ja.agent.turn";
-    /** Timer of turn execution tagged by outcome. */
     public static final String TURN_DURATION = "ja.agent.turn.duration";
-    /** Counter of logical model calls tagged by provider, api, and outcome. */
     public static final String MODEL_CALL = "ja.agent.model.call";
-    /** Timer of logical model calls tagged by provider, api, and outcome. */
     public static final String MODEL_DURATION = "ja.agent.model.duration";
-    /** Counter of token usage by provider and kind. */
     public static final String MODEL_TOKENS = "ja.agent.model.tokens";
-    /** Counter of draft resets emitted before retrying a superseded model attempt. */
     public static final String DRAFT_RESET = "ja.agent.draft.reset";
-    /** Counter of tool calls tagged by allowlisted tool and outcome. */
     public static final String TOOL_CALL = "ja.agent.tool.call";
-    /** Timer of tool calls tagged by allowlisted tool and outcome. */
     public static final String TOOL_DURATION = "ja.agent.tool.duration";
-    /** Counter of tool calls entering {@code OUTCOME_UNKNOWN}, tagged by allowlisted tool. */
     public static final String TOOL_OUTCOME_UNKNOWN = "ja.agent.tool.outcome.unknown";
-    /** Counter of resolved unknown tool outcomes tagged by disposition. */
     public static final String TOOL_OUTCOME_RESOLVED = "ja.agent.tool.outcome.resolved";
-    /** Counter of approval requests tagged by allowlisted tool. */
     public static final String APPROVAL_REQUESTED = "ja.agent.approval.requested";
-    /** Counter of resolved approvals tagged by decision. */
     public static final String APPROVAL_RESOLVED = "ja.agent.approval.resolved";
-    /** Timer of approval waiting time tagged by decision. */
     public static final String APPROVAL_WAIT_DURATION = "ja.agent.approval.wait.duration";
-    /** Counter of opened suspension items tagged by suspension kind. */
     public static final String SUSPENSION_OPENED = "ja.agent.suspension.opened";
-    /** Counter of resolved suspension items tagged by kind and decision. */
     public static final String SUSPENSION_RESOLVED = "ja.agent.suspension.resolved";
-    /** Timer of suspension item wait time tagged by kind and decision. */
     public static final String SUSPENSION_WAIT_DURATION = "ja.agent.suspension.wait.duration";
-    /** Counter of budget update events tagged by whether unknown usage was observed. */
     public static final String BUDGET_UPDATED = "ja.agent.budget.updated";
-    /** Counter of incremental estimated monetary cost in major units, tagged by currency. */
     public static final String BUDGET_COST = "ja.agent.budget.cost";
-    /** Counter of {@code LoopGuard} interventions tagged by bounded action. */
     public static final String LOOP_GUARD_TRIGGERED = "ja.agent.loop_guard.triggered";
-    /** Counter of structured-output correction attempts. */
     public static final String OUTPUT_CORRECTION = "ja.agent.output.correction";
-    /** Counter of delegated child-run outcomes. */
     public static final String SUBRUN = "ja.agent.subrun";
-    /** Counter of context compaction outcomes tagged by trigger, strategy, and outcome. */
     public static final String COMPACTIONS_TOTAL = "ja.agent.compactions.total";
-    /** Counter of net input tokens saved by applied compactions. */
     public static final String COMPACTIONS_TOKENS_SAVED = "ja.agent.compactions.tokens.saved";
-    /** Timer of context compaction wall-clock duration across all compaction statuses. */
     public static final String COMPACTIONS_DURATION = "ja.agent.compactions.duration";
-    /** Dedicated counter of summary-generation tokens, kept separate from model turn billing. */
     public static final String COMPACTIONS_SUMMARY_TOKENS = "ja.agent.compactions.summary.tokens";
-    /** Distribution summary of observed context-window utilization ratios by estimate source. */
     public static final String CONTEXT_UTILIZATION = "ja.agent.context.utilization";
-    /** Counter of failed execution lease renewal attempts. */
     public static final String LEASE_RENEW_FAILURES = "ja.agent.lease.renew.failures";
-    /** Timer of run recovery scan passes. */
     public static final String RECOVERY_SCAN_DURATION = "ja.agent.recovery.scan.duration";
-    /** Gauge of recovery candidates skipped during the most recent scan. */
     public static final String RECOVERY_BACKLOG = "ja.agent.recovery.backlog";
-    /** Timer of run admission wait duration tagged by bounded outcome. */
     public static final String ADMISSION_WAIT = "ja.agent.admission.wait";
-    /** Gauge of active SSE event subscriptions. */
     public static final String SSE_SUBSCRIPTIONS_ACTIVE = "ja.agent.sse.subscriptions.active";
-    /** Gauge of active MCP client sessions. */
     public static final String MCP_SESSIONS_ACTIVE = "ja.agent.mcp.sessions.active";
-    /** Gauge of active sandbox containers. */
     public static final String SANDBOX_CONTAINERS_ACTIVE = "ja.agent.sandbox.containers.active";
 
     private final MeterRegistry registry;
@@ -136,9 +101,8 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
     }
 
     /**
-     * Creates the metric facade and eagerly registers the untagged runtime and operational gauges
-     * when metrics are enabled. Registration failures are isolated per gauge so a partial registry
-     * still works.
+     * Creates the metric facade and eagerly registers untagged runtime and operational gauges when
+     * metrics are enabled. Registration failures are isolated per gauge.
      */
     public MicrometerAgentMetrics(MeterRegistry registry, JaObservabilityOptions options) {
         JaObservabilityOptions effective =
@@ -148,44 +112,37 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         this.metricsEnabled = effective.metricsEnabled() && registry != null;
         this.histogramEnabled = effective.histogramEnabled();
         if (metricsEnabled) {
-            registerGauge(RUN_ACTIVE, activeRuns);
-            registerGauge(RUN_WAITING, waitingRuns);
+            registerGauge(RUN_ACTIVE, activeRuns, AtomicLong::doubleValue, RUN_ACTIVE);
+            registerGauge(RUN_WAITING, waitingRuns, AtomicLong::doubleValue, RUN_WAITING);
             registerGauge(
                     RECOVERY_BACKLOG,
                     recoveryBacklog,
+                    GaugeState::doubleValue,
                     "Recovery candidates skipped during the most recent scan");
-            registerGauge(SSE_SUBSCRIPTIONS_ACTIVE, activeSseSubscriptions);
-            registerGauge(MCP_SESSIONS_ACTIVE, activeMcpSessions);
-            registerGauge(SANDBOX_CONTAINERS_ACTIVE, activeSandboxContainers);
+            registerGauge(SSE_SUBSCRIPTIONS_ACTIVE, activeSseSubscriptions, GaugeState::doubleValue, SSE_SUBSCRIPTIONS_ACTIVE);
+            registerGauge(MCP_SESSIONS_ACTIVE, activeMcpSessions, GaugeState::doubleValue, MCP_SESSIONS_ACTIVE);
+            registerGauge(SANDBOX_CONTAINERS_ACTIVE, activeSandboxContainers, GaugeState::doubleValue, SANDBOX_CONTAINERS_ACTIVE);
         }
     }
 
-    /** Registers one untagged gauge backed by an atomic state holder. */
-    private void registerGauge(String name, AtomicLong state) {
+    /** Registers one untagged strong-reference gauge with fault isolation. */
+    private <T> void registerGauge(String name, T state, ToDoubleFunction<T> fn, String description) {
         try {
-            Gauge.builder(name, state, AtomicLong::doubleValue)
-                    .strongReference(true)
-                    .description(name)
-                    .register(registry);
+            Gauge.builder(name, state, fn).strongReference(true).description(description).register(registry);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to register Ja observability gauge {}", name, failure);
         }
     }
 
-    /** Registers one untagged gauge supporting either direct updates or a bound live supplier. */
-    private void registerGauge(String name, GaugeState state) {
-        registerGauge(name, state, name);
-    }
-
-    /** Registers one untagged gauge with an explicit human-readable description. */
-    private void registerGauge(String name, GaugeState state, String description) {
+    /** Runs a metric recording action only when enabled, isolating runtime registry failures. */
+    private void safely(String label, Runnable action) {
+        if (!metricsEnabled) {
+            return;
+        }
         try {
-            Gauge.builder(name, state, GaugeState::doubleValue)
-                    .strongReference(true)
-                    .description(description)
-                    .register(registry);
+            action.run();
         } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to register Ja observability gauge {}", name, failure);
+            LOGGER.debug("Failed to record Ja {} metrics", label, failure);
         }
     }
 
@@ -226,125 +183,61 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         return waitingRuns.get();
     }
 
-    /**
-     * Seeds the waiting gauge from a durable restart snapshot so recovered suspensions are visible
-     * without creating synthetic RunStarted/RunSuspended transitions. Negative counts clamp to zero.
-     */
+    /** Seeds the waiting gauge from a durable restart snapshot; negative counts clamp to zero. */
     public void initializeWaitingRuns(long count) {
         waitingRuns.set(Math.max(0L, count));
     }
 
     /** Records a terminal run outcome and its active execution duration. */
     public void recordRun(String outcome, Duration duration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            String normalizedOutcome = tags.outcome(outcome);
-            incrementCounter(
-                    MeterKey.of(RUN, "outcome", normalizedOutcome),
-                    "Terminal agent runs by outcome");
+        safely("run", () -> {
+            String normalized = tags.outcome(outcome);
+            incrementCounter(MeterKey.of(RUN, "outcome", normalized), "Terminal agent runs by outcome");
             recordTimer(
-                    MeterKey.of(RUN_DURATION, "outcome", normalizedOutcome),
+                    MeterKey.of(RUN_DURATION, "outcome", normalized),
                     "Active agent run execution time excluding suspension waits",
                     duration);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja run metrics", failure);
-        }
+        });
     }
 
     /** Records one completed turn, its outcome, and active execution duration. */
     public void recordTurn(String outcome, Duration duration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            String normalizedOutcome = tags.outcome(outcome);
-            incrementCounter(
-                    MeterKey.of(TURN, "outcome", normalizedOutcome),
-                    "Completed agent turns by outcome");
-            recordTimer(
-                    MeterKey.of(TURN_DURATION, "outcome", normalizedOutcome),
-                    "Agent turn execution time",
-                    duration);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja turn metrics", failure);
-        }
+        safely("turn", () -> {
+            String normalized = tags.outcome(outcome);
+            incrementCounter(MeterKey.of(TURN, "outcome", normalized), "Completed agent turns by outcome");
+            recordTimer(MeterKey.of(TURN_DURATION, "outcome", normalized), "Agent turn execution time", duration);
+        });
     }
 
     /**
      * Records one logical model request with its duration and six independent token dimensions.
-     *
-     * <p>Usage subsets (reasoning and cache tokens) are never added into total tokens; the
-     * provider-reported {@code totalTokens} value is emitted as its own counter and zero fields are
-     * skipped entirely.
+     * Subset tokens (reasoning/cache) are never added into total; zero fields are skipped.
      */
-    public void recordModelCall(
-            String provider,
-            String api,
-            String outcome,
-            Duration duration,
-            Usage usage) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            String normalizedProvider = tags.provider(provider);
-            String normalizedApi = tags.api(api);
-            String normalizedOutcome = tags.outcome(outcome);
+    public void recordModelCall(String provider, String api, String outcome, Duration duration, Usage usage) {
+        safely("model", () -> {
+            String p = tags.provider(provider);
+            String a = tags.api(api);
+            String o = tags.outcome(outcome);
             incrementCounter(
-                    MeterKey.of(
-                            MODEL_CALL,
-                            "provider",
-                            normalizedProvider,
-                            "api",
-                            normalizedApi,
-                            "outcome",
-                            normalizedOutcome),
+                    MeterKey.of(MODEL_CALL, "provider", p, "api", a, "outcome", o),
                     "Logical model calls by provider, api, and outcome");
             recordTimer(
-                    MeterKey.of(
-                            MODEL_DURATION,
-                            "provider",
-                            normalizedProvider,
-                            "api",
-                            normalizedApi,
-                            "outcome",
-                            normalizedOutcome),
+                    MeterKey.of(MODEL_DURATION, "provider", p, "api", a, "outcome", o),
                     "Logical model call duration",
                     duration);
-            if (usage != null) {
-                recordToken(normalizedProvider, "input", usage.inputTokens());
-                recordToken(normalizedProvider, "output", usage.outputTokens());
-                recordToken(normalizedProvider, "cache_read", usage.cacheReadTokens());
-                recordToken(normalizedProvider, "cache_write", usage.cacheWriteTokens());
-                recordToken(normalizedProvider, "reasoning", usage.reasoningTokens());
-                recordToken(normalizedProvider, "total", usage.totalTokens());
-            }
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja model metrics", failure);
-        }
+            emitUsage(usage, (kind, amount) -> recordToken(p, kind, amount));
+        });
     }
 
     /** Records one draft reset event bucketed by a bounded reset reason. */
     public void recordDraftReset(String reason) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(DRAFT_RESET, "reason", tags.draftResetReason(reason)),
-                    "Model draft resets before retry attempts by reason bucket");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja draft reset metrics", failure);
-        }
+        safely("draft reset", () -> incrementCounter(
+                MeterKey.of(DRAFT_RESET, "reason", tags.draftResetReason(reason)),
+                "Model draft resets before retry attempts by reason bucket"));
     }
 
     /** Records one non-zero token dimension for a normalized provider. */
     private void recordToken(String provider, String kind, long amount) {
-        if (amount <= 0L) {
-            return;
-        }
         try {
             incrementCounter(
                     MeterKey.of(MODEL_TOKENS, "provider", provider, "kind", kind),
@@ -357,162 +250,93 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
 
     /** Records one completed tool call with normalized tool name, outcome, and duration. */
     public void recordToolCall(String toolName, String outcome, Duration duration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            String normalizedTool = tags.tool(toolName);
-            String normalizedOutcome = tags.outcome(outcome);
-            incrementCounter(
-                    MeterKey.of(TOOL_CALL, "tool", normalizedTool, "outcome", normalizedOutcome),
-                    "Tool calls by allowlisted tool and outcome");
-            recordTimer(
-                    MeterKey.of(TOOL_DURATION, "tool", normalizedTool, "outcome", normalizedOutcome),
-                    "Tool call duration",
-                    duration);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja tool metrics", failure);
-        }
+        safely("tool", () -> {
+            String t = tags.tool(toolName);
+            String o = tags.outcome(outcome);
+            incrementCounter(MeterKey.of(TOOL_CALL, "tool", t, "outcome", o), "Tool calls by allowlisted tool and outcome");
+            recordTimer(MeterKey.of(TOOL_DURATION, "tool", t, "outcome", o), "Tool call duration", duration);
+        });
     }
 
     /** Records one tool call transitioning to {@code OUTCOME_UNKNOWN}. */
     public void recordToolOutcomeUnknown(String toolName) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(TOOL_OUTCOME_UNKNOWN, "tool", tags.tool(toolName)),
-                    "Tool calls entering OUTCOME_UNKNOWN by allowlisted tool");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja unknown tool outcome metrics", failure);
-        }
+        safely("unknown tool outcome", () -> incrementCounter(
+                MeterKey.of(TOOL_OUTCOME_UNKNOWN, "tool", tags.tool(toolName)),
+                "Tool calls entering OUTCOME_UNKNOWN by allowlisted tool"));
     }
 
     /** Records one operator resolution of an unknown tool outcome. */
     public void recordToolOutcomeResolved(OutcomeDisposition disposition) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(TOOL_OUTCOME_RESOLVED, "disposition", tags.disposition(disposition)),
-                    "Resolved unknown tool outcomes by disposition");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja resolved tool outcome metrics", failure);
-        }
+        safely("resolved tool outcome", () -> incrementCounter(
+                MeterKey.of(TOOL_OUTCOME_RESOLVED, "disposition", tags.disposition(disposition)),
+                "Resolved unknown tool outcomes by disposition"));
     }
 
     /** Records one opened suspension item, also incrementing approval metrics for approval items. */
     public void recordSuspensionOpened(SuspensionKind kind, String approvalToolName) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
+        safely("suspension opened", () -> {
             incrementCounter(
                     MeterKey.of(SUSPENSION_OPENED, "kind", tags.suspensionKind(kind)),
                     "Opened suspension items by kind");
             if (kind == SuspensionKind.APPROVAL) {
                 recordApprovalRequested(approvalToolName);
             }
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja suspension opened metrics", failure);
-        }
+        });
     }
 
     /** Records one resolved suspension item, also incrementing approval metrics for approval items. */
     public void recordSuspensionItemResolved(SuspensionItem item, Duration waitDuration) {
-        if (item == null) {
-            return;
+        if (item != null) {
+            recordSuspensionItemResolved(item.kind(), item.state(), waitDuration);
         }
-        recordSuspensionItemResolved(item.kind(), item.state(), waitDuration);
     }
 
     /** Records one resolved suspension item by kind, item state, and wait duration. */
-    public void recordSuspensionItemResolved(
-            SuspensionKind kind, ItemState state, Duration waitDuration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
+    public void recordSuspensionItemResolved(SuspensionKind kind, ItemState state, Duration waitDuration) {
+        safely("suspension resolution", () -> {
             String normalizedKind = tags.suspensionKind(kind);
             String normalizedDecision = tags.decision(kind, state);
             Duration boundedWait = nonNegative(waitDuration);
             incrementCounter(
-                    MeterKey.of(
-                            SUSPENSION_RESOLVED,
-                            "kind",
-                            normalizedKind,
-                            "decision",
-                            normalizedDecision),
+                    MeterKey.of(SUSPENSION_RESOLVED, "kind", normalizedKind, "decision", normalizedDecision),
                     "Resolved suspension items by kind and decision");
             recordTimer(
-                    MeterKey.of(
-                            SUSPENSION_WAIT_DURATION,
-                            "kind",
-                            normalizedKind,
-                            "decision",
-                            normalizedDecision),
+                    MeterKey.of(SUSPENSION_WAIT_DURATION, "kind", normalizedKind, "decision", normalizedDecision),
                     "Suspension item wait duration by kind and decision",
                     boundedWait);
             if (kind == SuspensionKind.APPROVAL) {
                 recordApprovalResolved(normalizedDecision, boundedWait);
             }
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja suspension resolution metrics", failure);
-        }
+        });
     }
 
     /** Records one approval request against its allowlisted tool tag. */
     public void recordApprovalRequested(String toolName) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(APPROVAL_REQUESTED, "tool", tags.tool(toolName)),
-                    "Approval requests by allowlisted tool");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja approval request metrics", failure);
-        }
+        safely("approval request", () -> incrementCounter(
+                MeterKey.of(APPROVAL_REQUESTED, "tool", tags.tool(toolName)),
+                "Approval requests by allowlisted tool"));
     }
 
     /** Records one resolved approval with its normalized decision and waiting duration. */
     public void recordApprovalResolved(String decision, Duration waitDuration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            String normalizedDecision = tags.decision(decision);
-            incrementCounter(
-                    MeterKey.of(APPROVAL_RESOLVED, "decision", normalizedDecision),
-                    "Resolved approvals by decision");
+        safely("approval resolution", () -> {
+            String normalized = tags.decision(decision);
+            incrementCounter(MeterKey.of(APPROVAL_RESOLVED, "decision", normalized), "Resolved approvals by decision");
             recordTimer(
-                    MeterKey.of(APPROVAL_WAIT_DURATION, "decision", normalizedDecision),
+                    MeterKey.of(APPROVAL_WAIT_DURATION, "decision", normalized),
                     "Approval wait duration by decision",
                     waitDuration);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja approval resolution metrics", failure);
-        }
+        });
     }
 
     /**
      * Records a budget update and optional positive incremental cost in major currency units.
-     *
-     * <p>When pricing is absent ({@code currency} or {@code costDelta} is {@code null}), no cost
-     * counter is fabricated so the registry never reports synthetic USD values.
+     * Absent pricing never fabricates a synthetic USD series.
      */
-    public void recordBudgetUpdated(
-            boolean unknownUsagePresent, String currency, BigDecimal costDelta) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
+    public void recordBudgetUpdated(boolean unknownUsagePresent, String currency, BigDecimal costDelta) {
+        safely("budget", () -> {
             incrementCounter(
-                    MeterKey.of(
-                            BUDGET_UPDATED,
-                            "unknown_usage",
-                            Boolean.toString(unknownUsagePresent)),
+                    MeterKey.of(BUDGET_UPDATED, "unknown_usage", Boolean.toString(unknownUsagePresent)),
                     "Run budget accounting updates by unknown usage presence");
             if (currency != null && costDelta != null && costDelta.signum() > 0) {
                 incrementCounter(
@@ -521,62 +345,33 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                         "major",
                         costDelta.doubleValue());
             }
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja budget metrics", failure);
-        }
+        });
     }
 
     /** Records one {@code LoopGuard} intervention tagged by its bounded action vocabulary. */
     public void recordLoopGuardTriggered(String action) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(LOOP_GUARD_TRIGGERED, "action", tags.loopGuardAction(action)),
-                    "LoopGuard interventions by action");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja loop guard metrics", failure);
-        }
+        safely("loop guard", () -> incrementCounter(
+                MeterKey.of(LOOP_GUARD_TRIGGERED, "action", tags.loopGuardAction(action)),
+                "LoopGuard interventions by action"));
     }
 
     /** Records one structured-output correction request by normalized strategy and reason bucket. */
     public void recordOutputCorrection(String strategy, String reason) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(
-                            OUTPUT_CORRECTION,
-                            "strategy",
-                            tags.strategy(strategy),
-                            "reason",
-                            tags.reason(reason)),
-                    "Structured output corrections by strategy and reason bucket");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja output correction metrics", failure);
-        }
+        safely("output correction", () -> incrementCounter(
+                MeterKey.of(OUTPUT_CORRECTION, "strategy", tags.strategy(strategy), "reason", tags.reason(reason)),
+                "Structured output corrections by strategy and reason bucket"));
     }
 
     /** Records one delegated child-run terminal outcome. */
     public void recordSubRun(String outcome) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(SUBRUN, "outcome", tags.outcome(outcome)),
-                    "Delegated child runs by outcome");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja subrun metrics", failure);
-        }
+        safely("subrun", () -> incrementCounter(
+                MeterKey.of(SUBRUN, "outcome", tags.outcome(outcome)),
+                "Delegated child runs by outcome"));
     }
 
     /**
      * Records a compaction outcome across all four terminal statuses ({@code APPLIED},
-     * {@code SKIPPED}, {@code FAILED}, {@code CANCELLED}), preserving elapsed duration and any
-     * summary-generation tokens already consumed even when no boundary is committed.
+     * {@code SKIPPED}, {@code FAILED}, {@code CANCELLED}), preserving duration and summary tokens.
      */
     public void recordCompactionEnded(
             String trigger,
@@ -597,12 +392,8 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
     }
 
     /**
-     * Records a completed manual compaction attempt through the framework-neutral
-     * {@link OperationalMetrics} SPI while preserving existing low-cardinality compaction tags.
-     *
-     * <p>The {@code provider} argument is intentionally not attached to compaction meters so
-     * existing metric series keep their established {@code trigger}/{@code strategy}/{@code outcome}
-     * cardinality.
+     * Records a completed manual compaction attempt through {@link OperationalMetrics}. The
+     * {@code provider} argument is intentionally excluded to keep existing compaction cardinality.
      */
     @Override
     public void recordCompactionEnded(
@@ -615,28 +406,22 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             long summaryInputTokens,
             long summaryOutputTokens) {
         CompactionStatus parsedStatus = parseCompactionStatus(status);
-        String normalizedOutcome;
-        if (parsedStatus != null) {
-            normalizedOutcome = tags.compactionStatus(parsedStatus);
-        } else if (status == null || status.isBlank()) {
-            normalizedOutcome = LowCardinalityTags.UNKNOWN;
-        } else {
-            normalizedOutcome = LowCardinalityTags.OTHER;
-        }
+        String normalizedOutcome = parsedStatus != null
+                ? tags.compactionStatus(parsedStatus)
+                : (status == null || status.isBlank() ? LowCardinalityTags.UNKNOWN : LowCardinalityTags.OTHER);
         long input = Math.max(0L, summaryInputTokens);
         long output = Math.max(0L, summaryOutputTokens);
         long total = Long.MAX_VALUE - input < output ? Long.MAX_VALUE : input + output;
         Usage summaryUsage = (input > 0L || output > 0L)
                 ? new Usage(input, output, 0L, 0L, 0L, total)
                 : null;
-        Duration duration = durationMs < 0L ? Duration.ZERO : Duration.ofMillis(durationMs);
         recordCompactionOutcome(
                 trigger,
                 summarySource,
                 parsedStatus == CompactionStatus.APPLIED,
                 normalizedOutcome,
                 Math.max(0L, tokensSaved),
-                duration,
+                durationMs < 0L ? Duration.ZERO : Duration.ofMillis(durationMs),
                 summaryUsage);
     }
 
@@ -649,70 +434,26 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             long tokensSaved,
             Duration duration,
             Usage summaryUsage) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            String normalizedTrigger = tags.compactionTrigger(trigger);
-            String normalizedStrategy = tags.compactionStrategy(strategy);
+        safely("compaction outcome", () -> {
+            String t = tags.compactionTrigger(trigger);
+            String s = tags.compactionStrategy(strategy);
             incrementCounter(
-                    MeterKey.of(
-                            COMPACTIONS_TOTAL,
-                            "trigger",
-                            normalizedTrigger,
-                            "strategy",
-                            normalizedStrategy,
-                            "outcome",
-                            normalizedOutcome),
+                    MeterKey.of(COMPACTIONS_TOTAL, "trigger", t, "strategy", s, "outcome", normalizedOutcome),
                     "Context compaction attempts by trigger, strategy, and outcome");
             if (applied) {
                 incrementCounter(
-                        MeterKey.of(
-                                COMPACTIONS_TOKENS_SAVED,
-                                "trigger",
-                                normalizedTrigger,
-                                "strategy",
-                                normalizedStrategy),
+                        MeterKey.of(COMPACTIONS_TOKENS_SAVED, "trigger", t, "strategy", s),
                         "Estimated tokens saved by applied context compactions",
                         (double) Math.max(0L, tokensSaved));
             }
             if (duration != null) {
                 recordTimer(
-                        MeterKey.of(
-                                COMPACTIONS_DURATION,
-                                "trigger",
-                                normalizedTrigger,
-                                "strategy",
-                                normalizedStrategy),
+                        MeterKey.of(COMPACTIONS_DURATION, "trigger", t, "strategy", s),
                         "Context compaction duration",
                         duration);
             }
-            if (summaryUsage != null) {
-                recordCompactionSummaryToken(
-                        normalizedTrigger, normalizedStrategy, "input", summaryUsage.inputTokens());
-                recordCompactionSummaryToken(
-                        normalizedTrigger, normalizedStrategy, "output", summaryUsage.outputTokens());
-                recordCompactionSummaryToken(
-                        normalizedTrigger,
-                        normalizedStrategy,
-                        "cache_read",
-                        summaryUsage.cacheReadTokens());
-                recordCompactionSummaryToken(
-                        normalizedTrigger,
-                        normalizedStrategy,
-                        "cache_write",
-                        summaryUsage.cacheWriteTokens());
-                recordCompactionSummaryToken(
-                        normalizedTrigger,
-                        normalizedStrategy,
-                        "reasoning",
-                        summaryUsage.reasoningTokens());
-                recordCompactionSummaryToken(
-                        normalizedTrigger, normalizedStrategy, "total", summaryUsage.totalTokens());
-            }
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja compaction outcome metrics", failure);
-        }
+            emitUsage(summaryUsage, (kind, amount) -> recordCompactionSummaryToken(t, s, kind, amount));
+        });
     }
 
     /** Parses a compaction status label without throwing on unrecognized or blank inputs. */
@@ -737,54 +478,50 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             long tokensAfter,
             Duration duration,
             Usage summaryUsage) {
-        recordCompactionEnded(
-                trigger,
-                strategy,
-                CompactionStatus.APPLIED,
-                tokensBefore,
-                tokensAfter,
-                duration,
-                summaryUsage);
+        recordCompactionEnded(trigger, strategy, CompactionStatus.APPLIED, tokensBefore, tokensAfter, duration, summaryUsage);
     }
 
     /** Records one failed compaction attempt under the bounded compaction counter. */
     public void recordCompactionFailed(String trigger, String strategy) {
-        recordCompactionEnded(
-                trigger, strategy, CompactionStatus.FAILED, 0L, 0L, null, null);
+        recordCompactionEnded(trigger, strategy, CompactionStatus.FAILED, 0L, 0L, null, null);
     }
 
     /** Records one context utilization ratio sample grouped by estimate provenance. */
     public void recordContextUsage(String source, double utilizationRatio) {
-        try {
-            if (!metricsEnabled || !Double.isFinite(utilizationRatio) || utilizationRatio < 0.0) {
-                return;
-            }
-            DistributionSummary.builder(CONTEXT_UTILIZATION)
-                    .tag("source", tags.estimateSource(source))
-                    .description("Context input token utilization ratio by estimate source")
-                    .register(registry)
-                    .record(utilizationRatio);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja context usage metrics", failure);
+        if (!Double.isFinite(utilizationRatio) || utilizationRatio < 0.0) {
+            return;
+        }
+        safely("context usage", () -> DistributionSummary.builder(CONTEXT_UTILIZATION)
+                .tag("source", tags.estimateSource(source))
+                .description("Context input token utilization ratio by estimate source")
+                .register(registry)
+                .record(utilizationRatio));
+    }
+
+    /** Emits each positive token dimension of {@code usage} to the supplied consumer. */
+    private static void emitUsage(Usage usage, BiConsumer<String, Long> emitter) {
+        if (usage == null) {
+            return;
+        }
+        emitPositive(emitter, "input", usage.inputTokens());
+        emitPositive(emitter, "output", usage.outputTokens());
+        emitPositive(emitter, "cache_read", usage.cacheReadTokens());
+        emitPositive(emitter, "cache_write", usage.cacheWriteTokens());
+        emitPositive(emitter, "reasoning", usage.reasoningTokens());
+        emitPositive(emitter, "total", usage.totalTokens());
+    }
+
+    private static void emitPositive(BiConsumer<String, Long> emitter, String kind, long amount) {
+        if (amount > 0L) {
+            emitter.accept(kind, amount);
         }
     }
 
     /** Records one non-zero compaction summary token dimension separately from turn model usage. */
-    private void recordCompactionSummaryToken(
-            String trigger, String strategy, String kind, long amount) {
-        if (amount <= 0L) {
-            return;
-        }
+    private void recordCompactionSummaryToken(String trigger, String strategy, String kind, long amount) {
         try {
             incrementCounter(
-                    MeterKey.of(
-                            COMPACTIONS_SUMMARY_TOKENS,
-                            "trigger",
-                            trigger,
-                            "strategy",
-                            strategy,
-                            "kind",
-                            kind),
+                    MeterKey.of(COMPACTIONS_SUMMARY_TOKENS, "trigger", trigger, "strategy", strategy, "kind", kind),
                     "Tokens consumed by compaction summarization",
                     (double) amount);
         } catch (RuntimeException failure) {
@@ -792,10 +529,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         }
     }
 
-    /**
-     * Resolves a cached {@link Counter} or registers it outside any map lock so broken registries
-     * never poison the cache.
-     */
+    /** Resolves a cached {@link Counter} or registers it outside any map lock to avoid poisoning. */
     private Counter counter(MeterKey key, String description, String baseUnit) {
         Counter cached = counterCache.get(key);
         if (cached != null) {
@@ -805,9 +539,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         if (baseUnit != null) {
             builder.baseUnit(baseUnit);
         }
-        key.applyTo(builder);
+        key.applyTo(builder::tag);
         Counter registered = builder.register(registry);
-        if (registered != null && counterCache.size() < MAX_CACHED_METERS) {
+        if (counterCache.size() < MAX_CACHED_METERS) {
             Counter existing = counterCache.putIfAbsent(key, registered);
             if (existing != null) {
                 return existing;
@@ -816,19 +550,16 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         return registered;
     }
 
-    /** Increments a cached counter by 1 and evicts the entry if the handle itself fails. */
     private void incrementCounter(MeterKey key, String description) {
         incrementCounter(key, description, null, 1.0);
     }
 
-    /** Increments a cached counter by {@code amount} and evicts the entry if the handle fails. */
     private void incrementCounter(MeterKey key, String description, double amount) {
         incrementCounter(key, description, null, amount);
     }
 
     /** Increments a cached counter with optional base unit, evicting the handle on failure. */
-    private void incrementCounter(
-            MeterKey key, String description, String baseUnit, double amount) {
+    private void incrementCounter(MeterKey key, String description, String baseUnit, double amount) {
         Counter counter = counter(key, description, baseUnit);
         try {
             counter.increment(amount);
@@ -838,19 +569,19 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         }
     }
 
-    /**
-     * Resolves a cached {@link Timer} or registers it outside any map lock so broken registries
-     * never poison the cache.
-     */
+    /** Resolves a cached {@link Timer} or registers it outside any map lock to avoid poisoning. */
     private Timer timer(MeterKey key, String description) {
         Timer cached = timerCache.get(key);
         if (cached != null) {
             return cached;
         }
-        Timer.Builder builder = timerBuilder(key.name()).description(description);
-        key.applyTo(builder);
+        Timer.Builder builder = Timer.builder(key.name()).description(description);
+        if (histogramEnabled) {
+            builder.publishPercentileHistogram();
+        }
+        key.applyTo(builder::tag);
         Timer registered = builder.register(registry);
-        if (registered != null && timerCache.size() < MAX_CACHED_METERS) {
+        if (timerCache.size() < MAX_CACHED_METERS) {
             Timer existing = timerCache.putIfAbsent(key, registered);
             if (existing != null) {
                 return existing;
@@ -870,75 +601,45 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         }
     }
 
-    /** Builds a timer builder and applies histogram publishing when configured. */
-    private Timer.Builder timerBuilder(String name) {
-        Timer.Builder builder = Timer.builder(name);
-        if (histogramEnabled) {
-            builder.publishPercentileHistogram();
-        }
-        return builder;
-    }
-
     /** Clamps null or negative durations to zero so Micrometer never rejects a sample. */
     private static Duration nonNegative(Duration duration) {
-        if (duration == null || duration.isNegative()) {
-            return Duration.ZERO;
-        }
-        return duration;
+        return duration == null || duration.isNegative() ? Duration.ZERO : duration;
     }
 
-    /** Saturating increment so an overflow or duplicate event can never corrupt gauge display. */
+    /** Saturating increment preventing overflow from corrupting gauge display. */
     private static void increment(AtomicLong value) {
         value.updateAndGet(current -> current == Long.MAX_VALUE ? current : current + 1L);
     }
 
-    /** Saturating decrement so late or duplicate callbacks never produce a negative gauge. */
+    /** Saturating decrement preventing late or duplicate callbacks from driving gauges negative. */
     private static void decrement(AtomicLong value) {
         value.updateAndGet(current -> current > 0L ? current - 1L : 0L);
+    }
+
+    private static void bindInt(GaugeState state, IntSupplier countSupplier) {
+        state.bind(countSupplier == null ? null : countSupplier::getAsInt);
     }
 
     /** Records one failed execution lease renewal attempt without high-cardinality tags. */
     @Override
     public void recordLeaseRenewFailure() {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            incrementCounter(
-                    MeterKey.of(LEASE_RENEW_FAILURES),
-                    "Failed execution lease renewal attempts");
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja lease renewal failure metric", failure);
-        }
+        safely("lease renewal failure", () -> incrementCounter(
+                MeterKey.of(LEASE_RENEW_FAILURES),
+                "Failed execution lease renewal attempts"));
     }
 
-    /**
-     * Records one recovery-scan pass count through the framework-neutral {@link OperationalMetrics}
-     * SPI. Updates the backlog gauge only when no live supplier is bound so pull-based gauges are
-     * never overwritten by scan snapshots.
-     */
     @Override
     public void recordRecoveryScan(int scanned, int recovered) {
         recordRecoveryScan(scanned, recovered, Duration.ZERO);
     }
 
-    /**
-     * Records one recovery-scan pass count and elapsed duration through the framework-neutral
-     * {@link OperationalMetrics} SPI. Updates the backlog gauge only when no live supplier is bound
-     * so pull-based gauges are never overwritten by scan snapshots.
-     */
     @Override
     public void recordRecoveryScan(int scanned, int recovered, Duration duration) {
-        long pending = Math.max(0L, (long) Math.max(0, scanned) - (long) Math.max(0, recovered));
-        recoveryBacklog.setIfUnbound(pending);
+        recoveryBacklog.setIfUnbound(Math.max(0L, (long) Math.max(0, scanned) - (long) Math.max(0, recovered)));
         recordRecoveryScan(duration);
     }
 
-    /**
-     * Records one recovery-scan pass aligning the unbound backlog gauge with
-     * {@code RunRecoveryScanner.lastBacklogCount()} (skipped candidates only, excluding pre-claim
-     * rejections).
-     */
+    /** Aligns the unbound backlog gauge with {@code RunRecoveryScanner.lastBacklogCount()}. */
     @Override
     public void recordRecoveryScan(int scanned, int recovered, int skipped, Duration duration) {
         recoveryBacklog.setIfUnbound(Math.max(0L, skipped));
@@ -947,17 +648,10 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
 
     /** Records the wall-clock duration of one run recovery scan pass. */
     public void recordRecoveryScan(Duration duration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            recordTimer(
-                    MeterKey.of(RECOVERY_SCAN_DURATION),
-                    "Run recovery scan pass duration",
-                    duration);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja recovery scan metric", failure);
-        }
+        safely("recovery scan", () -> recordTimer(
+                MeterKey.of(RECOVERY_SCAN_DURATION),
+                "Run recovery scan pass duration",
+                duration));
     }
 
     /** Records one run recovery scan pass duration and updates the recovery backlog gauge. */
@@ -966,40 +660,31 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         recordRecoveryScan(duration);
     }
 
-    /** Updates the recovery backlog gauge, clamping negative values to zero. */
     public void setRecoveryBacklog(long backlog) {
         recoveryBacklog.set(backlog);
     }
 
-    /** Binds the recovery backlog gauge to a live integer supplier; {@code null} restores push mode. */
     @Override
     public void bindRecoveryBacklog(IntSupplier countSupplier) {
-        bindRecoveryBacklog(countSupplier == null ? null : (LongSupplier) countSupplier::getAsInt);
+        bindInt(recoveryBacklog, countSupplier);
     }
 
-    /** Binds the recovery backlog gauge to a live supplier; passing {@code null} restores push mode. */
     public void bindRecoveryBacklog(LongSupplier backlogSupplier) {
         recoveryBacklog.bind(backlogSupplier);
     }
 
-    /** Returns the current non-negative recovery backlog count. */
     public long recoveryBacklog() {
         return recoveryBacklog.get();
     }
 
-    /** Records a successful admission wait duration using the normalized {@code success} outcome tag. */
     @Override
     public void recordAdmissionWait(Duration duration) {
         recordAdmissionWait(duration, true);
     }
 
     /**
-     * Records run admission wait time tagged by the bounded binary admission outcome
-     * ({@code success} when admitted, {@code rejected} otherwise).
-     *
-     * <p>Bypasses {@link LowCardinalityTags#outcome(String)} intentionally because the general
-     * outcome normalizer maps {@code rejected} to {@code denied}; the boolean overload already
-     * restricts the tag value to a fixed two-element vocabulary.
+     * Records admission wait using the fixed binary vocabulary ({@code success}/{@code rejected}),
+     * intentionally bypassing {@link LowCardinalityTags#outcome(String)} which maps rejected to denied.
      */
     @Override
     public void recordAdmissionWait(Duration waitDuration, boolean admitted) {
@@ -1011,80 +696,60 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         recordAdmissionWaitTag(tags.outcome(outcome), duration);
     }
 
-    /** Shared guarded emitter accepting an already-bounded {@code outcome} tag value. */
     private void recordAdmissionWaitTag(String boundedOutcome, Duration duration) {
-        try {
-            if (!metricsEnabled) {
-                return;
-            }
-            recordTimer(
-                    MeterKey.of(ADMISSION_WAIT, "outcome", boundedOutcome),
-                    "Time spent waiting for execution admission by outcome",
-                    duration);
-        } catch (RuntimeException failure) {
-            LOGGER.debug("Failed to record Ja admission wait metric", failure);
-        }
+        safely("admission wait", () -> recordTimer(
+                MeterKey.of(ADMISSION_WAIT, "outcome", boundedOutcome),
+                "Time spent waiting for execution admission by outcome",
+                duration));
     }
 
-    /** Updates the active SSE subscription gauge, clamping negative values to zero. */
     public void setActiveSseSubscriptions(long count) {
         activeSseSubscriptions.set(count);
     }
 
-    /** Binds the active SSE subscription gauge to a live integer supplier; {@code null} restores push mode. */
     @Override
     public void bindActiveSseSubscriptions(IntSupplier countSupplier) {
-        bindActiveSseSubscriptions(countSupplier == null ? null : (LongSupplier) countSupplier::getAsInt);
+        bindInt(activeSseSubscriptions, countSupplier);
     }
 
-    /** Binds the active SSE subscription gauge to a live supplier; passing {@code null} restores push mode. */
     public void bindActiveSseSubscriptions(LongSupplier activeSupplier) {
         activeSseSubscriptions.bind(activeSupplier);
     }
 
-    /** Returns the current non-negative active SSE subscription count. */
     public long activeSseSubscriptions() {
         return activeSseSubscriptions.get();
     }
 
-    /** Updates the active MCP session gauge, clamping negative values to zero. */
     public void setActiveMcpSessions(long count) {
         activeMcpSessions.set(count);
     }
 
-    /** Binds the active MCP session gauge to a live integer supplier; {@code null} restores push mode. */
     @Override
     public void bindActiveMcpSessions(IntSupplier countSupplier) {
-        bindActiveMcpSessions(countSupplier == null ? null : (LongSupplier) countSupplier::getAsInt);
+        bindInt(activeMcpSessions, countSupplier);
     }
 
-    /** Binds the active MCP session gauge to a live supplier; passing {@code null} restores push mode. */
     public void bindActiveMcpSessions(LongSupplier activeSupplier) {
         activeMcpSessions.bind(activeSupplier);
     }
 
-    /** Returns the current non-negative active MCP session count. */
     public long activeMcpSessions() {
         return activeMcpSessions.get();
     }
 
-    /** Updates the active sandbox container gauge, clamping negative values to zero. */
     public void setActiveSandboxContainers(long count) {
         activeSandboxContainers.set(count);
     }
 
-    /** Binds the active sandbox container gauge to a live integer supplier; {@code null} restores push mode. */
     @Override
     public void bindActiveSandboxContainers(IntSupplier countSupplier) {
-        bindActiveSandboxContainers(countSupplier == null ? null : (LongSupplier) countSupplier::getAsInt);
+        bindInt(activeSandboxContainers, countSupplier);
     }
 
-    /** Binds the active sandbox container gauge to a live supplier; passing {@code null} restores push mode. */
     public void bindActiveSandboxContainers(LongSupplier activeSupplier) {
         activeSandboxContainers.bind(activeSupplier);
     }
 
-    /** Returns the current non-negative active sandbox container count. */
     public long activeSandboxContainers() {
         return activeSandboxContainers.get();
     }
@@ -1096,16 +761,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
 
     /**
      * Fixed-arity meter cache key holding the metric name and up to three normalized tag pairs so
-     * hot-path lookups avoid building {@link Counter.Builder}/{@link Timer.Builder} instances.
+     * hot-path lookups avoid allocating {@link Counter.Builder}/{@link Timer.Builder} instances.
      */
-    private record MeterKey(
-            String name,
-            String k1,
-            String v1,
-            String k2,
-            String v2,
-            String k3,
-            String v3) {
+    private record MeterKey(String name, String k1, String v1, String k2, String v2, String k3, String v3) {
         static MeterKey of(String name) {
             return new MeterKey(name, null, null, null, null, null, null);
         }
@@ -1118,40 +776,24 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             return new MeterKey(name, k1, v1, k2, v2, null, null);
         }
 
-        static MeterKey of(
-                String name, String k1, String v1, String k2, String v2, String k3, String v3) {
+        static MeterKey of(String name, String k1, String v1, String k2, String v2, String k3, String v3) {
             return new MeterKey(name, k1, v1, k2, v2, k3, v3);
         }
 
-        void applyTo(Counter.Builder builder) {
+        void applyTo(BiConsumer<String, String> tagger) {
             if (k1 != null) {
-                builder.tag(k1, v1);
+                tagger.accept(k1, v1);
             }
             if (k2 != null) {
-                builder.tag(k2, v2);
+                tagger.accept(k2, v2);
             }
             if (k3 != null) {
-                builder.tag(k3, v3);
-            }
-        }
-
-        void applyTo(Timer.Builder builder) {
-            if (k1 != null) {
-                builder.tag(k1, v1);
-            }
-            if (k2 != null) {
-                builder.tag(k2, v2);
-            }
-            if (k3 != null) {
-                builder.tag(k3, v3);
+                tagger.accept(k3, v3);
             }
         }
     }
 
-    /**
-     * Thread-safe gauge backing value supporting both direct atomic updates and optional live
-     * suppliers without registering duplicate {@code Meter.Id} instances.
-     */
+    /** Thread-safe gauge backing value supporting direct updates and optional live suppliers. */
     private static final class GaugeState {
         private final AtomicLong value = new AtomicLong();
         private final AtomicReference<LongSupplier> supplier = new AtomicReference<>();
@@ -1161,7 +803,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             value.set(Math.max(0L, count));
         }
 
-        /** Updates the push-mode value without clearing an explicitly bound live supplier. */
+        /** Updates push-mode value without clearing an explicitly bound live supplier. */
         private void setIfUnbound(long count) {
             if (supplier.get() == null) {
                 value.set(Math.max(0L, count));

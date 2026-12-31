@@ -4,15 +4,13 @@ package io.github.kongweiguang.ja.store.jdbc.maintenance;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
+import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
 import io.github.kongweiguang.ja.store.jdbc.execution.JdbcRunDao;
 import io.github.kongweiguang.ja.store.jdbc.execution.JdbcToolIntentDao;
 import io.github.kongweiguang.ja.store.jdbc.session.JdbcSessionDao;
 import io.github.kongweiguang.ja.store.jdbc.suspension.JdbcSuspensionDao;
-import io.github.kongweiguang.ja.ai.error.JaException;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,12 +20,11 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * JDBC DAO for paginated administrative session listing across single or all tenant partitions.
+ * JDBC DAO for paginated administrative session listing and bounded retention purging.
  *
- * <p>Returns all sessions (never filtered to waiting/suspended states) in deterministic
- * {@code updated_at_ms DESC, tenant_id ASC, user_id ASC, session_id ASC} order matching
- * {@code InMemoryAgentStore}. Accepts a caller-owned {@link Connection} and never commits or
- * rolls back.
+ * <p>Returns sessions in deterministic {@code updated_at_ms DESC, tenant_id ASC, user_id ASC,
+ * session_id ASC} order matching {@code InMemoryAgentStore}. Accepts a caller-owned
+ * {@link Connection} and never commits or rolls back.
  *
  * @author kongweiguang
  */
@@ -37,26 +34,19 @@ public final class JdbcMaintenanceDao {
     /** Maximum number of archived sessions locked and deleted inside one bounded retention transaction. */
     public static final int MAX_RETENTION_PAGE_SIZE = 256;
 
-    private static final String SELECT_COLUMNS =
-            "tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, "
-                    + "title, metadata_json, created_at_ms, updated_at_ms, archived_at_ms";
-
     private static final String LIST_PARTITION =
-            "SELECT " + SELECT_COLUMNS + " FROM ja_session "
+            "SELECT " + JdbcSessionDao.SELECT_COLUMNS + " FROM ja_session "
                     + "WHERE tenant_id = ? AND user_id = ? "
-                    + "ORDER BY updated_at_ms DESC, tenant_id ASC, user_id ASC, session_id ASC "
-                    + "LIMIT ? OFFSET ?";
+                    + "ORDER BY updated_at_ms DESC, tenant_id ASC, user_id ASC, session_id ASC LIMIT ? OFFSET ?";
 
     private static final String LIST_ALL =
-            "SELECT " + SELECT_COLUMNS + " FROM ja_session "
-                    + "ORDER BY updated_at_ms DESC, tenant_id ASC, user_id ASC, session_id ASC "
-                    + "LIMIT ? OFFSET ?";
+            "SELECT " + JdbcSessionDao.SELECT_COLUMNS + " FROM ja_session "
+                    + "ORDER BY updated_at_ms DESC, tenant_id ASC, user_id ASC, session_id ASC LIMIT ? OFFSET ?";
 
     private static final String SELECT_ARCHIVED_BEFORE =
             "SELECT tenant_id, user_id, session_id, archived_at_ms FROM ja_session "
                     + "WHERE archived_at_ms IS NOT NULL AND archived_at_ms < ? "
-                    + "ORDER BY archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC "
-                    + "LIMIT ?";
+                    + "ORDER BY archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC LIMIT ?";
 
     private static final String SELECT_ARCHIVED_BEFORE_AFTER =
             "SELECT tenant_id, user_id, session_id, archived_at_ms FROM ja_session "
@@ -65,8 +55,7 @@ public final class JdbcMaintenanceDao {
                     + "OR (archived_at_ms = ? AND tenant_id > ?) "
                     + "OR (archived_at_ms = ? AND tenant_id = ? AND user_id > ?) "
                     + "OR (archived_at_ms = ? AND tenant_id = ? AND user_id = ? AND session_id > ?)) "
-                    + "ORDER BY archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC "
-                    + "LIMIT ?";
+                    + "ORDER BY archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC LIMIT ?";
 
     private final JdbcSessionDao sessionDao;
 
@@ -85,19 +74,12 @@ public final class JdbcMaintenanceDao {
         }
         String normalizedTenant = normalize(tenantId, SessionKey.DEFAULT_TENANT);
         String normalizedUser = normalize(userId, SessionKey.DEFAULT_USER);
-        List<SessionSnapshot> results = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(LIST_PARTITION)) {
-            statement.setString(1, normalizedTenant);
-            statement.setString(2, normalizedUser);
-            statement.setInt(3, limit);
-            statement.setInt(4, offset);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    results.add(sessionDao.mapRow(rows));
-                }
-            }
-        }
-        return List.copyOf(results);
+        return JdbcValues.queryList(connection, LIST_PARTITION, s -> {
+            s.setString(1, normalizedTenant);
+            s.setString(2, normalizedUser);
+            s.setInt(3, limit);
+            s.setInt(4, offset);
+        }, sessionDao::mapRow);
     }
 
     /** Lists all sessions across every tenant/user partition using bounded pagination. */
@@ -107,25 +89,13 @@ public final class JdbcMaintenanceDao {
         if (limit == 0) {
             return List.of();
         }
-        List<SessionSnapshot> results = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(LIST_ALL)) {
-            statement.setInt(1, limit);
-            statement.setInt(2, offset);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    results.add(sessionDao.mapRow(rows));
-                }
-            }
-        }
-        return List.copyOf(results);
+        return JdbcValues.queryList(connection, LIST_ALL, s -> {
+            s.setInt(1, limit);
+            s.setInt(2, offset);
+        }, sessionDao::mapRow);
     }
 
-    /**
-     * Selects up to {@code limit} archived session cursors strictly older than {@code cutoff} and
-     * strictly after {@code after} in deterministic
-     * {@code archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC} order so retention
-     * purging advances past skipped sessions without starving eligible candidates.
-     */
+    /** Scans up to {@code limit} archived sessions older than {@code cutoff} with composite keyset pagination. */
     public List<ArchivedSessionCursor> findArchivedSessionsPage(
             Connection connection, Instant cutoff, ArchivedSessionCursor after, int limit)
             throws SQLException {
@@ -137,46 +107,30 @@ public final class JdbcMaintenanceDao {
             return List.of();
         }
         String sql = after == null ? SELECT_ARCHIVED_BEFORE : SELECT_ARCHIVED_BEFORE_AFTER;
-        List<ArchivedSessionCursor> page = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setLong(1, JdbcValues.exclusiveCutoffMillis(cutoff));
-            int limitParam = 2;
-            if (after != null) {
-                long afterMs = after.archivedAtMs();
-                SessionKey key = after.sessionKey();
-                statement.setLong(2, afterMs);
-                statement.setLong(3, afterMs);
-                statement.setString(4, key.tenantId());
-                statement.setLong(5, afterMs);
-                statement.setString(6, key.tenantId());
-                statement.setString(7, key.userId());
-                statement.setLong(8, afterMs);
-                statement.setString(9, key.tenantId());
-                statement.setString(10, key.userId());
-                statement.setString(11, key.sessionId());
-                limitParam = 12;
-            }
-            statement.setInt(limitParam, limit);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    SessionKey key = JdbcValues.readSessionKey(rows);
-                    Instant archivedAt = JdbcValues.getInstantMs(rows, "archived_at_ms");
-                    page.add(new ArchivedSessionCursor(archivedAt, key));
-                }
-            }
-        }
-        return List.copyOf(page);
+        return JdbcValues.queryList(
+                connection,
+                sql,
+                s -> {
+                    s.setLong(1, JdbcValues.exclusiveCutoffMillis(cutoff));
+                    int limitParam = after == null
+                            ? 2
+                            : JdbcValues.bindCompositeAfter(
+                                    s, 2,
+                                    after.archivedAtMs(),
+                                    after.sessionKey().tenantId(),
+                                    after.sessionKey().userId(),
+                                    after.sessionKey().sessionId());
+                    s.setInt(limitParam, limit);
+                },
+                rows -> new ArchivedSessionCursor(
+                        JdbcValues.getInstantMs(rows, "archived_at_ms"),
+                        JdbcValues.readSessionKey(rows)));
     }
 
     /**
-     * Locks all candidates in {@code lockOrder} (canonical session-key order) inside a single
-     * bounded transaction, then evaluates and deletes eligible sessions in original
-     * {@code cursorOrderedPage} order stopping once {@code maxPurge} sessions are deleted.
-     *
-     * <p>Locking in canonical session-key order eliminates AB-BA deadlocks with child admission
-     * while evaluating in cursor order preserves oldest-first retention semantics and exact
-     * {@code batchSize} bounds, returning the last inspected cursor so callers never advance past
-     * unexamined entries.
+     * Locks candidates in canonical {@code lockOrder} inside one bounded transaction, then
+     * evaluates and deletes eligible sessions in original {@code cursorOrderedPage} order up to
+     * {@code maxPurge}.
      */
     public PurgeOutcome purgeCandidatePage(
             Connection connection,
@@ -194,10 +148,9 @@ public final class JdbcMaintenanceDao {
         if (maxPurge <= 0 || cursorOrderedPage.isEmpty()) {
             return new PurgeOutcome(RetentionBatchResult.EMPTY, List.of(), null);
         }
-        Map<SessionKey, SessionSnapshot> lockedSnapshots = new HashMap<>(lockOrder.size());
+        Map<SessionKey, SessionSnapshot> locked = new HashMap<>(lockOrder.size());
         for (SessionKey key : lockOrder) {
-            sessionDao.lock(connection, key, forUpdate)
-                    .ifPresent(snapshot -> lockedSnapshots.put(key, snapshot));
+            sessionDao.lock(connection, key, forUpdate).ifPresent(snapshot -> locked.put(key, snapshot));
         }
         int inspected = 0;
         int purged = 0;
@@ -211,7 +164,7 @@ public final class JdbcMaintenanceDao {
             lastInspected = entry;
             inspected++;
             SessionKey candidate = entry.sessionKey();
-            SessionSnapshot session = lockedSnapshots.get(candidate);
+            SessionSnapshot session = locked.get(candidate);
             if (session == null
                     || session.archivedAt() == null
                     || !session.archivedAt().isBefore(cutoff)
@@ -246,10 +199,7 @@ public final class JdbcMaintenanceDao {
         }
     }
 
-    /**
-     * Composite keyset cursor matching {@code archived_at_ms ASC, tenant_id ASC, user_id ASC,
-     * session_id ASC} for non-starving retention pagination.
-     */
+    /** Composite keyset cursor for {@code archived_at_ms ASC, tenant_id ASC, user_id ASC, session_id ASC}. */
     public record ArchivedSessionCursor(Instant archivedAt, SessionKey sessionKey) {
         /** Validates required cursor components. */
         public ArchivedSessionCursor {

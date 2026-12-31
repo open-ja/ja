@@ -1,25 +1,31 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.store.jdbc;
 
+import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.store.CancellationIntent;
 import java.io.IOException;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
- * Shared portable JDBC parameter binding, large-object reading, timestamp conversion, and digest
- * helpers reused by the subpackage DAOs.
+ * Shared portable JDBC parameter binding, query execution, large-object reading, timestamp
+ * conversion, and digest helpers reused across the subpackage DAOs.
  *
  * @author kongweiguang
  */
@@ -27,6 +33,20 @@ public final class JdbcValues {
     private static final int IO_BUFFER_SIZE = 8192;
 
     private JdbcValues() {
+    }
+
+    /** Callback binding parameters onto a freshly prepared JDBC statement. */
+    @FunctionalInterface
+    public interface StatementBinder {
+        /** Binds parameters on {@code statement}. */
+        void bind(PreparedStatement statement) throws SQLException;
+    }
+
+    /** Callback mapping the current row of a {@link ResultSet} to a value. */
+    @FunctionalInterface
+    public interface RowMapper<T> {
+        /** Maps the current row. */
+        T map(ResultSet row) throws SQLException;
     }
 
     /** Binds {@code (tenant_id, user_id, session_id)} starting at {@code index}. */
@@ -46,6 +66,124 @@ public final class JdbcValues {
         statement.setString(index + 3, key.runId());
     }
 
+    /** Binds {@code (tenant_id, user_id, session_id, run_id, batch_id)} starting at {@code index}. */
+    public static void bindBatchKey(
+            PreparedStatement statement, int index, RunKey key, String batchId) throws SQLException {
+        bindRunKey(statement, index, key);
+        statement.setString(index + 4, batchId);
+    }
+
+    /**
+     * Binds triangular composite keyset cursor parameters ({@code c1 > v1 OR (c1 = v1 AND c2 > v2) ...})
+     * for {@link Long} and {@link String} segments and returns the next free parameter index.
+     */
+    public static int bindCompositeAfter(
+            PreparedStatement statement, int startIndex, Object... values) throws SQLException {
+        int i = startIndex;
+        for (int row = 0; row < values.length; row++) {
+            for (int col = 0; col <= row; col++) {
+                Object value = values[col];
+                if (value instanceof Long l) {
+                    statement.setLong(i++, l);
+                } else if (value instanceof String s) {
+                    statement.setString(i++, s);
+                } else {
+                    throw new IllegalArgumentException(
+                            "Unsupported cursor component type: " + value.getClass().getName());
+                }
+            }
+        }
+        return i;
+    }
+
+    /** Appends comma-separated {@code ?} placeholders to {@code sql}. */
+    public static void appendPlaceholders(StringBuilder sql, int count) {
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                sql.append(", ");
+            }
+            sql.append('?');
+        }
+    }
+
+    /** Appends comma-separated fixed-arity tuple placeholders {@code (?, ..., ?)} to {@code sql}. */
+    public static void appendTuplePlaceholders(StringBuilder sql, int count, int arity) {
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                sql.append(", ");
+            }
+            sql.append('(');
+            appendPlaceholders(sql, arity);
+            sql.append(')');
+        }
+    }
+
+    /** Returns {@code true} if the query produces at least one row. */
+    public static boolean exists(Connection connection, String sql, StatementBinder binder)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    /** Queries at most one row without bound parameters, mapping it when present. */
+    public static <T> Optional<T> queryOne(Connection connection, String sql, RowMapper<T> mapper)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+                ResultSet rows = statement.executeQuery()) {
+            return rows.next() ? Optional.of(mapper.map(rows)) : Optional.empty();
+        }
+    }
+
+    /** Queries at most one row, mapping it when present. */
+    public static <T> Optional<T> queryOne(
+            Connection connection, String sql, StatementBinder binder, RowMapper<T> mapper)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? Optional.of(mapper.map(rows)) : Optional.empty();
+            }
+        }
+    }
+
+    /** Queries all matching rows into an immutable list. */
+    public static <T> List<T> queryList(
+            Connection connection, String sql, StatementBinder binder, RowMapper<T> mapper)
+            throws SQLException {
+        List<T> results = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    results.add(mapper.map(rows));
+                }
+            }
+        }
+        return List.copyOf(results);
+    }
+
+    /** Executes an update statement and returns the affected row count. */
+    public static int update(Connection connection, String sql, StatementBinder binder)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            binder.bind(statement);
+            return statement.executeUpdate();
+        }
+    }
+
+    /** Executes an update statement requiring exactly one affected row. */
+    public static void updateOne(
+            Connection connection, String sql, StatementBinder binder, String missingMessage)
+            throws SQLException {
+        if (update(connection, sql, binder) != 1) {
+            throw new IllegalStateException(missingMessage);
+        }
+    }
+
     /** Reads the canonical {@code (tenant_id, user_id, session_id)} prefix from a row. */
     public static SessionKey readSessionKey(ResultSet row) throws SQLException {
         return new SessionKey(
@@ -57,6 +195,22 @@ public final class JdbcValues {
     /** Reads the canonical {@code (tenant_id, user_id, session_id, run_id)} prefix from a row. */
     public static RunKey readRunKey(ResultSet row) throws SQLException {
         return new RunKey(readSessionKey(row), row.getString("run_id"));
+    }
+
+    /** Reads an optional {@link ExecutionFence} using a pre-read {@code generation} column. */
+    public static ExecutionFence readFence(ResultSet row, long rawGeneration) throws SQLException {
+        String ownerId = row.getString("owner_id");
+        Instant leaseUntil = getNullableInstantMs(row, "lease_until_ms");
+        return ownerId != null && leaseUntil != null
+                ? new ExecutionFence(ownerId, rawGeneration, leaseUntil)
+                : null;
+    }
+
+    /** Reads an optional {@link CancellationIntent} from {@code cancellation_json}. */
+    public static CancellationIntent readCancellation(ResultSet row, JdbcCodec codec)
+            throws SQLException {
+        String json = readLargeText(row, "cancellation_json");
+        return json == null ? null : codec.decodeCancellationIntent(json);
     }
 
     /** Sets a nullable {@code VARCHAR} or unbounded text parameter portably. */

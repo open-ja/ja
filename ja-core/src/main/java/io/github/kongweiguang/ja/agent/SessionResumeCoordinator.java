@@ -27,7 +27,6 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -191,8 +190,7 @@ final class SessionResumeCoordinator {
             }
 
             if (mode == ResumeMode.EXPLICIT && !session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting run resumes (draining or closing)");
+                throw SessionCoordinationSupport.notAcceptingWork("run resumes");
             }
             if (mode == ResumeMode.READY && !session.deps.acceptsNewWork().getAsBoolean()) {
                 return;
@@ -235,8 +233,7 @@ final class SessionResumeCoordinator {
                 }
                 sessionPermit = ((PermitOutcome.Acquired) outcome).permit();
                 if (mode == ResumeMode.EXPLICIT && !session.deps.acceptsNewWork().getAsBoolean()) {
-                    throw JaException.executionRejected(
-                            "Agent runtime is not accepting run resumes (draining or closing)");
+                    throw SessionCoordinationSupport.notAcceptingWork("run resumes");
                 }
             }
 
@@ -269,10 +266,7 @@ final class SessionResumeCoordinator {
     }
 
     private void validateRunKey(RunKey runKey) {
-        Objects.requireNonNull(runKey, "runKey");
-        if (!session.key.equals(runKey.sessionKey())) {
-            throw JaException.invalidArgument("Run key does not belong to session " + session.sessionId());
-        }
+        SessionCoordinationSupport.requireRunBelongsToSession(session.key, runKey, "Run key");
     }
 
     private PermitOutcome tryAcquireSessionPermit(
@@ -295,7 +289,7 @@ final class SessionResumeCoordinator {
                 return PermitOutcome.BUSY;
             } catch (JaException closed) {
                 if (redispatchOnEviction
-                        && (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed())) {
+                        && SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                     return PermitOutcome.EVICTED;
                 }
                 throw closed;
@@ -435,20 +429,8 @@ final class SessionResumeCoordinator {
             ExecutionAdmission.AdmissionPermit runPermit) {
         TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
         DefaultAgentRun<?> run = state.reuseOrCreateLiveRun(stored, permit.cancellation());
-        run.fence(fence);
-        run.registerObservers();
-        ExecutionSegment segment = new ExecutionSegment(
-                run, fence, permit, runPermit, traceContext);
-        boolean published;
-        synchronized (state.stateLock) {
-            published = state.tryPublishRunSegmentLocked(run, segment, permit, false);
-        }
-        if (!published) {
-            SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
-            return false;
-        }
-        dispatchSegment(run, segment);
-        return true;
+        return SessionCoordinationSupport.publishAndDispatchSegment(
+                session, state, run, fence, permit, runPermit, traceContext, false);
     }
 
     /** Re-checks fresh durable ownership after an empty claim to adopt an unexpired local fence. */
@@ -591,8 +573,7 @@ final class SessionResumeCoordinator {
             LOGGER.warn(
                     "Unable to verify durable state after execution error for run {}: {}",
                     run.runId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(readError), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(readError));
             return;
         }
         // Durable row is absent: never fabricate local FAILED; end observation with C0409.
@@ -650,7 +631,7 @@ final class SessionResumeCoordinator {
             ExecutionSegment segment, RunKey runKey, Throwable error) {
         int attempt;
         synchronized (state.stateLock) {
-            if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+            if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                 return;
             }
             attempt = state.initFailureRetryCounts.getOrDefault(runKey.runId(), 0);
@@ -660,23 +641,22 @@ final class SessionResumeCoordinator {
                         "Segment initialization retry exhausted ({}) for run {}: {}",
                         AgentSession.MAX_INIT_FAILURE_RETRIES,
                         runKey.runId(),
-                        SensitiveDataSanitizer.sanitizeDiagnostic(
-                                SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                        SessionCoordinationSupport.safeError(error));
                 return;
             }
             state.initFailureRetryCounts.put(runKey.runId(), attempt + 1);
         }
-        long delayMillis = Math.min(
+        long delayMillis = SessionCoordinationSupport.backoffDelayMillis(
+                AgentSession.INIT_FAILURE_RETRY_BASE_MILLIS,
                 AgentSession.INIT_FAILURE_RETRY_MAX_MILLIS,
-                AgentSession.INIT_FAILURE_RETRY_BASE_MILLIS << Math.min(attempt, 5));
+                attempt);
         LOGGER.debug(
                 "Scheduling initialization retry for run {} (attempt {}/{}) in {}ms: {}",
                 runKey.runId(),
                 attempt + 1,
                 AgentSession.MAX_INIT_FAILURE_RETRIES,
                 delayMillis,
-                SensitiveDataSanitizer.sanitizeDiagnostic(
-                        SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                SessionCoordinationSupport.safeError(error));
         segment.afterExit(() -> {
             if (session.deps.acceptsNewWork().getAsBoolean()) {
                 session.deps.pendingResumeScheduler().scheduleRetry(runKey, delayMillis);
@@ -698,8 +678,7 @@ final class SessionResumeCoordinator {
             LOGGER.debug(
                     "Failed loading already-terminal run {} after dispatch failure: {}",
                     run.runId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(readError), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(readError));
             return;
         }
         retainReconcilableOrFailForShutdown(run);
@@ -795,8 +774,7 @@ final class SessionResumeCoordinator {
                     LOGGER.warn(
                             "Failed to preserve cancel intent for outcome-unknown run {}: {}",
                             run.runId(),
-                            SensitiveDataSanitizer.sanitizeDiagnostic(
-                                    SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                            SessionCoordinationSupport.safeError(error));
                 }
             }
             SessionAbortCoordinator.transitionHandleToOutcomeUnknown(run);
@@ -804,7 +782,7 @@ final class SessionResumeCoordinator {
         }
         if (run.isShutdownRequested()
                 || (stored.state() == RunState.SUSPENDED
-                        && (session.lifecycle.isClosing() || session.lifecycle.isClosed()))) {
+                        && SessionCoordinationSupport.isSessionClosingOrClosed(session))) {
             return;
         }
         try {
@@ -814,8 +792,7 @@ final class SessionResumeCoordinator {
                 LOGGER.warn(
                         "Refused pre-admission cancel for run {} due to unresolved side effect: {}",
                         run.runId(),
-                        SensitiveDataSanitizer.sanitizeDiagnostic(
-                                SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                        SessionCoordinationSupport.safeError(error));
                 return;
             }
             throw error;

@@ -18,6 +18,7 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
+import io.github.kongweiguang.ja.agent.store.CancellationIntent;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.RecoveryCursor;
@@ -76,12 +77,8 @@ final class SessionRunState {
 
     /** Seeds a prepared child run, checkpoint, operation binding, and initial journal events. */
     List<JournalEvent> initChildRun(
-            String operationKey,
-            String requestFingerprint,
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            List<JournalEventDraft> eventDrafts,
-            Instant updatedAt) {
+            String operationKey, String requestFingerprint, StoredRun run,
+            RunCheckpoint checkpoint, List<JournalEventDraft> eventDrafts, Instant updatedAt) {
         operations.put(operationKey, new SessionState.OperationBinding(requestFingerprint, run.runId()));
         runs.put(run.runId(), run);
         recordFenceGeneration(run);
@@ -206,22 +203,15 @@ final class SessionRunState {
 
     CommitResult replayResult(String runId) {
         return new CommitResult(
-                tree.snapshot(),
-                runs.get(runId),
-                checkpoints.get(runId),
-                highWatermark(runId),
-                List.of(),
-                true);
+                tree.snapshot(), runs.get(runId), checkpoints.get(runId),
+                highWatermark(runId), List.of(), true);
     }
 
     List<StoredRun> findRecoverable(Instant now, RecoveryCursor after) {
         Objects.requireNonNull(now, "now");
         List<StoredRun> matches = new ArrayList<>();
         for (StoredRun run : runs.values()) {
-            if (after != null && RecoveryCursor.of(run).compareTo(after) <= 0) {
-                continue;
-            }
-            if (isClaimable(run, now)) {
+            if ((after == null || RecoveryCursor.of(run).compareTo(after) > 0) && isClaimable(run, now)) {
                 matches.add(run);
             }
         }
@@ -231,8 +221,8 @@ final class SessionRunState {
     /**
      * Atomically starts a new run or replays an already-bound idempotent operation.
      *
-     * <p>Operation-key lookup intentionally precedes active-run, version, and tip checks so a
-     * retried start request returns the original run even after state has moved forward.
+     * <p>Operation-key lookup precedes active-run, version, and tip checks so retries return the
+     * original run even after state advances.
      */
     SessionState.StartDelta start(StartRunCommand command) {
         Objects.requireNonNull(command, "command");
@@ -246,14 +236,8 @@ final class SessionRunState {
                         "Operation key '" + command.operationKey()
                                 + "' was already bound with a different request fingerprint");
             }
-            CommitResult replay = new CommitResult(
-                    snapshot,
-                    runs.get(existing.runId()),
-                    checkpoints.get(existing.runId()),
-                    highWatermark(existing.runId()),
-                    List.of(),
-                    true);
-            return new SessionState.StartDelta(replay, List.of(), List.of(), List.of());
+            return new SessionState.StartDelta(
+                    replayResult(existing.runId()), List.of(), List.of(), List.of());
         }
         if (snapshot.activeRunId() != null) {
             throw new SessionBusyException(snapshot.sessionId());
@@ -271,71 +255,37 @@ final class SessionRunState {
         }
 
         List<SessionEntry> validatedEntries = tree.validateEntries(
-                command.expectedSessionVersion(),
-                command.expectedTipEntryId(),
-                command.initialBatch().entries());
+                command.expectedSessionVersion(), command.expectedTipEntryId(), command.initialBatch().entries());
         tree.validateAttachments(command.initialBatch().attachments(), validatedEntries);
 
         Instant now = tree.nowMillis();
-        String firstEntryId = incomingRun.firstEntryId() != null
-                ? incomingRun.firstEntryId()
-                : (validatedEntries.isEmpty() ? null : validatedEntries.getFirst().id());
-        StoredRun storedRun = new StoredRun(
-                incomingRun.key(),
-                incomingRun.state(),
-                incomingRun.phase(),
-                incomingRun.revision(),
-                command.fence(),
-                firstEntryId,
-                incomingRun.finalEntryId(),
-                incomingRun.profile(),
-                incomingRun.accounting(),
-                incomingRun.outputContractId(),
-                incomingRun.outputContractFingerprint(),
-                incomingRun.parentSessionId(),
-                incomingRun.parentRunId(),
-                incomingRun.subrunDepth(),
-                incomingRun.errorCode(),
-                incomingRun.errorMessage(),
-                incomingRun.terminalResultJson(),
-                incomingRun.createdAt(),
-                now,
-                incomingRun.completedAt(),
-                incomingRun.cancellation());
+        StoredRun storedRun = copyRun(
+                incomingRun, incomingRun.state(), incomingRun.phase(), incomingRun.revision(),
+                command.fence(), resolveFirstEntryId(incomingRun.firstEntryId(), validatedEntries),
+                incomingRun.finalEntryId(), incomingRun.accounting(), incomingRun.errorCode(),
+                incomingRun.errorMessage(), incomingRun.terminalResultJson(), now, incomingRun.completedAt());
 
         tree.applyAttachments(command.initialBatch().attachments());
-        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(
-                validatedEntries, storedRun.runId(), now);
-        operations.put(
-                command.operationKey(),
+        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(validatedEntries, storedRun.runId(), now);
+        operations.put(command.operationKey(),
                 new SessionState.OperationBinding(command.requestFingerprint(), storedRun.runId()));
         runs.put(storedRun.runId(), storedRun);
         recordFenceGeneration(storedRun);
         checkpoints.put(storedRun.runId(), command.checkpoint());
-        List<JournalEvent> appendedEvents = appendJournalDrafts(
-                storedRun.key(), command.events(), now);
+        List<JournalEvent> appendedEvents = appendJournalDrafts(storedRun.key(), command.events(), now);
         CommitResult result = new CommitResult(
-                updatedSnapshot,
-                storedRun,
-                command.checkpoint(),
-                highWatermark(storedRun.runId()),
-                appendedEvents,
-                false);
+                updatedSnapshot, storedRun, command.checkpoint(),
+                highWatermark(storedRun.runId()), appendedEvents, false);
         return new SessionState.StartDelta(
-                result,
-                validatedEntries,
-                SessionTreeState.refsOf(command.initialBatch().attachments()),
-                appendedEvents);
+                result, validatedEntries, SessionTreeState.refsOf(command.initialBatch().attachments()), appendedEvents);
     }
 
     /**
      * Attempts to claim execution ownership with a strictly incremented fencing generation.
      *
-     * <p>Run revision is intentionally preserved on claim because ownership fencing uses
-     * {@link ExecutionFence#generation()} while {@code revision} tracks committed state transitions.
+     * <p>Preserves {@code revision} because ownership fencing uses {@link ExecutionFence#generation()}.
      */
-    Optional<StoredRun> claim(
-            RunKey runKey, String ownerId, Instant now, Instant leaseUntil) {
+    Optional<StoredRun> claim(RunKey runKey, String ownerId, Instant now, Instant leaseUntil) {
         Objects.requireNonNull(runKey, "runKey");
         if (ownerId == null || ownerId.isBlank()) {
             throw JaException.invalidArgument("ownerId cannot be blank");
@@ -350,36 +300,20 @@ final class SessionRunState {
         long priorGeneration = lastFenceGeneration.getOrDefault(run.runId(), 0L);
         long nextGeneration = Math.addExact(Math.max(currentGeneration, priorGeneration), 1L);
         lastFenceGeneration.put(run.runId(), nextGeneration);
-        ExecutionFence newFence = new ExecutionFence(ownerId, nextGeneration, leaseUntil);
         RunState nextState = switch (run.state()) {
             case ACCEPTED, SUSPENDED, PAUSED, RUNNING -> RunState.RUNNING;
             case CANCEL_REQUESTED -> RunState.CANCEL_REQUESTED;
-            default -> throw JaException.internalError(
-                    "Unexpected claimable run state: " + run.state(), null);
+            default -> throw JaException.internalError("Unexpected claimable run state: " + run.state(), null);
         };
         StoredRun updated = copyRun(
-                run,
-                nextState,
-                run.phase(),
-                run.revision(),
-                newFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                run.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now.truncatedTo(ChronoUnit.MILLIS),
-                run.completedAt());
+                run, nextState, run.phase(), run.revision(),
+                new ExecutionFence(ownerId, nextGeneration, leaseUntil),
+                run.accounting(), now.truncatedTo(ChronoUnit.MILLIS));
         runs.put(updated.runId(), updated);
         return Optional.of(updated);
     }
 
-    /**
-     * Renews an active, unexpired lease strictly matching {@code fence.ownerId()} and
-     * {@code fence.generation()}, preserving ownership and extending {@code leaseUntil} even when
-     * a durable cancellation intent awaits cooperative shutdown.
-     */
+    /** Renews an active, unexpired lease strictly matching {@code fence.ownerId()} and {@code generation()}. */
     SessionState.RenewOutcome renew(RunKey runKey, ExecutionFence fence, Instant newLeaseUntil) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(fence, "fence");
@@ -394,94 +328,50 @@ final class SessionRunState {
             return SessionState.RenewOutcome.lost();
         }
         StoredRun updated = copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                run.revision(),
-                renewResult.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                run.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
+                run, run.state(), run.phase(), run.revision(), renewResult.fence(), run.accounting(), now);
         runs.put(updated.runId(), updated);
         return new SessionState.RenewOutcome(renewResult, updated);
     }
 
     /**
-     * Durably records a monotonic cancellation intent following {@link RunTransitionRules#planCancel}.
-     *
-     * <p>Never mutates {@code ownerId}, {@code generation}, or {@code run_revision} for live
-     * non-terminal leases so in-flight non-{@code SAFE} tool results can still commit cleanly.
+     * Durably records a monotonic cancellation intent without mutating {@code ownerId},
+     * {@code generation}, or {@code run_revision} for live non-terminal leases.
      */
     SessionState.CancelDelta requestCancel(CancelRequest request) {
         Objects.requireNonNull(request, "request");
         SessionSnapshot snapshot = tree.snapshot();
         RunKey runKey = request.runKey();
-        StoredRun run = runs.get(runKey.runId());
-        if (run == null || !run.key().equals(runKey)) {
-            throw new SessionConflictException(
-                    snapshot.sessionId(), "Unknown run: " + runKey.runId());
-        }
+        StoredRun run = requireRun(snapshot, runKey);
         Instant now = tree.nowMillis();
         RunTransitionRules.CancelPlan plan = RunTransitionRules.planCancel(run, request, now);
         if (run.state().isTerminal()) {
             return new SessionState.CancelDelta(
                     plan.toResult(runKey), false, snapshot, run, false, List.of(), List.of());
         }
-
         boolean stateChanged = plan.targetState() != run.state();
         boolean intentAdded = plan.newlyRequested();
         List<SuspensionBatch> cancelledSuspensions = plan.closeOpenSuspension()
                 ? suspensions.cancelOpenSuspensions(runKey, plan.effectiveIntent().actor(), now)
                 : List.of();
-
         boolean clearCheckpoint = false;
         SessionSnapshot updatedSnapshot = snapshot;
         StoredRun updatedRun = run;
         List<JournalEvent> appendedEvents = List.of();
-
         if (stateChanged || intentAdded) {
-            long nextRevision = run.revision();
-            ExecutionFence nextFence = run.fence();
-            ExecutionPhase nextPhase = run.phase();
-            Instant completedAt = run.completedAt();
-            if (plan.targetState().isTerminal()) {
-                nextRevision = Math.addExact(run.revision(), 1L);
-                nextFence = null;
-                nextPhase = ExecutionPhase.FINALIZE_RUN;
-                completedAt = now;
+            boolean terminal = plan.targetState().isTerminal();
+            long nextRevision = terminal ? Math.addExact(run.revision(), 1L) : run.revision();
+            ExecutionFence nextFence = terminal ? null : run.fence();
+            ExecutionPhase nextPhase = terminal ? ExecutionPhase.FINALIZE_RUN : run.phase();
+            Instant completedAt = terminal ? now : run.completedAt();
+            if (terminal) {
                 checkpoints.remove(run.runId());
                 clearCheckpoint = true;
                 updatedSnapshot = tree.releaseActiveRunIfMatches(run.runId(), now);
             }
-            updatedRun = new StoredRun(
-                    run.key(),
-                    plan.targetState(),
-                    nextPhase,
-                    nextRevision,
-                    nextFence,
-                    run.firstEntryId(),
-                    run.finalEntryId(),
-                    run.profile(),
-                    run.accounting(),
-                    run.outputContractId(),
-                    run.outputContractFingerprint(),
-                    run.parentSessionId(),
-                    run.parentRunId(),
-                    run.subrunDepth(),
-                    run.errorCode(),
-                    run.errorMessage(),
-                    run.terminalResultJson(),
-                    run.createdAt(),
-                    now,
-                    completedAt,
-                    plan.effectiveIntent());
+            updatedRun = withCancellation(
+                    run, plan.targetState(), nextPhase, nextRevision, nextFence,
+                    now, completedAt, plan.effectiveIntent());
             runs.put(updatedRun.runId(), updatedRun);
-
             String eventType = plan.targetState() == RunState.CANCELLED
                     ? RunTransitionRules.EVENT_RUN_CANCELLED
                     : RunTransitionRules.EVENT_RUN_CANCEL_REQUESTED;
@@ -494,76 +384,47 @@ final class SessionRunState {
             appendedEvents = appendJournalDrafts(
                     runKey, List.of(new JournalEventDraft(eventType, null, payload)), now);
         }
-
         boolean persisted = stateChanged || intentAdded || !cancelledSuspensions.isEmpty();
         return new SessionState.CancelDelta(
-                plan.toResult(runKey),
-                persisted,
-                updatedSnapshot,
-                updatedRun,
-                clearCheckpoint,
-                cancelledSuspensions,
-                appendedEvents);
+                plan.toResult(runKey), persisted, updatedSnapshot, updatedRun,
+                clearCheckpoint, cancelledSuspensions, appendedEvents);
     }
 
-    /**
-     * Executes one atomic {@link RunCommit} transaction across session, run, checkpoint, intent,
-     * suspension, and journal state after full pre-mutation validation.
-     */
+    /** Executes one atomic {@link RunCommit} transaction after full pre-mutation validation. */
     SessionState.CommitDelta commit(RunCommit commit) {
         Objects.requireNonNull(commit, "commit");
         SessionSnapshot snapshot = tree.snapshot();
-        RunKey runKey = commit.runKey();
-        StoredRun run = runs.get(runKey.runId());
-        if (run == null || !run.key().equals(runKey)) {
-            throw new SessionConflictException(
-                    snapshot.sessionId(), "Unknown run: " + runKey.runId());
-        }
+        StoredRun run = requireRun(snapshot, commit.runKey());
         // Check idempotent replay before terminal, fence, revision, and tip guards so retries of a
         // completed resolution (including TERMINATE_RUN) return the original committed outcome.
         if (commit instanceof RunCommit.ResolveUnknownOutcome resolve) {
             OutcomeResolutionRequest resolution = resolve.resolution();
             String resolutionFingerprint = RunTransitionRules.resolutionFingerprint(resolution);
-            ResolutionBinding existingResolution = resolutionOperations.get(resolution.operationKey());
-            if (existingResolution != null) {
-                if (!existingResolution.fingerprint().equals(resolutionFingerprint)) {
+            ResolutionBinding existing = resolutionOperations.get(resolution.operationKey());
+            if (existing != null) {
+                if (!existing.fingerprint().equals(resolutionFingerprint)) {
                     throw new SessionConflictException(
                             snapshot.sessionId(),
                             "Resolution operationKey '" + resolution.operationKey()
                                     + "' was already used with a different disposition");
                 }
-                if (!existingResolution.runId().equals(run.runId())) {
+                if (!existing.runId().equals(run.runId())) {
                     throw new SessionConflictException(
                             snapshot.sessionId(),
                             "Resolution operationKey '" + resolution.operationKey()
-                                    + "' was already bound to run '" + existingResolution.runId() + "'");
+                                    + "' was already bound to run '" + existing.runId() + "'");
                 }
                 return new SessionState.CommitDelta(
-                        new CommitResult(
-                                snapshot,
-                                run,
-                                checkpoints.get(run.runId()),
-                                highWatermark(run.runId()),
-                                List.of(),
-                                true),
-                        List.of(),
-                        List.of(),
-                        false,
-                        List.of(),
-                        List.of(),
-                        List.of(),
-                        null,
-                        null,
-                        List.of());
+                        replayResult(run.runId()), List.of(), List.of(), false,
+                        List.of(), List.of(), List.of(), null, null, List.of());
             }
         }
         if (run.state().isTerminal()) {
             throw new SessionConflictException(
-                    snapshot.sessionId(), "Run is already terminal: " + runKey.runId());
+                    snapshot.sessionId(), "Run is already terminal: " + commit.runKey().runId());
         }
         Instant now = tree.nowMillis();
-        // OUTCOME_UNKNOWN explicitly releases live execution leases and survives restarts, so human
-        // disposition must only enforce owner/generation matching and expiry when an unexpired lease exists.
+        // OUTCOME_UNKNOWN survives restarts without a live lease, so enforce fencing only while unexpired.
         boolean allowRestartDisposition = commit instanceof RunCommit.ResolveUnknownOutcome
                 && run.state() == RunState.OUTCOME_UNKNOWN
                 && (run.fence() == null || run.fence().isExpiredAt(now));
@@ -575,9 +436,7 @@ final class SessionRunState {
                     snapshot.sessionId(), commit.expectedRevision(), run.revision());
         }
         tree.verifyTip(commit.expectedTipEntryId());
-
         long nextRevision = Math.addExact(run.revision(), 1L);
-
         return switch (commit) {
             case RunCommit.AdvancePhase c -> transitions.applyAdvancePhase(run, c, nextRevision, now);
             case RunCommit.CommitModelResponse c -> transitions.applyCommitModelResponse(run, c, nextRevision, now);
@@ -600,23 +459,11 @@ final class SessionRunState {
 
     /** Replays one atomic {@code run-start} record from JSONL. */
     void replayRunStart(
-            SessionSnapshot loggedSnapshot,
-            List<SessionEntry> loggedEntries,
-            List<AttachmentRef> loggedAttachments,
-            String operationKey,
-            String requestFingerprint,
-            StoredRun loggedRun,
-            RunCheckpoint loggedCheckpoint,
-            List<JournalEvent> loggedEvents) {
-        transitions.replayRunStart(
-                loggedSnapshot,
-                loggedEntries,
-                loggedAttachments,
-                operationKey,
-                requestFingerprint,
-                loggedRun,
-                loggedCheckpoint,
-                loggedEvents);
+            SessionSnapshot loggedSnapshot, List<SessionEntry> loggedEntries,
+            List<AttachmentRef> loggedAttachments, String operationKey, String requestFingerprint,
+            StoredRun loggedRun, RunCheckpoint loggedCheckpoint, List<JournalEvent> loggedEvents) {
+        transitions.replayRunStart(loggedSnapshot, loggedEntries, loggedAttachments,
+                operationKey, requestFingerprint, loggedRun, loggedCheckpoint, loggedEvents);
     }
 
     /** Replays a {@code run-claim} or {@code run-renew} record from JSONL. */
@@ -626,40 +473,20 @@ final class SessionRunState {
 
     /** Replays one atomic {@code run-commit} record from JSONL. */
     void replayRunCommit(
-            SessionSnapshot loggedSnapshot,
-            List<SessionEntry> loggedEntries,
-            List<AttachmentRef> loggedAttachments,
-            StoredRun loggedRun,
-            RunCheckpoint loggedCheckpoint,
-            boolean clearCheckpoint,
-            List<ToolIntent> loggedIntents,
-            List<SuspensionBatch> loggedSuspensions,
-            List<JournalEvent> loggedEvents,
-            String resolutionOperationKey,
-            String resolutionFingerprint) {
-        transitions.replayRunCommit(
-                loggedSnapshot,
-                loggedEntries,
-                loggedAttachments,
-                loggedRun,
-                loggedCheckpoint,
-                clearCheckpoint,
-                loggedIntents,
-                loggedSuspensions,
-                loggedEvents,
-                resolutionOperationKey,
-                resolutionFingerprint);
+            SessionSnapshot loggedSnapshot, List<SessionEntry> loggedEntries,
+            List<AttachmentRef> loggedAttachments, StoredRun loggedRun, RunCheckpoint loggedCheckpoint,
+            boolean clearCheckpoint, List<ToolIntent> loggedIntents, List<SuspensionBatch> loggedSuspensions,
+            List<JournalEvent> loggedEvents, String resolutionOperationKey, String resolutionFingerprint) {
+        transitions.replayRunCommit(loggedSnapshot, loggedEntries, loggedAttachments, loggedRun,
+                loggedCheckpoint, clearCheckpoint, loggedIntents, loggedSuspensions,
+                loggedEvents, resolutionOperationKey, resolutionFingerprint);
     }
 
     /** Replays one atomic {@code run-cancel} record from JSONL. */
     void replayRunCancel(
-            SessionSnapshot loggedSnapshot,
-            StoredRun loggedRun,
-            boolean clearCheckpoint,
-            List<SuspensionBatch> loggedSuspensions,
-            List<JournalEvent> loggedEvents) {
-        transitions.replayRunCancel(
-                loggedSnapshot, loggedRun, clearCheckpoint, loggedSuspensions, loggedEvents);
+            SessionSnapshot loggedSnapshot, StoredRun loggedRun, boolean clearCheckpoint,
+            List<SuspensionBatch> loggedSuspensions, List<JournalEvent> loggedEvents) {
+        transitions.replayRunCancel(loggedSnapshot, loggedRun, clearCheckpoint, loggedSuspensions, loggedEvents);
     }
 
     void putOperation(String operationKey, String requestFingerprint, String runId) {
@@ -721,56 +548,31 @@ final class SessionRunState {
         List<ToolIntent> sorted = new ArrayList<>(updated);
         sorted.sort(Comparator.comparingInt(ToolIntent::callIndex));
         for (ToolIntent intent : sorted) {
-            String owner = intentOwnerId(intent);
-            String existingOwner = executionKeyOwners.putIfAbsent(intent.executionKey(), owner);
-            if (existingOwner != null && !existingOwner.equals(owner)) {
-                throw JaException.invalidArgument(
-                        "Duplicate tool intent executionKey: " + intent.executionKey());
-            }
+            checkExecutionKeyOwner(intent, true);
         }
         intents.put(batchKey, List.copyOf(sorted));
     }
 
     void validateExecutionKeyAvailable(ToolIntent intent) {
-        String existingOwner = executionKeyOwners.get(intent.executionKey());
-        String candidateOwner = intentOwnerId(intent);
-        if (existingOwner != null && !existingOwner.equals(candidateOwner)) {
-            throw JaException.invalidArgument(
-                    "Duplicate tool intent executionKey: " + intent.executionKey());
-        }
+        checkExecutionKeyOwner(intent, false);
     }
 
     /** Advances a stored checkpoint revision while preserving its existing accounting snapshot. */
     static RunCheckpoint advanceCheckpointRevision(RunCheckpoint current, long nextRevision) {
-        return advanceCheckpointRevision(
-                current, nextRevision, current == null ? null : current.accounting());
+        return advanceCheckpointRevision(current, nextRevision, current == null ? null : current.accounting());
     }
 
-    /**
-     * Advances a checkpoint revision and aligns accounting with the transaction's durable run row.
-     *
-     * <p>Keeping these values equal lets recovery initialize its budget tracker from the exact
-     * charges committed alongside a tool-intent transition.
-     */
+    /** Advances a checkpoint revision and aligns accounting with the transaction's durable run row. */
     static RunCheckpoint advanceCheckpointRevision(
             RunCheckpoint current, long nextRevision, RunAccounting accounting) {
         if (current == null) {
             return null;
         }
         return new RunCheckpoint(
-                current.key(),
-                nextRevision,
-                current.phase(),
-                current.turnIndex(),
-                current.expectedTipEntryId(),
-                current.assistantEntryId(),
-                current.batchId(),
-                current.profile(),
-                current.turn(),
-                accounting,
-                current.output(),
-                current.queues(),
-                current.discoveredTools());
+                current.key(), nextRevision, current.phase(), current.turnIndex(),
+                current.expectedTipEntryId(), current.assistantEntryId(), current.batchId(),
+                current.profile(), current.turn(), accounting, current.output(),
+                current.queues(), current.discoveredTools());
     }
 
     static Map<SessionState.RunBatchKey, List<ToolIntent>> groupIntentsByBatch(List<ToolIntent> sorted) {
@@ -793,42 +595,42 @@ final class SessionRunState {
         return -1;
     }
 
+    static String resolveFirstEntryId(String existing, List<SessionEntry> entries) {
+        return existing != null ? existing : (entries.isEmpty() ? null : entries.getFirst().id());
+    }
+
     static StoredRun copyRun(
-            StoredRun base,
-            RunState state,
-            ExecutionPhase phase,
-            long revision,
-            ExecutionFence fence,
-            String firstEntryId,
-            String finalEntryId,
-            RunAccounting accounting,
-            String errorCode,
-            String errorMessage,
-            JsonObject terminalResultJson,
-            Instant updatedAt,
-            Instant completedAt) {
+            StoredRun base, RunState state, ExecutionPhase phase, long revision,
+            ExecutionFence fence, RunAccounting accounting, Instant updatedAt) {
+        return copyRun(
+                base, state, phase, revision, fence, base.firstEntryId(), base.finalEntryId(),
+                accounting, base.errorCode(), base.errorMessage(), base.terminalResultJson(),
+                updatedAt, base.completedAt());
+    }
+
+    static StoredRun copyRun(
+            StoredRun base, RunState state, ExecutionPhase phase, long revision,
+            ExecutionFence fence, String firstEntryId, String finalEntryId, RunAccounting accounting,
+            String errorCode, String errorMessage, JsonObject terminalResultJson,
+            Instant updatedAt, Instant completedAt) {
         return new StoredRun(
-                base.key(),
-                state,
-                phase,
-                revision,
-                fence,
-                firstEntryId,
-                finalEntryId,
-                base.profile(),
-                accounting,
-                base.outputContractId(),
-                base.outputContractFingerprint(),
-                base.parentSessionId(),
-                base.parentRunId(),
-                base.subrunDepth(),
-                errorCode,
-                errorMessage,
-                terminalResultJson,
-                base.createdAt(),
-                updatedAt,
-                completedAt,
+                base.key(), state, phase, revision, fence, firstEntryId, finalEntryId,
+                base.profile(), accounting, base.outputContractId(), base.outputContractFingerprint(),
+                base.parentSessionId(), base.parentRunId(), base.subrunDepth(), errorCode,
+                errorMessage, terminalResultJson, base.createdAt(), updatedAt, completedAt,
                 base.cancellation());
+    }
+
+    private static StoredRun withCancellation(
+            StoredRun base, RunState state, ExecutionPhase phase, long revision,
+            ExecutionFence fence, Instant updatedAt, Instant completedAt,
+            CancellationIntent cancellation) {
+        return new StoredRun(
+                base.key(), state, phase, revision, fence, base.firstEntryId(), base.finalEntryId(),
+                base.profile(), base.accounting(), base.outputContractId(), base.outputContractFingerprint(),
+                base.parentSessionId(), base.parentRunId(), base.subrunDepth(), base.errorCode(),
+                base.errorMessage(), base.terminalResultJson(), base.createdAt(), updatedAt,
+                completedAt, cancellation);
     }
 
     void replayJournalEvents(String runId, List<JournalEvent> events) {
@@ -884,24 +686,6 @@ final class SessionRunState {
         return false;
     }
 
-    private boolean isClaimable(StoredRun run, Instant now) {
-        if (run.state().isTerminal() || run.state() == RunState.OUTCOME_UNKNOWN) {
-            return false;
-        }
-        if (run.fence() != null && !run.fence().isExpiredAt(now)) {
-            return false;
-        }
-        if (run.state() == RunState.PAUSED) {
-            return commandState.hasPendingCommand(run.runId(), RunCommandKind.RESUME);
-        }
-        if (run.state() == RunState.SUSPENDED) {
-            return suspensions.hasClaimableSuspension(run.runId());
-        }
-        return run.state() == RunState.ACCEPTED
-                || run.state() == RunState.RUNNING
-                || run.state() == RunState.CANCEL_REQUESTED;
-    }
-
     /** Returns whether {@code runId} has any unconsumed {@code STEER} or {@code FOLLOW_UP} command. */
     boolean hasPendingSteerOrFollowUp(String runId) {
         return commandState.hasPendingSteerOrFollowUp(runId);
@@ -941,11 +725,42 @@ final class SessionRunState {
         commandState.replayCommandsConsumed(runId, commandIds, consumedAt);
     }
 
-    private static String intentOwnerId(ToolIntent intent) {
-        return intent.run().runId() + ":" + intent.batchId() + ":" + intent.callIndex();
+    private StoredRun requireRun(SessionSnapshot snapshot, RunKey runKey) {
+        StoredRun run = runs.get(runKey.runId());
+        if (run == null || !run.key().equals(runKey)) {
+            throw new SessionConflictException(snapshot.sessionId(), "Unknown run: " + runKey.runId());
+        }
+        return run;
     }
 
-    /** Stored idempotency binding for outcome-resolution submissions. */
+    private void checkExecutionKeyOwner(ToolIntent intent, boolean register) {
+        String candidateOwner = intent.run().runId() + ":" + intent.batchId() + ":" + intent.callIndex();
+        String existingOwner = register
+                ? executionKeyOwners.putIfAbsent(intent.executionKey(), candidateOwner)
+                : executionKeyOwners.get(intent.executionKey());
+        if (existingOwner != null && !existingOwner.equals(candidateOwner)) {
+            throw JaException.invalidArgument("Duplicate tool intent executionKey: " + intent.executionKey());
+        }
+    }
+
+    private boolean isClaimable(StoredRun run, Instant now) {
+        if (run.state().isTerminal() || run.state() == RunState.OUTCOME_UNKNOWN) {
+            return false;
+        }
+        if (run.fence() != null && !run.fence().isExpiredAt(now)) {
+            return false;
+        }
+        if (run.state() == RunState.PAUSED) {
+            return commandState.hasPendingCommand(run.runId(), RunCommandKind.RESUME);
+        }
+        if (run.state() == RunState.SUSPENDED) {
+            return suspensions.hasClaimableSuspension(run.runId());
+        }
+        return run.state() == RunState.ACCEPTED
+                || run.state() == RunState.RUNNING
+                || run.state() == RunState.CANCEL_REQUESTED;
+    }
+
     private record ResolutionBinding(String fingerprint, String runId) {
     }
 }

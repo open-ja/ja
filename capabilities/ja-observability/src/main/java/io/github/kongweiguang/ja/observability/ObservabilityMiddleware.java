@@ -71,7 +71,7 @@ public final class ObservabilityMiddleware implements AgentMiddleware {
     public Optional<EventSubscriber<AgentEvent>> observeRun(RunKey runKey) {
         try {
             return Optional.of(new RunEventSubscriber(metrics, observations, nanoClock, wallClock));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to create Ja observability run subscriber", failure);
             return Optional.empty();
         }
@@ -81,7 +81,7 @@ public final class ObservabilityMiddleware implements AgentMiddleware {
     public long activeRuns() {
         try {
             return metrics.activeRuns();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to read active run count", failure);
             return 0L;
         }
@@ -91,7 +91,7 @@ public final class ObservabilityMiddleware implements AgentMiddleware {
     public long waitingRuns() {
         try {
             return metrics.waitingRuns();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to read waiting run count", failure);
             return 0L;
         }
@@ -104,7 +104,7 @@ public final class ObservabilityMiddleware implements AgentMiddleware {
     public void initializeWaitingRuns(long count) {
         try {
             metrics.initializeWaitingRuns(count);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to initialize waiting run count", failure);
         }
     }

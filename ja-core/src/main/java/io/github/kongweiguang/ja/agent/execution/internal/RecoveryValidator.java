@@ -22,7 +22,6 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.util.Objects;
 import java.util.Optional;
@@ -54,28 +53,15 @@ public final class RecoveryValidator {
     private final Supplier<ToolCatalog> toolCatalogSupplier;
     private final BiFunction<RunKey, String, Optional<OutputContract<?>>> pinnedContractResolver;
 
-    /**
-     * Creates a backward-compatible validator from the legacy id-only resolver function.
-     *
-     * <p>The adapter deliberately returns the active definition to the fingerprint step rather
-     * than hiding drift as a missing profile. New runtime wiring uses the scoped constructor
-     * below and gets exact historical resolution instead.
-     */
+    /** Creates a backward-compatible validator from the legacy id-only resolver function. */
     public RecoveryValidator(
             Function<String, Optional<RunProfile>> profileResolver,
             Function<RunProfile, String> profileFingerprint,
             Function<String, Optional<OutputContract<?>>> contractResolver,
             Predicate<ModelRef> modelRegistered,
             Predicate<String> toolAllowed) {
-        this(
-                legacyResolver(profileResolver),
-                ProfileCeiling.unrestricted(),
-                profileFingerprint,
-                contractResolver,
-                modelRegistered,
-                toolAllowed,
-                null,
-                null);
+        this(legacyResolver(profileResolver), ProfileCeiling.unrestricted(), profileFingerprint,
+                contractResolver, modelRegistered, toolAllowed, null, null);
     }
 
     /** Creates a legacy validator with a same-runtime pinned-contract fallback. */
@@ -86,15 +72,8 @@ public final class RecoveryValidator {
             Predicate<ModelRef> modelRegistered,
             Predicate<String> toolAllowed,
             BiFunction<RunKey, String, Optional<OutputContract<?>>> pinnedContractResolver) {
-        this(
-                legacyResolver(profileResolver),
-                ProfileCeiling.unrestricted(),
-                profileFingerprint,
-                contractResolver,
-                modelRegistered,
-                toolAllowed,
-                null,
-                pinnedContractResolver);
+        this(legacyResolver(profileResolver), ProfileCeiling.unrestricted(), profileFingerprint,
+                contractResolver, modelRegistered, toolAllowed, null, pinnedContractResolver);
     }
 
     /** Creates a legacy validator without explicit fingerprint or tool predicate overrides. */
@@ -105,17 +84,7 @@ public final class RecoveryValidator {
         this(profileResolver, null, contractResolver, modelRegistered, null);
     }
 
-    /**
-     * Creates a scoped validator with authoritative tool-origin lookups and pinned contracts.
-     *
-     * @param profileResolver session-scoped active and historical profile resolver
-     * @param profileCeiling runtime-wide upper bound applied during recovery
-     * @param contractResolver registered structured-output contracts
-     * @param modelRegistered current model-route availability predicate
-     * @param toolAllowed runtime tool availability/permission predicate
-     * @param toolCatalogSupplier live catalog used for authoritative {@code ToolOrigin} checks
-     * @param pinnedContractResolver same-runtime contract fallback scoped by run and contract id
-     */
+    /** Creates a scoped validator with authoritative tool-origin lookups and pinned contracts. */
     public RecoveryValidator(
             RunProfileResolver profileResolver,
             ProfileCeiling profileCeiling,
@@ -124,15 +93,8 @@ public final class RecoveryValidator {
             Predicate<String> toolAllowed,
             Supplier<ToolCatalog> toolCatalogSupplier,
             BiFunction<RunKey, String, Optional<OutputContract<?>>> pinnedContractResolver) {
-        this(
-                profileResolver,
-                profileCeiling,
-                null,
-                contractResolver,
-                modelRegistered,
-                toolAllowed,
-                toolCatalogSupplier,
-                pinnedContractResolver);
+        this(profileResolver, profileCeiling, null, contractResolver, modelRegistered,
+                toolAllowed, toolCatalogSupplier, pinnedContractResolver);
     }
 
     /** Creates a scoped validator without a live tool-catalog supplier. */
@@ -143,15 +105,8 @@ public final class RecoveryValidator {
             Predicate<ModelRef> modelRegistered,
             Predicate<String> toolAllowed,
             BiFunction<RunKey, String, Optional<OutputContract<?>>> pinnedContractResolver) {
-        this(
-                profileResolver,
-                profileCeiling,
-                null,
-                contractResolver,
-                modelRegistered,
-                toolAllowed,
-                null,
-                pinnedContractResolver);
+        this(profileResolver, profileCeiling, null, contractResolver, modelRegistered,
+                toolAllowed, null, pinnedContractResolver);
     }
 
     /** Private canonical constructor shared by legacy adapters and scoped runtime wiring. */
@@ -165,9 +120,7 @@ public final class RecoveryValidator {
             Supplier<ToolCatalog> toolCatalogSupplier,
             BiFunction<RunKey, String, Optional<OutputContract<?>>> pinnedContractResolver) {
         this.profileResolver = Objects.requireNonNull(profileResolver, "profileResolver");
-        this.profileCeiling = profileCeiling == null
-                ? ProfileCeiling.unrestricted()
-                : profileCeiling;
+        this.profileCeiling = profileCeiling == null ? ProfileCeiling.unrestricted() : profileCeiling;
         this.profileFingerprint = profileFingerprint;
         this.contractResolver = Objects.requireNonNull(contractResolver, "contractResolver");
         this.modelRegistered = Objects.requireNonNull(modelRegistered, "modelRegistered");
@@ -179,8 +132,7 @@ public final class RecoveryValidator {
     }
 
     /** Adapts the legacy function while leaving fingerprint drift visible to the caller. */
-    private static RunProfileResolver legacyResolver(
-            Function<String, Optional<RunProfile>> resolver) {
+    private static RunProfileResolver legacyResolver(Function<String, Optional<RunProfile>> resolver) {
         Objects.requireNonNull(resolver, "profileResolver");
         return new RunProfileResolver() {
             @Override
@@ -190,10 +142,7 @@ public final class RecoveryValidator {
 
             @Override
             public Optional<RunProfile> resolveForRecovery(
-                    SessionKey sessionKey,
-                    String profileId,
-                    String version,
-                    String expectedFingerprint) {
+                    SessionKey sessionKey, String profileId, String version, String expectedFingerprint) {
                 return resolver.apply(profileId);
             }
         };
@@ -201,12 +150,10 @@ public final class RecoveryValidator {
 
     /** Validates recovery eligibility using the stored run's current revision. */
     public RecoveryValidationResult validate(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session,
             SuspensionBatch openSuspension) {
         Objects.requireNonNull(run, "run");
-        return validate(run, checkpoint, session, run.revision(), openSuspension, false);
+        return validate(run, checkpoint, session, run.revision(), openSuspension, contractResolver, false);
     }
 
     /**
@@ -214,72 +161,32 @@ public final class RecoveryValidator {
      * {@link RunState#PAUSED} run when an unconsumed durable {@code RESUME} command authorizes it.
      */
     public RecoveryValidationResult validate(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
-            SuspensionBatch openSuspension,
-            boolean hasPendingResume) {
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session,
+            SuspensionBatch openSuspension, boolean hasPendingResume) {
         Objects.requireNonNull(run, "run");
-        return validate(
-                run,
-                checkpoint,
-                session,
-                run.revision(),
-                openSuspension,
-                contractResolver,
-                hasPendingResume);
+        return validate(run, checkpoint, session, run.revision(), openSuspension, contractResolver, hasPendingResume);
     }
 
     /** Validates recovery eligibility against an explicit expected revision before claiming. */
     public RecoveryValidationResult validate(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
-            long expectedRevision,
-            SuspensionBatch openSuspension) {
-        return validate(
-                run, checkpoint, session, expectedRevision, openSuspension, contractResolver, false);
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session,
+            long expectedRevision, SuspensionBatch openSuspension) {
+        return validate(run, checkpoint, session, expectedRevision, openSuspension, contractResolver, false);
     }
 
     /** Validates recovery eligibility against an explicit revision with explicit resume flag. */
     public RecoveryValidationResult validate(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
-            long expectedRevision,
-            SuspensionBatch openSuspension,
-            boolean hasPendingResume) {
-        return validate(
-                run,
-                checkpoint,
-                session,
-                expectedRevision,
-                openSuspension,
-                contractResolver,
-                hasPendingResume);
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session,
+            long expectedRevision, SuspensionBatch openSuspension, boolean hasPendingResume) {
+        return validate(run, checkpoint, session, expectedRevision, openSuspension, contractResolver, hasPendingResume);
     }
 
-    /**
-     * Validates recovery with an optional live-handle contract fallback for same-runtime resumes.
-     *
-     * <p>The registry remains authoritative; the fallback only permits the exact pinned observer
-     * contract to finish its own in-flight run.
-     */
+    /** Validates recovery with an optional live-handle contract fallback for same-runtime resumes. */
     public RecoveryValidationResult validate(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
-            long expectedRevision,
-            SuspensionBatch openSuspension,
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session,
+            long expectedRevision, SuspensionBatch openSuspension,
             Function<String, Optional<OutputContract<?>>> effectiveContractResolver) {
-        return validate(
-                run,
-                checkpoint,
-                session,
-                expectedRevision,
-                openSuspension,
-                effectiveContractResolver,
-                false);
+        return validate(run, checkpoint, session, expectedRevision, openSuspension, effectiveContractResolver, false);
     }
 
     /**
@@ -287,11 +194,8 @@ public final class RecoveryValidator {
      * {@code RESUME} authorization for paused runs.
      */
     public RecoveryValidationResult validate(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
-            long expectedRevision,
-            SuspensionBatch openSuspension,
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session,
+            long expectedRevision, SuspensionBatch openSuspension,
             Function<String, Optional<OutputContract<?>>> effectiveContractResolver,
             boolean hasPendingResume) {
         Objects.requireNonNull(run, "run");
@@ -305,59 +209,39 @@ public final class RecoveryValidator {
             return stateResult;
         }
         if (!run.sessionKey().equals(session.key())) {
-            return rejected(
-                    "SESSION_KEY_MISMATCH",
-                    "Stored run session key does not match session snapshot",
-                    true);
+            return rejected("SESSION_KEY_MISMATCH",
+                    "Stored run session key does not match session snapshot", true);
         }
-        RecoveryValidationResult checkpointResult =
-                validateCheckpoint(run, checkpoint, session, expectedRevision);
+        RecoveryValidationResult checkpointResult = validateCheckpoint(run, checkpoint, session, expectedRevision);
         if (checkpointResult != null) {
             return checkpointResult;
         }
         RunProfileSnapshot snapshot = checkpoint != null ? checkpoint.profile() : run.profile();
         if (checkpoint != null && !Objects.equals(run.profile(), checkpoint.profile())) {
-            return rejected(
-                    "PROFILE_SNAPSHOT_MISMATCH",
-                    "Stored run and checkpoint contain different frozen profile snapshots",
-                    true);
+            return rejected("PROFILE_SNAPSHOT_MISMATCH",
+                    "Stored run and checkpoint contain different frozen profile snapshots", true);
         }
         RecoveryValidationResult profileResult = validateProfile(run, snapshot, checkpoint);
         if (profileResult != null) {
             return profileResult;
         }
-        RecoveryValidationResult contractResult =
-                validateContract(run, checkpoint, effectiveContractResolver);
-        if (contractResult != null) {
-            return contractResult;
-        }
-        return new RecoveryValidationResult.Valid();
+        RecoveryValidationResult contractResult = validateContract(run, checkpoint, effectiveContractResolver);
+        return contractResult == null ? new RecoveryValidationResult.Valid() : contractResult;
     }
 
-    /**
-     * Re-checks pinned and active profile authorization without applying run-state rules.
-     *
-     * <p>This is used before an operator resolution can release an {@code OUTCOME_UNKNOWN} run
-     * back into execution, where the generic validator intentionally rejects the unknown state.
-     */
-    public RecoveryValidationResult validateActiveAuthorization(
-            StoredRun run, RunProfileSnapshot snapshot) {
+    /** Re-checks pinned and active profile authorization without applying run-state rules. */
+    public RecoveryValidationResult validateActiveAuthorization(StoredRun run, RunProfileSnapshot snapshot) {
         return validateActiveAuthorization(run, snapshot, null);
     }
 
-    /**
-     * Re-checks authorization with the frozen turn plan, allowing optional unregistered tools while
-     * still rejecting a tool which was visible to the run and has since been removed.
-     */
+    /** Re-checks authorization with the frozen turn plan. */
     public RecoveryValidationResult validateActiveAuthorization(
             StoredRun run, RunProfileSnapshot snapshot, RunCheckpoint checkpoint) {
         Objects.requireNonNull(run, "run");
         Objects.requireNonNull(snapshot, "snapshot");
         if (!Objects.equals(run.profile(), snapshot)) {
-            return rejected(
-                    "PROFILE_SNAPSHOT_MISMATCH",
-                    "Stored run and supplied checkpoint contain different frozen profiles",
-                    true);
+            return rejected("PROFILE_SNAPSHOT_MISMATCH",
+                    "Stored run and supplied checkpoint contain different frozen profiles", true);
         }
         RecoveryValidationResult result = validateProfile(run, snapshot, checkpoint);
         return result == null ? new RecoveryValidationResult.Valid() : result;
@@ -368,95 +252,63 @@ public final class RecoveryValidator {
             StoredRun run, SuspensionBatch openSuspension, boolean hasPendingResume) {
         RunState state = run.state();
         if (state.isTerminal()) {
-            return rejected(
-                    "RUN_TERMINAL",
-                    "Run is already in terminal state " + state,
-                    true);
+            return rejected("RUN_TERMINAL", "Run is already in terminal state " + state, true);
         }
         return switch (state) {
             case ACCEPTED, RUNNING, CANCEL_REQUESTED -> null;
             case SUSPENDED -> validateSuspendedBatch(openSuspension);
             case PAUSED -> hasPendingResume
                     ? null
-                    : rejected(
-                            "RUN_PAUSED",
-                            "Run is paused; automatic recovery is blocked until resumed explicitly",
-                            false);
-            case OUTCOME_UNKNOWN -> rejected(
-                    "RUN_OUTCOME_UNKNOWN",
-                    "Run has unknown side-effect outcome; automatic recovery is blocked",
-                    false);
-            case COMPLETED, CANCELLED, FAILED -> rejected(
-                    "RUN_TERMINAL",
-                    "Run is already in terminal state " + state,
-                    true);
-            default -> rejected(
-                    "RUN_STATE_UNSUPPORTED",
-                    "Unsupported run state for recovery: " + state,
-                    true);
+                    : rejected("RUN_PAUSED",
+                            "Run is paused; automatic recovery is blocked until resumed explicitly", false);
+            case OUTCOME_UNKNOWN -> rejected("RUN_OUTCOME_UNKNOWN",
+                    "Run has unknown side-effect outcome; automatic recovery is blocked", false);
+            case COMPLETED, CANCELLED, FAILED -> rejected("RUN_TERMINAL",
+                    "Run is already in terminal state " + state, true);
+            default -> rejected("RUN_STATE_UNSUPPORTED",
+                    "Unsupported run state for recovery: " + state, true);
         };
     }
 
     /** Ensures suspended runs resume only with a READY or CANCELLED open batch. */
     private static RecoveryValidationResult validateSuspendedBatch(SuspensionBatch openSuspension) {
         if (openSuspension == null) {
-            return rejected(
-                    "SUSPENSION_MISSING",
-                    "Suspended run has no open suspension batch",
-                    true);
+            return rejected("SUSPENSION_MISSING", "Suspended run has no open suspension batch", true);
         }
         if (openSuspension.state() != SuspensionState.READY
                 && openSuspension.state() != SuspensionState.CANCELLED) {
-            return rejected(
-                    "SUSPENSION_NOT_READY",
-                    "Suspension batch '" + openSuspension.batchId()
-                            + "' is in state " + openSuspension.state()
-                            + " and not READY or CANCELLED",
-                    false);
+            return rejected("SUSPENSION_NOT_READY",
+                    "Suspension batch '" + openSuspension.batchId() + "' is in state "
+                            + openSuspension.state() + " and not READY or CANCELLED", false);
         }
         return null;
     }
 
     /** Verifies checkpoint existence, identity, session tip, and optimistic revision. */
     private static RecoveryValidationResult validateCheckpoint(
-            StoredRun run,
-            RunCheckpoint checkpoint,
-            SessionSnapshot session,
-            long expectedRevision) {
+            StoredRun run, RunCheckpoint checkpoint, SessionSnapshot session, long expectedRevision) {
         if (run.revision() != expectedRevision) {
-            return rejected(
-                    "REVISION_MISMATCH",
-                    "Run revision " + run.revision()
-                            + " does not match expected revision " + expectedRevision,
+            return rejected("REVISION_MISMATCH",
+                    "Run revision " + run.revision() + " does not match expected revision " + expectedRevision,
                     false);
         }
         if (checkpoint == null) {
-            if (run.state() == RunState.ACCEPTED) {
-                return null;
-            }
-            return rejected(
-                    "CHECKPOINT_MISSING",
-                    "Durable checkpoint is missing for run in state " + run.state(),
-                    true);
+            return run.state() == RunState.ACCEPTED
+                    ? null
+                    : rejected("CHECKPOINT_MISSING",
+                            "Durable checkpoint is missing for run in state " + run.state(), true);
         }
         if (!run.key().equals(checkpoint.key())) {
-            return rejected(
-                    "CHECKPOINT_KEY_MISMATCH",
-                    "Checkpoint run key does not match stored run",
-                    true);
+            return rejected("CHECKPOINT_KEY_MISMATCH", "Checkpoint run key does not match stored run", true);
         }
         if (checkpoint.revision() != expectedRevision) {
-            return rejected(
-                    "REVISION_MISMATCH",
+            return rejected("REVISION_MISMATCH",
                     "Checkpoint revision " + checkpoint.revision()
-                            + " does not match expected revision " + expectedRevision,
-                    false);
+                            + " does not match expected revision " + expectedRevision, false);
         }
         if (!Objects.equals(checkpoint.expectedTipEntryId(), session.tipEntryId())) {
-            return rejected(
-                    "TIP_MISMATCH",
-                    "Checkpoint expected tip does not match current session tip",
-                    true);
+            return rejected("TIP_MISMATCH",
+                    "Checkpoint expected tip does not match current session tip", true);
         }
         return null;
     }
@@ -465,77 +317,65 @@ public final class RecoveryValidator {
     private RecoveryValidationResult validateProfile(
             StoredRun run, RunProfileSnapshot snapshot, RunCheckpoint checkpoint) {
         if (!snapshot.sessionKey().equals(run.sessionKey())) {
-            return rejected(
-                    "PROFILE_TENANT_MISMATCH",
-                    "Frozen profile session key does not match run session key",
-                    true);
+            return rejected("PROFILE_TENANT_MISMATCH",
+                    "Frozen profile session key does not match run session key", true);
         }
-
-        Optional<RunProfile> pinnedOpt;
-        try {
-            pinnedOpt = profileResolver.resolveForRecovery(
-                    run.sessionKey(),
-                    snapshot.profileId(),
-                    snapshot.version(),
-                    snapshot.fingerprint());
-        } catch (JaException error) {
-            return resolverUnavailable(snapshot.profileId(), error);
-        } catch (RuntimeException error) {
-            return rejected(
-                    "PROFILE_RESOLVER_UNAVAILABLE",
-                    "Profile resolver failed for '" + snapshot.profileId() + "': "
-                            + safeMessage(error),
-                    true);
+        ProfileLookup pinnedLookup = resolveProfileSafely(
+                () -> profileResolver.resolveForRecovery(
+                        run.sessionKey(), snapshot.profileId(), snapshot.version(), snapshot.fingerprint()),
+                snapshot.profileId(), "Profile resolver failed");
+        if (pinnedLookup.rejection() != null) {
+            return pinnedLookup.rejection();
         }
-        if (pinnedOpt.isEmpty()) {
-            return rejected(
-                    "PROFILE_MISSING",
+        if (pinnedLookup.profile().isEmpty()) {
+            return rejected("PROFILE_MISSING",
                     "Pinned run profile '" + snapshot.profileId() + "' version '"
-                            + snapshot.version() + "' is absent or revoked",
-                    true);
+                            + snapshot.version() + "' is absent or revoked", true);
         }
-        RunProfile pinned = pinnedOpt.get();
+        RunProfile pinned = pinnedLookup.profile().get();
         if (!fingerprintMatches(pinned, snapshot)) {
-            return rejected(
-                    "PROFILE_FINGERPRINT_MISMATCH",
-                    "Run profile '" + snapshot.profileId()
-                            + "' fingerprint changed since admission",
-                    true);
+            return rejected("PROFILE_FINGERPRINT_MISMATCH",
+                    "Run profile '" + snapshot.profileId() + "' fingerprint changed since admission", true);
         }
         RecoveryValidationResult pinnedDrift = validateSnapshotWithinPinned(snapshot, pinned);
         if (pinnedDrift != null) {
             return pinnedDrift;
         }
+        ProfileLookup activeLookup = resolveProfileSafely(
+                () -> profileResolver.resolve(run.sessionKey(), snapshot.profileId()),
+                snapshot.profileId(), "Active profile resolver failed");
+        if (activeLookup.rejection() != null) {
+            return activeLookup.rejection();
+        }
+        if (activeLookup.profile().isEmpty()) {
+            return rejected("PROFILE_MISSING",
+                    "Active run profile '" + snapshot.profileId() + "' is deleted, disabled, or revoked", true);
+        }
+        return validateActiveProfile(snapshot, activeLookup.profile().get(), checkpoint);
+    }
 
-        Optional<RunProfile> activeOpt;
+    /** Executes a profile lookup while preserving retryable resolver errors as non-terminal. */
+    private static ProfileLookup resolveProfileSafely(
+            Supplier<Optional<RunProfile>> lookup, String profileId, String failurePrefix) {
         try {
-            activeOpt = profileResolver.resolve(run.sessionKey(), snapshot.profileId());
+            return new ProfileLookup(lookup.get(), null);
         } catch (JaException error) {
-            return resolverUnavailable(snapshot.profileId(), error);
-        } catch (RuntimeException error) {
-            return rejected(
+            return new ProfileLookup(Optional.empty(), rejected(
                     "PROFILE_RESOLVER_UNAVAILABLE",
-                    "Active profile resolver failed for '" + snapshot.profileId() + "': "
-                            + safeMessage(error),
-                    true);
+                    "Profile resolver is temporarily unavailable for '" + profileId + "': " + safeMessage(error),
+                    !error.isRetryable()));
+        } catch (RuntimeException error) {
+            return new ProfileLookup(Optional.empty(), rejected(
+                    "PROFILE_RESOLVER_UNAVAILABLE",
+                    failurePrefix + " for '" + profileId + "': " + safeMessage(error), true));
         }
-        if (activeOpt.isEmpty()) {
-            return rejected(
-                    "PROFILE_MISSING",
-                    "Active run profile '" + snapshot.profileId()
-                            + "' is deleted, disabled, or revoked",
-                    true);
-        }
-        return validateActiveProfile(run, snapshot, activeOpt.get(), checkpoint);
     }
 
     /** Uses the legacy fingerprint function when supplied, while retaining v2/v3 compatibility. */
     private boolean fingerprintMatches(RunProfile pinned, RunProfileSnapshot snapshot) {
-        if (RunFingerprints.matches(pinned, snapshot)) {
-            return true;
-        }
-        return profileFingerprint != null
-                && Objects.equals(snapshot.fingerprint(), profileFingerprint.apply(pinned));
+        return RunFingerprints.matches(pinned, snapshot)
+                || (profileFingerprint != null
+                        && Objects.equals(snapshot.fingerprint(), profileFingerprint.apply(pinned)));
     }
 
     /** Rejects any frozen field which exceeds the exact pinned definition. */
@@ -543,95 +383,64 @@ public final class RecoveryValidator {
             RunProfileSnapshot snapshot, RunProfile pinned) {
         for (ModelRef candidate : snapshot.candidateModels()) {
             if (!pinned.candidateModels().contains(candidate)) {
-                return rejected(
-                        "MODEL_NOT_ALLOWED",
+                return rejected("MODEL_NOT_ALLOWED",
                         "Frozen candidate model '" + candidate.model()
-                                + "' exceeds pinned profile '" + pinned.id() + "'",
-                        true);
+                                + "' exceeds pinned profile '" + pinned.id() + "'", true);
             }
         }
         if (!snapshot.toolScope().isSubsetOf(pinned.toolScope())) {
-            return rejected(
-                    "TOOL_PERMISSION_CHANGED",
-                    "Frozen tool scope exceeds pinned profile '" + pinned.id() + "'",
-                    true);
+            return rejected("TOOL_PERMISSION_CHANGED",
+                    "Frozen tool scope exceeds pinned profile '" + pinned.id() + "'", true);
         }
         if (!snapshot.mcpServerScope().isSubsetOf(pinned.mcpServerScope())) {
-            return rejected(
-                    "MCP_PERMISSION_CHANGED",
-                    "Frozen MCP server scope exceeds pinned profile '" + pinned.id() + "'",
-                    true);
+            return rejected("MCP_PERMISSION_CHANGED",
+                    "Frozen MCP server scope exceeds pinned profile '" + pinned.id() + "'", true);
         }
         if (budgetExceeds(snapshot.budget(), pinned.defaultBudget())) {
-            return rejected(
-                    "BUDGET_PERMISSION_CHANGED",
-                    "Frozen budget exceeds or removes a cap from pinned profile '"
-                            + pinned.id() + "'",
-                    true);
+            return rejected("BUDGET_PERMISSION_CHANGED",
+                    "Frozen budget exceeds or removes a cap from pinned profile '" + pinned.id() + "'", true);
         }
         if (pinned.maxTurns() != null
                 && (snapshot.maxTurns() == null || snapshot.maxTurns() > pinned.maxTurns())) {
-            return rejected(
-                    "MAX_TURNS_PERMISSION_CHANGED",
-                    "Frozen maxTurns exceeds or removes the pinned profile cap",
-                    true);
+            return rejected("MAX_TURNS_PERMISSION_CHANGED",
+                    "Frozen maxTurns exceeds or removes the pinned profile cap", true);
         }
         return null;
     }
 
     /** Checks current model, tool, MCP, and runtime availability against the active profile. */
     private RecoveryValidationResult validateActiveProfile(
-            StoredRun run,
-            RunProfileSnapshot snapshot,
-            RunProfile activeProfile,
-            RunCheckpoint checkpoint) {
+            RunProfileSnapshot snapshot, RunProfile activeProfile, RunCheckpoint checkpoint) {
         for (ModelRef candidate : snapshot.candidateModels()) {
-            if (!activeProfile.isModelAllowed(candidate)
-                    || !profileCeiling.permitsModel(candidate)) {
-                return rejected(
-                        "MODEL_NOT_ALLOWED",
-                        "Candidate model '" + candidate.model()
-                                + "' is no longer permitted for recovery",
-                        true);
+            if (!activeProfile.isModelAllowed(candidate) || !profileCeiling.permitsModel(candidate)) {
+                return rejected("MODEL_NOT_ALLOWED",
+                        "Candidate model '" + candidate.model() + "' is no longer permitted for recovery", true);
             }
             if (!modelRegistered.test(candidate)) {
-                return rejected(
-                        "MODEL_UNAVAILABLE",
-                        "Candidate model '" + candidate.model()
-                                + "' is not registered in this runtime",
-                        true);
+                return rejected("MODEL_UNAVAILABLE",
+                        "Candidate model '" + candidate.model() + "' is not registered in this runtime", true);
             }
         }
         if (!snapshot.toolScope().isSubsetOf(activeProfile.toolScope())
                 || !snapshot.toolScope().isSubsetOf(profileCeiling.toolScope())) {
-            return rejected(
-                    "TOOL_PERMISSION_CHANGED",
-                    "Active profile or ceiling narrowed tool scope below the frozen snapshot",
-                    true);
+            return rejected("TOOL_PERMISSION_CHANGED",
+                    "Active profile or ceiling narrowed tool scope below the frozen snapshot", true);
         }
         if (!snapshot.mcpServerScope().isSubsetOf(activeProfile.mcpServerScope())
                 || !snapshot.mcpServerScope().isSubsetOf(profileCeiling.mcpServerScope())) {
-            return rejected(
-                    "MCP_PERMISSION_CHANGED",
-                    "Active profile or ceiling narrowed MCP scope below the frozen snapshot",
-                    true);
+            return rejected("MCP_PERMISSION_CHANGED",
+                    "Active profile or ceiling narrowed MCP scope below the frozen snapshot", true);
         }
-
         Set<String> plannedTools = checkpoint == null || checkpoint.turn() == null
                 ? null
                 : checkpoint.turn().executableTools();
         for (String toolName : snapshot.allowedTools()) {
-            // Optional allowlist entries may be absent from the runtime. A tool which was visible
-            // in the frozen turn plan is different: its later disappearance is a revocation and
-            // must fail closed. Legacy validators without a catalog retain their original check.
             boolean plannedTool = plannedTools != null && plannedTools.contains(toolName);
             if (!activeProfile.isToolAllowed(toolName)
                     || (toolCatalogSupplier == null && !toolAllowed.test(toolName))
                     || (plannedTool && !toolAllowed.test(toolName))) {
-                return rejected(
-                        "TOOL_PERMISSION_CHANGED",
-                        "Tool '" + toolName + "' is no longer permitted for recovery",
-                        true);
+                return rejected("TOOL_PERMISSION_CHANGED",
+                        "Tool '" + toolName + "' is no longer permitted for recovery", true);
             }
         }
         if (toolCatalogSupplier != null) {
@@ -639,10 +448,8 @@ public final class RecoveryValidator {
             try {
                 catalog = toolCatalogSupplier.get();
             } catch (RuntimeException error) {
-                return rejected(
-                        "TOOL_CATALOG_UNAVAILABLE",
-                        "Tool catalog could not be read during recovery: " + safeMessage(error),
-                        true);
+                return rejected("TOOL_CATALOG_UNAVAILABLE",
+                        "Tool catalog could not be read during recovery: " + safeMessage(error), true);
             }
             if (catalog != null) {
                 for (AgentTool tool : catalog.tools()) {
@@ -653,24 +460,13 @@ public final class RecoveryValidator {
                     if (!toolAllowed.test(toolName)
                             || !activeProfile.permits(tool)
                             || !profileCeiling.permits(toolName, tool.origin())) {
-                        return rejected(
-                                "TOOL_PERMISSION_CHANGED",
-                                "Tool '" + toolName + "' or its origin is no longer permitted",
-                                true);
+                        return rejected("TOOL_PERMISSION_CHANGED",
+                                "Tool '" + toolName + "' or its origin is no longer permitted", true);
                     }
                 }
             }
         }
         return null;
-    }
-
-    /** Returns a non-terminal rejection only for an explicitly retryable resolver failure. */
-    private static RecoveryValidationResult resolverUnavailable(String profileId, JaException error) {
-        return rejected(
-                "PROFILE_RESOLVER_UNAVAILABLE",
-                "Profile resolver is temporarily unavailable for '" + profileId + "': "
-                        + safeMessage(error),
-                !error.isRetryable());
     }
 
     /** Compares every budget dimension, treating a removed non-null cap as loosening. */
@@ -695,10 +491,7 @@ public final class RecoveryValidator {
 
     /** Returns whether a nullable candidate cap is broader than its nullable ceiling. */
     private static <T extends Comparable<T>> boolean capExceeds(T candidate, T ceiling) {
-        if (ceiling == null) {
-            return false;
-        }
-        return candidate == null || candidate.compareTo(ceiling) > 0;
+        return ceiling != null && (candidate == null || candidate.compareTo(ceiling) > 0);
     }
 
     /** Compares monetary caps without allowing currency changes or removed limits. */
@@ -706,49 +499,40 @@ public final class RecoveryValidator {
         if (ceiling == null) {
             return false;
         }
-        if (candidate == null || !candidate.currency().equals(ceiling.currency())) {
-            return true;
-        }
-        return candidate.amount().compareTo(ceiling.amount()) > 0;
+        return candidate == null
+                || !candidate.currency().equals(ceiling.currency())
+                || candidate.amount().compareTo(ceiling.amount()) > 0;
     }
 
     /** Verifies registered structured-output contract presence and fingerprint when declared. */
     private RecoveryValidationResult validateContract(
-            StoredRun run,
-            RunCheckpoint checkpoint,
+            StoredRun run, RunCheckpoint checkpoint,
             Function<String, Optional<OutputContract<?>>> effectiveContractResolver) {
         String contractId = checkpoint != null && checkpoint.output().contractId() != null
                 ? checkpoint.output().contractId()
                 : run.outputContractId();
-        String expectedFingerprint = checkpoint != null
-                && checkpoint.output().contractFingerprint() != null
+        String expectedFingerprint = checkpoint != null && checkpoint.output().contractFingerprint() != null
                 ? checkpoint.output().contractFingerprint()
                 : run.outputContractFingerprint();
         if (contractId == null) {
             return null;
         }
         Optional<OutputContract<?>> registered = effectiveContractResolver.apply(contractId);
-        if (registered.isPresent()
-                && expectedFingerprint != null
+        if (registered.isPresent() && expectedFingerprint != null
                 && expectedFingerprint.equals(registered.get().fingerprint())) {
             return null;
         }
         Optional<OutputContract<?>> pinned = pinnedContractResolver.apply(run.key(), contractId);
-        if (pinned.isPresent()
-                && expectedFingerprint != null
+        if (pinned.isPresent() && expectedFingerprint != null
                 && expectedFingerprint.equals(pinned.get().fingerprint())) {
             return null;
         }
         if (registered.isEmpty() && pinned.isEmpty()) {
-            return rejected(
-                    "OUTPUT_CONTRACT_MISSING",
-                    "OutputContract '" + contractId + "' is not registered in this runtime",
-                    true);
+            return rejected("OUTPUT_CONTRACT_MISSING",
+                    "OutputContract '" + contractId + "' is not registered in this runtime", true);
         }
-        return rejected(
-                "OUTPUT_CONTRACT_MISMATCH",
-                "OutputContract fingerprint mismatch for '" + contractId + "'",
-                true);
+        return rejected("OUTPUT_CONTRACT_MISMATCH",
+                "OutputContract fingerprint mismatch for '" + contractId + "'", true);
     }
 
     /** Builds a rejected result with a consistent code, reason, and terminality flag. */
@@ -759,9 +543,10 @@ public final class RecoveryValidator {
 
     /** Bounds and redacts resolver diagnostics before they enter recovery logs or results. */
     private static String safeMessage(Throwable error) {
-        String raw = error.getMessage() == null || error.getMessage().isBlank()
-                ? error.getClass().getSimpleName()
-                : error.getMessage();
-        return SensitiveDataSanitizer.sanitizeDiagnostic(raw, MAX_DIAGNOSTIC_CHARS);
+        return RunSupport.safeMessage(error, MAX_DIAGNOSTIC_CHARS);
+    }
+
+    /** Outcome of resolving one profile version while preserving retryable failures. */
+    private record ProfileLookup(Optional<RunProfile> profile, RecoveryValidationResult rejection) {
     }
 }

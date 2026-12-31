@@ -9,11 +9,13 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunState;
+import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
+import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.RunCommand;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -23,23 +25,22 @@ import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
+import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Executes the nine atomic {@link RunCommit} transitions across {@link SessionTreeState},
+ * Executes the eleven atomic {@link RunCommit} transitions across {@link SessionTreeState},
  * {@link SessionRunState}, and {@link SessionSuspensionState}.
  *
- * <p>Extracted from {@link SessionState} to keep each class concise while preserving identical
- * pre-mutation validation order under the owning {@link SessionState} monitor lock.
+ * <p>Preserves identical pre-mutation validation order under the owning {@link SessionState}
+ * monitor lock so any validation failure rolls back cleanly without side effects.
  *
  * @author kongweiguang
  */
@@ -62,46 +63,15 @@ final class SessionCommitTransitions {
         run.phase().transitionTo(c.targetPhase());
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
         // Mark consumed only after transition and checkpoint checks succeed so failed commits roll back cleanly.
-        List<String> consumedCommandIds = c.consumedCommandIds().isEmpty()
-                ? List.of()
-                : runs.markCommandsConsumedInternal(run.runId(), c.consumedCommandIds(), now).stream()
-                        .map(RunCommand::commandId)
-                        .toList();
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        List<String> consumedCommandIds = consumeCommands(run.runId(), c.consumedCommandIds(), now);
+        RunAccounting accounting = accountingAtLeast(c.checkpoint().accounting(), run);
         RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
                 c.checkpoint(), c.checkpoint().revision(), accounting);
         ExecutionFence nextFence = c.targetState().isBlocked() ? null : run.fence();
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                c.targetState(),
-                c.targetPhase(),
-                nextRevision,
-                nextFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), checkpoint);
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                List.of(),
-                List.of(),
-                false,
-                List.of(),
-                List.of(),
-                events,
-                null,
-                null,
-                consumedCommandIds);
+                run, c.targetState(), c.targetPhase(), nextRevision, nextFence, accounting, now);
+        return finishCommit(
+                tree.snapshot(), run, updatedRun, checkpoint, c.events(), consumedCommandIds, now);
     }
 
     SessionState.CommitDelta applyCommitModelResponse(
@@ -109,47 +79,19 @@ final class SessionCommitTransitions {
         run.state().transitionTo(c.targetState());
         run.phase().transitionTo(c.nextPhase());
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        SessionSnapshot currentSnapshot = tree.snapshot();
-        List<SessionEntry> validatedEntries = tree.validateEntries(
-                currentSnapshot.version(), currentSnapshot.tipEntryId(), c.entries().entries());
-        tree.validateAttachments(c.entries().attachments(), validatedEntries);
-        tree.applyAttachments(c.entries().attachments());
-        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(
-                validatedEntries, currentSnapshot.activeRunId(), now);
-        String firstEntryId = run.firstEntryId() != null
-                ? run.firstEntryId()
-                : (validatedEntries.isEmpty() ? null : validatedEntries.getFirst().id());
+        SessionSnapshot current = tree.snapshot();
+        List<SessionEntry> validatedEntries = validateBatch(current, c.entries());
+        SessionSnapshot updatedSnapshot = applyBatch(c.entries(), validatedEntries, current.activeRunId(), now);
+        String firstEntryId = SessionRunState.resolveFirstEntryId(run.firstEntryId(), validatedEntries);
         ExecutionFence nextFence = c.targetState().isBlocked() ? null : run.fence();
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                c.targetState(),
-                c.nextPhase(),
-                nextRevision,
-                nextFence,
-                firstEntryId,
-                run.finalEntryId(),
-                c.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), c.checkpoint());
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                updatedSnapshot, updatedRun, c.checkpoint(), runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                validatedEntries,
-                SessionTreeState.refsOf(c.entries().attachments()),
-                false,
-                List.of(),
-                List.of(),
-                events,
-                null,
-                null,
-                List.of());
+                run, c.targetState(), c.nextPhase(), nextRevision, nextFence,
+                firstEntryId, run.finalEntryId(), c.accounting(),
+                run.errorCode(), run.errorMessage(), run.terminalResultJson(), now, run.completedAt());
+        return finishCommit(
+                updatedSnapshot, run, updatedRun, c.checkpoint(), false,
+                c.events(), validatedEntries, SessionTreeState.refsOf(c.entries().attachments()),
+                List.of(), List.of(), null, null, List.of(), now);
     }
 
     SessionState.CommitDelta applyPrepareToolBatch(
@@ -168,10 +110,8 @@ final class SessionCommitTransitions {
         } else if (c.targetState() != run.state()) {
             run.state().transitionTo(c.targetState());
         }
-        SessionSnapshot currentSnapshot = tree.snapshot();
-        List<SessionEntry> validatedEntries = tree.validateEntries(
-                currentSnapshot.version(), currentSnapshot.tipEntryId(), c.entries().entries());
-        tree.validateAttachments(c.entries().attachments(), validatedEntries);
+        SessionSnapshot current = tree.snapshot();
+        List<SessionEntry> validatedEntries = validateBatch(current, c.entries());
         List<ToolIntent> sortedIntents = RunTransitionRules.validateIntentsForRun(run.key(), c.intents());
         RunTransitionRules.verifyPrepareToolBatch(run, c, sortedIntents);
         for (ToolIntent intent : sortedIntents) {
@@ -183,10 +123,9 @@ final class SessionCommitTransitions {
             runs.validateExecutionKeyAvailable(intent);
         }
 
-        tree.applyAttachments(c.entries().attachments());
-        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(
-                validatedEntries, currentSnapshot.activeRunId(), now);
-        Map<SessionState.RunBatchKey, List<ToolIntent>> grouped = SessionRunState.groupIntentsByBatch(sortedIntents);
+        SessionSnapshot updatedSnapshot = applyBatch(c.entries(), validatedEntries, current.activeRunId(), now);
+        Map<SessionState.RunBatchKey, List<ToolIntent>> grouped =
+                SessionRunState.groupIntentsByBatch(sortedIntents);
         for (Map.Entry<SessionState.RunBatchKey, List<ToolIntent>> group : grouped.entrySet()) {
             runs.replaceBatchIntents(group.getKey(), group.getValue());
         }
@@ -195,61 +134,28 @@ final class SessionCommitTransitions {
             suspensions.putBatch(c.suspension());
             updatedSuspensions = List.of(c.suspension());
         }
-        String firstEntryId = run.firstEntryId() != null
-                ? run.firstEntryId()
-                : (validatedEntries.isEmpty() ? null : validatedEntries.getFirst().id());
+        String firstEntryId = SessionRunState.resolveFirstEntryId(run.firstEntryId(), validatedEntries);
         ExecutionFence retainedFence = openingSuspension ? null : run.fence();
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                c.targetState(),
-                c.nextPhase(),
-                nextRevision,
-                retainedFence,
-                firstEntryId,
-                run.finalEntryId(),
-                c.checkpoint().accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), c.checkpoint());
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                updatedSnapshot, updatedRun, c.checkpoint(), runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                validatedEntries,
-                SessionTreeState.refsOf(c.entries().attachments()),
-                false,
-                sortedIntents,
-                updatedSuspensions,
-                events,
-                null,
-                null,
-                List.of());
+                run, c.targetState(), c.nextPhase(), nextRevision, retainedFence,
+                firstEntryId, run.finalEntryId(), c.checkpoint().accounting(),
+                run.errorCode(), run.errorMessage(), run.terminalResultJson(), now, run.completedAt());
+        return finishCommit(
+                updatedSnapshot, run, updatedRun, c.checkpoint(), false,
+                c.events(), validatedEntries, SessionTreeState.refsOf(c.entries().attachments()),
+                sortedIntents, updatedSuspensions, null, null, List.of(), now);
     }
 
     /**
      * Records each newly started execution attempt in durable accounting before its side effect.
      *
-     * <p>The existing monotonic intent attempt number is the idempotency marker, so retrying the
-     * same transition does not charge the tool twice.
+     * <p>The monotonic intent attempt number acts as the idempotency marker so retrying the same
+     * transition never charges the tool twice.
      */
     SessionState.CommitDelta applyRecordToolIntentRunning(
             StoredRun run, RunCommit.RecordToolIntentRunning c, long nextRevision, Instant now) {
-        SessionState.RunBatchKey batchKey = new SessionState.RunBatchKey(run.runId(), c.batchId());
-        List<ToolIntent> batchIntents = runs.getBatchIntents(batchKey);
-        if (batchIntents == null) {
-            throw JaException.invalidArgument("Unknown tool intent batch: " + c.batchId());
-        }
-        int index = SessionRunState.findIntentIndex(batchIntents, c.callIndex());
-        if (index < 0) {
-            throw JaException.invalidArgument(
-                    "Unknown tool intent callIndex " + c.callIndex() + " in batch " + c.batchId());
-        }
-        ToolIntent current = batchIntents.get(index);
+        BatchIntentRef ref = requireBatchIntent(run.runId(), c.batchId(), c.callIndex());
+        ToolIntent current = ref.current();
         RunTransitionRules.verifyToolStartAllowed(run, current);
         if (c.attempt() < current.attempt()) {
             throw JaException.invalidArgument(
@@ -260,134 +166,37 @@ final class SessionCommitTransitions {
         RunAccounting accounting = newlyChargedAttempt
                 ? run.accounting().withToolCallsAtLeast(Math.addExact(run.accounting().toolCalls(), 1))
                 : run.accounting();
-        ToolIntent updatedIntent = new ToolIntent(
-                current.run(),
-                current.batchId(),
-                current.callIndex(),
-                current.toolCallId(),
-                current.toolName(),
-                current.arguments(),
-                current.toolFingerprint(),
-                current.replayPolicy(),
-                current.executionKey(),
-                ToolIntentState.RUNNING,
-                c.attempt(),
-                c.fence().generation(),
-                current.result(),
-                current.resolutionActor(),
-                current.resolutionReason(),
-                now,
-                current.origin(),
-                current.projectedResult());
-        List<ToolIntent> updatedList = new ArrayList<>(batchIntents);
-        updatedList.set(index, updatedIntent);
-        runs.replaceBatchIntents(batchKey, updatedList);
+        ToolIntent updatedIntent = copyIntent(
+                current, ToolIntentState.RUNNING, c.attempt(), c.fence().generation(),
+                current.result(), now, current.projectedResult());
+        replaceSingleIntent(ref, updatedIntent);
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                nextRevision,
-                run.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
+                run, run.state(), run.phase(), nextRevision, run.fence(), accounting, now);
         RunCheckpoint updatedCheckpoint = SessionRunState.advanceCheckpointRevision(
                 runs.getCheckpoint(run.runId()), nextRevision, accounting);
-        if (updatedCheckpoint != null) {
-            runs.putCheckpoint(updatedRun.runId(), updatedCheckpoint);
-        }
-        CommitResult result = new CommitResult(
-                tree.snapshot(), updatedRun, updatedCheckpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                List.of(),
-                List.of(),
-                false,
-                List.of(updatedIntent),
-                List.of(),
-                events,
-                null,
-                null,
-                List.of());
+        return finishCommit(
+                tree.snapshot(), run, updatedRun, updatedCheckpoint, false,
+                c.events(), List.of(), List.of(), List.of(updatedIntent), List.of(),
+                null, null, List.of(), now);
     }
 
     SessionState.CommitDelta applyCommitToolIntentResult(
             StoredRun run, RunCommit.CommitToolIntentResult c, long nextRevision, Instant now) {
-        SessionState.RunBatchKey batchKey = new SessionState.RunBatchKey(run.runId(), c.batchId());
-        List<ToolIntent> batchIntents = runs.getBatchIntents(batchKey);
-        if (batchIntents == null) {
-            throw JaException.invalidArgument("Unknown tool intent batch: " + c.batchId());
-        }
-        int index = SessionRunState.findIntentIndex(batchIntents, c.callIndex());
-        if (index < 0) {
-            throw JaException.invalidArgument(
-                    "Unknown tool intent callIndex " + c.callIndex() + " in batch " + c.batchId());
-        }
-        ToolIntent current = batchIntents.get(index);
+        BatchIntentRef ref = requireBatchIntent(run.runId(), c.batchId(), c.callIndex());
+        ToolIntent current = ref.current();
         RunTransitionRules.verifyToolResultCommitAllowed(run, current, c.state());
-        ToolIntent updatedIntent = new ToolIntent(
-                current.run(),
-                current.batchId(),
-                current.callIndex(),
-                current.toolCallId(),
-                current.toolName(),
-                current.arguments(),
-                current.toolFingerprint(),
-                current.replayPolicy(),
-                current.executionKey(),
-                c.state(),
-                current.attempt(),
-                c.fence().generation(),
-                c.result(),
-                current.resolutionActor(),
-                current.resolutionReason(),
-                now,
-                current.origin(),
-                c.projectedResult());
-        List<ToolIntent> updatedList = new ArrayList<>(batchIntents);
-        updatedList.set(index, updatedIntent);
-        runs.replaceBatchIntents(batchKey, updatedList);
+        ToolIntent updatedIntent = copyIntent(
+                current, c.state(), current.attempt(), c.fence().generation(),
+                c.result(), now, c.projectedResult());
+        replaceSingleIntent(ref, updatedIntent);
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                nextRevision,
-                run.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                run.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
+                run, run.state(), run.phase(), nextRevision, run.fence(), run.accounting(), now);
         RunCheckpoint updatedCheckpoint = SessionRunState.advanceCheckpointRevision(
                 runs.getCheckpoint(run.runId()), nextRevision);
-        if (updatedCheckpoint != null) {
-            runs.putCheckpoint(updatedRun.runId(), updatedCheckpoint);
-        }
-        CommitResult result = new CommitResult(
-                tree.snapshot(), updatedRun, updatedCheckpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                List.of(),
-                List.of(),
-                false,
-                List.of(updatedIntent),
-                List.of(),
-                events,
-                null,
-                null,
-                List.of());
+        return finishCommit(
+                tree.snapshot(), run, updatedRun, updatedCheckpoint, false,
+                c.events(), List.of(), List.of(), List.of(updatedIntent), List.of(),
+                null, null, List.of(), now);
     }
 
     /** Commits ordered tool results without allowing durable tool-call charges to decrease. */
@@ -414,32 +223,15 @@ final class SessionCommitTransitions {
                         "CommitToolBatch intents must share a single batchId: " + batchId);
             }
         }
-        BatchClosureValidator.validateCompletion(
-                batchId, sortedIntents, c.toolResultsBatch().entries());
-        SessionSnapshot currentSnapshot = tree.snapshot();
-        List<SessionEntry> validatedEntries = tree.validateEntries(
-                currentSnapshot.version(), currentSnapshot.tipEntryId(), c.toolResultsBatch().entries());
-        tree.validateAttachments(c.toolResultsBatch().attachments(), validatedEntries);
+        BatchClosureValidator.validateCompletion(batchId, sortedIntents, c.toolResultsBatch().entries());
+        SessionSnapshot current = tree.snapshot();
+        List<SessionEntry> validatedEntries = validateBatch(current, c.toolResultsBatch());
 
-        List<SuspensionBatch> updatedSuspensions = new ArrayList<>();
+        List<SuspensionBatch> updatedSuspensions = List.of();
         if (c.consumedSuspensionBatchId() != null) {
-            SuspensionBatch suspension = suspensions.findBatch(run.runId(), c.consumedSuspensionBatchId())
-                    .orElse(null);
-            if (suspension == null || suspension.state() != SuspensionState.READY) {
-                throw JaException.suspensionConflict(
-                        "Suspension batch '" + c.consumedSuspensionBatchId()
-                                + "' must be READY before consumption");
-            }
-            suspension.state().transitionTo(SuspensionState.CONSUMED);
-            SuspensionBatch consumed = new SuspensionBatch(
-                    suspension.batchId(),
-                    suspension.run(),
-                    Math.addExact(suspension.revision(), 1L),
-                    SuspensionState.CONSUMED,
-                    suspension.items(),
-                    suspension.createdAt(),
-                    suspension.readyAt());
-            updatedSuspensions.add(consumed);
+            SuspensionBatch previous = requireReadySuspension(
+                    run.runId(), c.consumedSuspensionBatchId(), "before consumption");
+            updatedSuspensions = List.of(consumeSuspension(previous));
         }
 
         List<ToolIntent> mergedIntents = sortedIntents;
@@ -457,51 +249,28 @@ final class SessionCommitTransitions {
             mergedIntents = List.copyOf(preserved);
         }
 
-        tree.applyAttachments(c.toolResultsBatch().attachments());
-        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(
-                validatedEntries, currentSnapshot.activeRunId(), now);
+        SessionSnapshot updatedSnapshot = applyBatch(
+                c.toolResultsBatch(), validatedEntries, current.activeRunId(), now);
         if (!mergedIntents.isEmpty()) {
             runs.replaceBatchIntents(new SessionState.RunBatchKey(run.runId(), batchId), mergedIntents);
         }
         for (SuspensionBatch consumed : updatedSuspensions) {
             suspensions.putBatch(consumed);
         }
-        RunAccounting accounting = c.accounting().withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = accountingAtLeast(c.accounting(), run);
         RunCheckpoint nextCheckpoint = SessionRunState.advanceCheckpointRevision(
                 c.checkpoint(), c.checkpoint().revision(), accounting);
         ExecutionFence nextFence = nextState.isBlocked() ? null : run.fence();
-        String nextErrorCode = c.errorCode() != null ? c.errorCode() : run.errorCode();
-        String nextErrorMessage = c.errorMessage() != null ? c.errorMessage() : run.errorMessage();
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                nextState,
-                c.nextPhase(),
-                nextRevision,
-                nextFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                nextErrorCode,
-                nextErrorMessage,
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), nextCheckpoint);
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                updatedSnapshot, updatedRun, nextCheckpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                validatedEntries,
-                SessionTreeState.refsOf(c.toolResultsBatch().attachments()),
-                false,
-                mergedIntents,
-                updatedSuspensions,
-                events,
-                null,
-                null,
-                List.of());
+                run, nextState, c.nextPhase(), nextRevision, nextFence,
+                run.firstEntryId(), run.finalEntryId(), accounting,
+                c.errorCode() != null ? c.errorCode() : run.errorCode(),
+                c.errorMessage() != null ? c.errorMessage() : run.errorMessage(),
+                run.terminalResultJson(), now, run.completedAt());
+        return finishCommit(
+                updatedSnapshot, run, updatedRun, nextCheckpoint, false,
+                c.events(), validatedEntries, SessionTreeState.refsOf(c.toolResultsBatch().attachments()),
+                mergedIntents, updatedSuspensions, null, null, List.of(), now);
     }
 
     /** Preserves existing durable tool-call charges while applying an operator resolution. */
@@ -519,181 +288,71 @@ final class SessionCommitTransitions {
         run.phase().transitionTo(c.nextPhase());
 
         String resolutionFingerprint = RunTransitionRules.resolutionFingerprint(resolution);
-        SessionState.RunBatchKey batchKey = new SessionState.RunBatchKey(run.runId(), resolution.batchId());
-        List<ToolIntent> batchIntents = runs.getBatchIntents(batchKey);
-        if (batchIntents == null) {
-            throw JaException.invalidArgument("Unknown tool intent batch: " + resolution.batchId());
-        }
-        int index = SessionRunState.findIntentIndex(batchIntents, resolution.callIndex());
-        if (index < 0) {
-            throw JaException.invalidArgument(
-                    "Unknown tool intent callIndex " + resolution.callIndex()
-                            + " in batch " + resolution.batchId());
-        }
-        ToolIntent current = batchIntents.get(index);
-        RunTransitionRules.verifyResolveUnknownOutcome(run, current, c);
-        current.state().transitionTo(c.updatedIntent().state());
+        BatchIntentRef ref = requireBatchIntent(run.runId(), resolution.batchId(), resolution.callIndex());
+        RunTransitionRules.verifyResolveUnknownOutcome(run, ref.current(), c);
+        ref.current().state().transitionTo(c.updatedIntent().state());
         runs.validateExecutionKeyAvailable(c.updatedIntent());
 
-        List<ToolIntent> updatedList = new ArrayList<>(batchIntents);
-        updatedList.set(index, c.updatedIntent());
+        List<ToolIntent> updatedList = new ArrayList<>(ref.intents());
+        updatedList.set(ref.index(), c.updatedIntent());
         RunTransitionRules.verifyNoRemainingOutcomeUnknownForResume(run, updatedList, c.targetState());
-        runs.replaceBatchIntents(batchKey, updatedList);
+        runs.replaceBatchIntents(ref.key(), updatedList);
         runs.putResolutionOperation(resolution.operationKey(), resolutionFingerprint, run.runId());
 
         boolean terminal = c.targetState().isTerminal();
-        List<SuspensionBatch> cancelledSuspensions = List.of();
-        if (terminal) {
-            cancelledSuspensions = suspensions.cancelOpenSuspensions(run.key(), resolution.actor(), now);
-        }
-        // Always release the fence on manual resolution so the next worker must claim a fresh
-        // monotonically fenced lease instead of inheriting an operator placeholder or stale lease.
-        ExecutionFence nextFence = null;
-        String errorCode = terminal ? JaErrorCode.RUN_OUTCOME_UNKNOWN.code() : run.errorCode();
-        String errorMessage = terminal ? resolution.reason() : run.errorMessage();
-        Instant completedAt = terminal ? now : run.completedAt();
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        List<SuspensionBatch> cancelledSuspensions = terminal
+                ? suspensions.cancelOpenSuspensions(run.key(), resolution.actor(), now)
+                : List.of();
+        // Always release the fence on manual resolution so the next worker claims a fresh fenced lease.
+        RunAccounting accounting = accountingAtLeast(c.checkpoint().accounting(), run);
         RunCheckpoint resolvedCheckpoint = SessionRunState.advanceCheckpointRevision(
                 c.checkpoint(), c.checkpoint().revision(), accounting);
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                c.targetState(),
-                c.nextPhase(),
-                nextRevision,
-                nextFence,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                errorCode,
-                errorMessage,
-                run.terminalResultJson(),
-                now,
-                completedAt);
-        runs.putRun(updatedRun);
-
-        SessionSnapshot updatedSnapshot = tree.snapshot();
-        RunCheckpoint nextCheckpoint = resolvedCheckpoint;
-        boolean clearCheckpoint = false;
-        if (terminal) {
-            runs.removeCheckpoint(run.runId());
-            nextCheckpoint = null;
-            clearCheckpoint = true;
-            updatedSnapshot = tree.releaseActiveRunIfMatches(run.runId(), now);
-        } else {
-            runs.putCheckpoint(updatedRun.runId(), resolvedCheckpoint);
-        }
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                updatedSnapshot, updatedRun, nextCheckpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                List.of(),
-                List.of(),
-                clearCheckpoint,
-                List.of(c.updatedIntent()),
-                cancelledSuspensions,
-                events,
-                resolution.operationKey(),
-                resolutionFingerprint,
-                List.of());
+                run, c.targetState(), c.nextPhase(), nextRevision, null,
+                run.firstEntryId(), run.finalEntryId(), accounting,
+                terminal ? JaErrorCode.RUN_OUTCOME_UNKNOWN.code() : run.errorCode(),
+                terminal ? resolution.reason() : run.errorMessage(),
+                run.terminalResultJson(), now, terminal ? now : run.completedAt());
+        SessionSnapshot updatedSnapshot = terminal
+                ? tree.releaseActiveRunIfMatches(run.runId(), now)
+                : tree.snapshot();
+        return finishCommit(
+                updatedSnapshot, run, updatedRun, terminal ? null : resolvedCheckpoint, terminal,
+                c.events(), List.of(), List.of(), List.of(c.updatedIntent()), cancelledSuspensions,
+                resolution.operationKey(), resolutionFingerprint, List.of(), now);
     }
 
     SessionState.CommitDelta applyCommitCompaction(
             StoredRun run, RunCommit.CommitCompaction c, long nextRevision, Instant now) {
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        SessionSnapshot currentSnapshot = tree.snapshot();
-        List<SessionEntry> validatedEntries = tree.validateEntries(
-                currentSnapshot.version(), currentSnapshot.tipEntryId(), c.compactionEntry().entries());
-        tree.validateAttachments(c.compactionEntry().attachments(), validatedEntries);
-        tree.applyAttachments(c.compactionEntry().attachments());
-        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(
-                validatedEntries, currentSnapshot.activeRunId(), now);
+        SessionSnapshot current = tree.snapshot();
+        List<SessionEntry> validatedEntries = validateBatch(current, c.compactionEntry());
+        SessionSnapshot updatedSnapshot = applyBatch(
+                c.compactionEntry(), validatedEntries, current.activeRunId(), now);
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                run.state(),
-                run.phase(),
-                nextRevision,
-                run.fence(),
-                run.firstEntryId(),
-                run.finalEntryId(),
-                c.accounting(),
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), c.checkpoint());
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                updatedSnapshot, updatedRun, c.checkpoint(), runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                validatedEntries,
-                SessionTreeState.refsOf(c.compactionEntry().attachments()),
-                false,
-                List.of(),
-                List.of(),
-                events,
-                null,
-                null,
-                List.of());
+                run, run.state(), run.phase(), nextRevision, run.fence(), c.accounting(), now);
+        return finishCommit(
+                updatedSnapshot, run, updatedRun, c.checkpoint(), false,
+                c.events(), validatedEntries, SessionTreeState.refsOf(c.compactionEntry().attachments()),
+                List.of(), List.of(), null, null, List.of(), now);
     }
 
-    /**
-     * Atomically pauses a run at a safe boundary, releasing its lease fence and consuming the
-     * triggering {@code PAUSE} command identifiers.
-     */
+    /** Atomically pauses a run at a safe boundary, releasing its lease fence and consuming {@code PAUSE} IDs. */
     SessionState.CommitDelta applyPauseRun(
             StoredRun run, RunCommit.PauseRun c, long nextRevision, Instant now) {
         run.state().transitionTo(RunState.PAUSED);
         RunTransitionRules.verifyCheckpointRun(c.checkpoint(), run.key());
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = accountingAtLeast(c.checkpoint().accounting(), run);
         RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
                 c.checkpoint(), nextRevision, accounting);
-        List<String> consumedCommandIds = c.commandIds().isEmpty()
-                ? List.of()
-                : runs.markCommandsConsumedInternal(run.runId(), c.commandIds(), now).stream()
-                        .map(RunCommand::commandId)
-                        .toList();
+        List<String> consumedCommandIds = consumeCommands(run.runId(), c.commandIds(), now);
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                RunState.PAUSED,
-                checkpoint.phase(),
-                nextRevision,
-                null,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), checkpoint);
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                List.of(),
-                List.of(),
-                false,
-                List.of(),
-                List.of(),
-                events,
-                null,
-                null,
-                consumedCommandIds);
+                run, RunState.PAUSED, checkpoint.phase(), nextRevision, null, accounting, now);
+        return finishCommit(
+                tree.snapshot(), run, updatedRun, checkpoint, c.events(), consumedCommandIds, now);
     }
 
-    /**
-     * Atomically consumes a {@code READY} suspension batch and opens a follow-up {@code OPEN}
-     * suspension batch (for example after approval of an {@code EXTERNAL} tool call).
-     */
+    /** Atomically consumes a {@code READY} suspension batch and opens a follow-up {@code OPEN} batch. */
     SessionState.CommitDelta applyReplaceSuspension(
             StoredRun run, RunCommit.ReplaceSuspension c, long nextRevision, Instant now) {
         run.state().transitionTo(RunState.SUSPENDED);
@@ -704,13 +363,8 @@ final class SessionCommitTransitions {
         if (c.nextSuspension().state() != SuspensionState.OPEN) {
             throw JaException.invalidArgument("nextSuspension must be OPEN");
         }
-        SuspensionBatch previous = suspensions.findBatch(run.runId(), c.consumedSuspensionBatchId())
-                .orElse(null);
-        if (previous == null || previous.state() != SuspensionState.READY) {
-            throw JaException.suspensionConflict(
-                    "Suspension batch '" + c.consumedSuspensionBatchId()
-                            + "' must be READY before replacement");
-        }
+        SuspensionBatch previous = requireReadySuspension(
+                run.runId(), c.consumedSuspensionBatchId(), "before replacement");
         for (SuspensionItem item : c.nextSuspension().items()) {
             if (item.intentId() != null && !runs.hasIntent(run.runId(), item.intentId())) {
                 throw JaException.invalidArgument(
@@ -718,51 +372,18 @@ final class SessionCommitTransitions {
                                 + item.intentId() + "'");
             }
         }
-        previous.state().transitionTo(SuspensionState.CONSUMED);
-        SuspensionBatch consumed = new SuspensionBatch(
-                previous.batchId(),
-                previous.run(),
-                Math.addExact(previous.revision(), 1L),
-                SuspensionState.CONSUMED,
-                previous.items(),
-                previous.createdAt(),
-                previous.readyAt());
+        SuspensionBatch consumed = consumeSuspension(previous);
         suspensions.putBatch(consumed);
         suspensions.putBatch(c.nextSuspension());
-        RunAccounting accounting = c.checkpoint().accounting()
-                .withToolCallsAtLeast(run.accounting().toolCalls());
+        RunAccounting accounting = accountingAtLeast(c.checkpoint().accounting(), run);
         RunCheckpoint checkpoint = SessionRunState.advanceCheckpointRevision(
                 c.checkpoint(), nextRevision, accounting);
         StoredRun updatedRun = SessionRunState.copyRun(
-                run,
-                RunState.SUSPENDED,
-                checkpoint.phase(),
-                nextRevision,
-                null,
-                run.firstEntryId(),
-                run.finalEntryId(),
-                accounting,
-                run.errorCode(),
-                run.errorMessage(),
-                run.terminalResultJson(),
-                now,
-                run.completedAt());
-        runs.putRun(updatedRun);
-        runs.putCheckpoint(updatedRun.runId(), checkpoint);
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                tree.snapshot(), updatedRun, checkpoint, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                List.of(),
-                List.of(),
-                false,
-                List.of(),
-                List.of(consumed, c.nextSuspension()),
-                events,
-                null,
-                null,
-                List.of());
+                run, RunState.SUSPENDED, checkpoint.phase(), nextRevision, null, accounting, now);
+        return finishCommit(
+                tree.snapshot(), run, updatedRun, checkpoint, false,
+                c.events(), List.of(), List.of(), List.of(), List.of(consumed, c.nextSuspension()),
+                null, null, List.of(), now);
     }
 
     /** Finishes a run while preserving tool calls charged by prior durable intent transitions. */
@@ -785,72 +406,33 @@ final class SessionCommitTransitions {
                     activeCheckpoint,
                     runs.getBatchIntents(new SessionState.RunBatchKey(run.runId(), activeCheckpoint.batchId())));
         }
-        SessionSnapshot currentSnapshot = tree.snapshot();
-        List<SessionEntry> validatedEntries = tree.validateEntries(
-                currentSnapshot.version(), currentSnapshot.tipEntryId(), c.finalBatch().entries());
-        tree.validateAttachments(c.finalBatch().attachments(), validatedEntries);
-        tree.applyAttachments(c.finalBatch().attachments());
-
+        SessionSnapshot current = tree.snapshot();
+        List<SessionEntry> validatedEntries = validateBatch(current, c.finalBatch());
+        String nextActiveRunId = run.runId().equals(current.activeRunId()) ? null : current.activeRunId();
+        SessionSnapshot updatedSnapshot = applyBatch(c.finalBatch(), validatedEntries, nextActiveRunId, now);
         List<SuspensionBatch> cancelledSuspensions = suspensions.cancelOpenSuspensions(run.key(), null, now);
-
-        String nextActiveRunId = run.runId().equals(currentSnapshot.activeRunId())
-                ? null
-                : currentSnapshot.activeRunId();
-        SessionSnapshot updatedSnapshot = tree.applyEntriesAndSlot(validatedEntries, nextActiveRunId, now);
         String firstEntryId = run.firstEntryId() != null
                 ? run.firstEntryId()
-                : (requested.firstEntryId() != null
-                        ? requested.firstEntryId()
-                        : (validatedEntries.isEmpty() ? null : validatedEntries.getFirst().id()));
+                : SessionRunState.resolveFirstEntryId(requested.firstEntryId(), validatedEntries);
         String finalEntryId = requested.finalEntryId() != null
                 ? requested.finalEntryId()
                 : (validatedEntries.isEmpty() ? run.finalEntryId() : validatedEntries.getLast().id());
-        String errorCode = c.errorCode() != null ? c.errorCode() : requested.errorCode();
-        String errorMessage = c.errorMessage() != null ? c.errorMessage() : requested.errorMessage();
-        JsonObject terminalResultJson = c.terminalResultJson() != null
-                ? c.terminalResultJson()
-                : requested.terminalResultJson();
-        Instant completedAt = requested.completedAt() != null ? requested.completedAt() : now;
-        RunAccounting accounting = requested.accounting().withToolCallsAtLeast(run.accounting().toolCalls());
-
         StoredRun terminalRun = new StoredRun(
-                run.key(),
-                requested.state(),
-                ExecutionPhase.FINALIZE_RUN,
-                nextRevision,
-                null,
-                firstEntryId,
-                finalEntryId,
-                requested.profile(),
-                accounting,
-                requested.outputContractId(),
-                requested.outputContractFingerprint(),
-                requested.parentSessionId(),
-                requested.parentRunId(),
-                requested.subrunDepth(),
-                errorCode,
-                errorMessage,
-                terminalResultJson,
-                run.createdAt(),
-                now,
-                completedAt,
+                run.key(), requested.state(), ExecutionPhase.FINALIZE_RUN, nextRevision, null,
+                firstEntryId, finalEntryId, requested.profile(),
+                accountingAtLeast(requested.accounting(), run),
+                requested.outputContractId(), requested.outputContractFingerprint(),
+                requested.parentSessionId(), requested.parentRunId(), requested.subrunDepth(),
+                c.errorCode() != null ? c.errorCode() : requested.errorCode(),
+                c.errorMessage() != null ? c.errorMessage() : requested.errorMessage(),
+                c.terminalResultJson() != null ? c.terminalResultJson() : requested.terminalResultJson(),
+                run.createdAt(), now,
+                requested.completedAt() != null ? requested.completedAt() : now,
                 RunTransitionRules.preserveCancellation(run.cancellation(), requested.cancellation()));
-        runs.putRun(terminalRun);
-        runs.removeCheckpoint(run.runId());
-        List<JournalEvent> events = runs.appendJournalDrafts(run.key(), c.events(), now);
-        CommitResult result = new CommitResult(
-                updatedSnapshot, terminalRun, null, runs.highWatermark(run.runId()), events, false);
-        return new SessionState.CommitDelta(
-                result,
-                validatedEntries,
-                SessionTreeState.refsOf(c.finalBatch().attachments()),
-                true,
-                List.of(),
-                cancelledSuspensions,
-                events,
-                null,
-                null,
-                List.of());
+        return finishCommit(
+                updatedSnapshot, run, terminalRun, null, true,
+                c.events(), validatedEntries, SessionTreeState.refsOf(c.finalBatch().attachments()),
+                List.of(), cancelledSuspensions, null, null, List.of(), now);
     }
 
     /** Replays one atomic {@code run-start} record from JSONL. */
@@ -867,10 +449,8 @@ final class SessionCommitTransitions {
         tree.appendValidatedEntries(loggedEntries);
         tree.setSnapshot(loggedSnapshot);
         runs.putOperation(operationKey, requestFingerprint, loggedRun.runId());
-        runs.putRun(loggedRun);
-        runs.recordFenceGeneration(loggedRun);
+        recordReplayRun(loggedRun, loggedEvents);
         runs.putCheckpoint(loggedRun.runId(), loggedCheckpoint);
-        runs.replayJournalEvents(loggedRun.runId(), loggedEvents);
     }
 
     /** Replays a {@code run-claim} or {@code run-renew} record from JSONL. */
@@ -879,8 +459,7 @@ final class SessionCommitTransitions {
         if (!tree.snapshot().key().equals(loggedRun.sessionKey())) {
             throw JaException.protocolError("Run lease belongs to a different session during replay");
         }
-        runs.putRun(loggedRun);
-        runs.recordFenceGeneration(loggedRun);
+        recordReplayRun(loggedRun, List.of());
     }
 
     /** Replays one atomic {@code run-commit} record from JSONL. */
@@ -901,19 +480,15 @@ final class SessionCommitTransitions {
             tree.appendValidatedEntries(loggedEntries);
         }
         tree.setSnapshot(loggedSnapshot);
-        runs.putRun(loggedRun);
-        runs.recordFenceGeneration(loggedRun);
+        recordReplayRun(loggedRun, loggedEvents);
         if (clearCheckpoint) {
             runs.removeCheckpoint(loggedRun.runId());
         } else if (loggedCheckpoint != null) {
             runs.putCheckpoint(loggedRun.runId(), loggedCheckpoint);
         }
         if (!loggedIntents.isEmpty()) {
-            Map<SessionState.RunBatchKey, List<ToolIntent>> grouped = new LinkedHashMap<>();
-            for (ToolIntent intent : loggedIntents) {
-                SessionState.RunBatchKey key = new SessionState.RunBatchKey(intent.run().runId(), intent.batchId());
-                grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(intent);
-            }
+            Map<SessionState.RunBatchKey, List<ToolIntent>> grouped =
+                    SessionRunState.groupIntentsByBatch(loggedIntents);
             for (Map.Entry<SessionState.RunBatchKey, List<ToolIntent>> group : grouped.entrySet()) {
                 runs.mergeBatchIntents(group.getKey(), group.getValue());
             }
@@ -921,7 +496,6 @@ final class SessionCommitTransitions {
         for (SuspensionBatch batch : loggedSuspensions) {
             suspensions.putBatch(batch);
         }
-        runs.replayJournalEvents(loggedRun.runId(), loggedEvents);
         if (resolutionOperationKey != null && resolutionFingerprint != null) {
             runs.putResolutionOperation(resolutionOperationKey, resolutionFingerprint, loggedRun.runId());
         }
@@ -946,14 +520,123 @@ final class SessionCommitTransitions {
             throw JaException.protocolError("Run cancel belongs to a different session during replay");
         }
         tree.setSnapshot(loggedSnapshot);
-        runs.putRun(loggedRun);
-        runs.recordFenceGeneration(loggedRun);
+        recordReplayRun(loggedRun, loggedEvents);
         if (clearCheckpoint) {
             runs.removeCheckpoint(loggedRun.runId());
         }
         for (SuspensionBatch batch : loggedSuspensions) {
             suspensions.putBatch(batch);
         }
-        runs.replayJournalEvents(loggedRun.runId(), loggedEvents);
+    }
+
+    private void recordReplayRun(StoredRun loggedRun, List<JournalEvent> loggedEvents) {
+        runs.putRun(loggedRun);
+        runs.recordFenceGeneration(loggedRun);
+        if (!loggedEvents.isEmpty()) {
+            runs.replayJournalEvents(loggedRun.runId(), loggedEvents);
+        }
+    }
+
+    private List<SessionEntry> validateBatch(SessionSnapshot current, EntryBatch batch) {
+        List<SessionEntry> validated = tree.validateEntries(
+                current.version(), current.tipEntryId(), batch.entries());
+        tree.validateAttachments(batch.attachments(), validated);
+        return validated;
+    }
+
+    private SessionSnapshot applyBatch(
+            EntryBatch batch, List<SessionEntry> validatedEntries, String nextActiveRunId, Instant now) {
+        tree.applyAttachments(batch.attachments());
+        return tree.applyEntriesAndSlot(validatedEntries, nextActiveRunId, now);
+    }
+
+    private BatchIntentRef requireBatchIntent(String runId, String batchId, int callIndex) {
+        SessionState.RunBatchKey key = new SessionState.RunBatchKey(runId, batchId);
+        List<ToolIntent> intents = runs.getBatchIntents(key);
+        if (intents == null) {
+            throw JaException.invalidArgument("Unknown tool intent batch: " + batchId);
+        }
+        int index = SessionRunState.findIntentIndex(intents, callIndex);
+        if (index < 0) {
+            throw JaException.invalidArgument(
+                    "Unknown tool intent callIndex " + callIndex + " in batch " + batchId);
+        }
+        return new BatchIntentRef(key, intents, index, intents.get(index));
+    }
+
+    private void replaceSingleIntent(BatchIntentRef ref, ToolIntent updated) {
+        List<ToolIntent> copy = new ArrayList<>(ref.intents());
+        copy.set(ref.index(), updated);
+        runs.replaceBatchIntents(ref.key(), copy);
+    }
+
+    private SuspensionBatch requireReadySuspension(String runId, String batchId, String suffix) {
+        SuspensionBatch batch = suspensions.findBatch(runId, batchId).orElse(null);
+        if (batch == null || batch.state() != SuspensionState.READY) {
+            throw JaException.suspensionConflict("Suspension batch '" + batchId + "' must be READY " + suffix);
+        }
+        return batch;
+    }
+
+    private List<String> consumeCommands(String runId, List<String> commandIds, Instant now) {
+        return commandIds.isEmpty()
+                ? List.of()
+                : runs.markCommandsConsumedInternal(runId, commandIds, now).stream()
+                        .map(RunCommand::commandId)
+                        .toList();
+    }
+
+    private SessionState.CommitDelta finishCommit(
+            SessionSnapshot updatedSnapshot, StoredRun originalRun, StoredRun updatedRun,
+            RunCheckpoint checkpoint, List<JournalEventDraft> drafts,
+            List<String> consumedCommandIds, Instant now) {
+        return finishCommit(
+                updatedSnapshot, originalRun, updatedRun, checkpoint, false, drafts,
+                List.of(), List.of(), List.of(), List.of(), null, null, consumedCommandIds, now);
+    }
+
+    private SessionState.CommitDelta finishCommit(
+            SessionSnapshot updatedSnapshot, StoredRun originalRun, StoredRun updatedRun,
+            RunCheckpoint checkpoint, boolean clearCheckpoint, List<JournalEventDraft> drafts,
+            List<SessionEntry> entries, List<AttachmentRef> attachments, List<ToolIntent> intents,
+            List<SuspensionBatch> updatedSuspensions, String resolutionOperationKey,
+            String resolutionFingerprint, List<String> consumedCommandIds, Instant now) {
+        runs.putRun(updatedRun);
+        if (clearCheckpoint) {
+            runs.removeCheckpoint(originalRun.runId());
+        } else if (checkpoint != null) {
+            runs.putCheckpoint(updatedRun.runId(), checkpoint);
+        }
+        List<JournalEvent> events = runs.appendJournalDrafts(originalRun.key(), drafts, now);
+        CommitResult result = new CommitResult(
+                updatedSnapshot, updatedRun, checkpoint, runs.highWatermark(originalRun.runId()), events, false);
+        return new SessionState.CommitDelta(
+                result, entries, attachments, clearCheckpoint, intents, updatedSuspensions,
+                events, resolutionOperationKey, resolutionFingerprint, consumedCommandIds);
+    }
+
+    private static SuspensionBatch consumeSuspension(SuspensionBatch previous) {
+        previous.state().transitionTo(SuspensionState.CONSUMED);
+        return new SuspensionBatch(
+                previous.batchId(), previous.run(), Math.addExact(previous.revision(), 1L),
+                SuspensionState.CONSUMED, previous.items(), previous.createdAt(), previous.readyAt());
+    }
+
+    private static RunAccounting accountingAtLeast(RunAccounting candidate, StoredRun run) {
+        return candidate.withToolCallsAtLeast(run.accounting().toolCalls());
+    }
+
+    private static ToolIntent copyIntent(
+            ToolIntent base, ToolIntentState state, int attempt, long generation,
+            ToolResult result, Instant updatedAt, ToolResult projectedResult) {
+        return new ToolIntent(
+                base.run(), base.batchId(), base.callIndex(), base.toolCallId(), base.toolName(),
+                base.arguments(), base.toolFingerprint(), base.replayPolicy(), base.executionKey(),
+                state, attempt, generation, result, base.resolutionActor(), base.resolutionReason(),
+                updatedAt, base.origin(), projectedResult);
+    }
+
+    private record BatchIntentRef(
+            SessionState.RunBatchKey key, List<ToolIntent> intents, int index, ToolIntent current) {
     }
 }

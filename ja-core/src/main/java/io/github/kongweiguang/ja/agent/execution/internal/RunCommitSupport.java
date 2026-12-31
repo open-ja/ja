@@ -4,10 +4,14 @@ package io.github.kongweiguang.ja.agent.execution.internal;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
+import io.github.kongweiguang.ja.agent.execution.OutputProgress;
+import io.github.kongweiguang.ja.agent.execution.PendingQueues;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
+import io.github.kongweiguang.ja.agent.execution.TurnSnapshot;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
+import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
@@ -15,9 +19,17 @@ import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
+import io.github.kongweiguang.ja.agent.suspension.ItemState;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
+import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
+import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
+import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.Message;
+import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -65,14 +77,7 @@ final class RunCommitSupport {
             ToolIntentState targetState,
             ToolResult result,
             Instant now) {
-        JournalEventDraft endDraft = milestoneDraft(
-                "tool.execution_end",
-                null,
-                AgentEventWireCodec.encodeToolExecutionEndPayload(
-                        intent.toolCallId(),
-                        intent.toolName(),
-                        intent.executionKey(),
-                        result));
+        JournalEventDraft endDraft = toolExecutionEndDraft(intent, result);
         CommitResult committed = commitIntentResult(
                 segment, intent, targetState, result, result, List.of(endDraft));
         ToolIntent updated = copyIntent(intent, targetState, intent.attempt(), result, result, now);
@@ -85,6 +90,79 @@ final class RunCommitSupport {
                         result),
                 cursorForEvent(committed, "tool.execution_end"));
         return updated;
+    }
+
+    /** Encodes a canonical {@code tool.execution_end} milestone draft for the projected result. */
+    static JournalEventDraft toolExecutionEndDraft(ToolIntent intent, ToolResult projectedResult) {
+        return milestoneDraft(
+                "tool.execution_end",
+                null,
+                AgentEventWireCodec.encodeToolExecutionEndPayload(
+                        intent.toolCallId(),
+                        intent.toolName(),
+                        intent.executionKey(),
+                        projectedResult));
+    }
+
+    /** Builds the canonical {@code suspension.opened} and {@code run.suspended} draft pair. */
+    static List<JournalEventDraft> suspensionDrafts(
+            String assistantEntryId, SuspensionBatch batch, int turnIndex) {
+        return List.of(
+                milestoneDraft(
+                        "suspension.opened",
+                        assistantEntryId,
+                        JsonObject.builder()
+                                .put("batchId", batch.batchId())
+                                .put("itemCount", batch.items().size())
+                                .build()),
+                milestoneDraft(
+                        "run.suspended",
+                        assistantEntryId,
+                        JsonObject.builder()
+                                .put("batchId", batch.batchId())
+                                .put("turnIndex", turnIndex)
+                                .build()));
+    }
+
+    /** Emits suspension milestones, transitions run state to {@code SUSPENDED}, and ends the segment. */
+    static void emitAndParkSuspended(RunSegmentContext segment, SuspensionBatch batch) {
+        segment.handle.emit(new AgentEvent.SuspensionOpened(segment.runKey, batch));
+        segment.handle.emit(new AgentEvent.RunSuspended(
+                segment.runKey, batch.batchId(), segment.checkpoint.turnIndex()));
+        segment.handle.transitionState(RunState.SUSPENDED);
+        segment.finished = true;
+    }
+
+    /** Creates a pending suspension item correlated to its owning frozen tool intent. */
+    static SuspensionItem pendingSuspensionItem(
+            String batchId,
+            int ordinal,
+            String intentId,
+            SuspensionRequest request,
+            Instant expiresAt) {
+        return new SuspensionItem(
+                batchId + ":s" + ordinal,
+                ordinal,
+                intentId,
+                request,
+                expiresAt,
+                ItemState.PENDING,
+                null,
+                null,
+                null,
+                null);
+    }
+
+    /** Creates a {@link ToolResultMessage} matching the supplied result flags and duration. */
+    static ToolResultMessage toolResultMessage(ToolIntent intent, ToolResult result, Instant now) {
+        return toolResultMessage(intent, result, result.isError(), now, result.duration());
+    }
+
+    /** Creates a {@link ToolResultMessage} with explicit error flag and elapsed duration. */
+    static ToolResultMessage toolResultMessage(
+            ToolIntent intent, ToolResult result, boolean isError, Instant now, Duration duration) {
+        return new ToolResultMessage(
+                intent.toolCallId(), intent.toolName(), result.content(), isError, now, duration);
     }
 
     /** Persists an {@code OUTCOME_UNKNOWN} transition and canonical milestone before live emit. */
@@ -253,15 +331,7 @@ final class RunCommitSupport {
         }
         List<JournalEventDraft> drafts = new ArrayList<>(newlyClosed.size());
         for (PendingToolClose pending : newlyClosed) {
-            ToolIntent updated = pending.updated();
-            drafts.add(milestoneDraft(
-                    "tool.execution_end",
-                    null,
-                    AgentEventWireCodec.encodeToolExecutionEndPayload(
-                            updated.toolCallId(),
-                            updated.toolName(),
-                            updated.executionKey(),
-                            pending.result())));
+            drafts.add(toolExecutionEndDraft(pending.updated(), pending.result()));
         }
         return drafts;
     }
@@ -295,14 +365,7 @@ final class RunCommitSupport {
             if (result == null) {
                 continue;
             }
-            drafts.add(milestoneDraft(
-                    "tool.execution_end",
-                    null,
-                    AgentEventWireCodec.encodeToolExecutionEndPayload(
-                            intent.toolCallId(),
-                            intent.toolName(),
-                            intent.executionKey(),
-                            result)));
+            drafts.add(toolExecutionEndDraft(intent, result));
         }
         return drafts;
     }
@@ -329,6 +392,29 @@ final class RunCommitSupport {
         }
     }
 
+    /** Creates a new {@link ToolIntent} ledger row with attempt {@code 0} and generation {@code 0L}. */
+    static ToolIntent newIntent(
+            RunKey runKey,
+            String batchId,
+            int callIndex,
+            String toolCallId,
+            String toolName,
+            JsonObject arguments,
+            String fingerprint,
+            ReplayPolicy replayPolicy,
+            String executionKey,
+            ToolIntentState state,
+            ToolResult result,
+            String resolutionActor,
+            String resolutionReason,
+            Instant updatedAt,
+            ToolOrigin origin) {
+        return new ToolIntent(
+                runKey, batchId, callIndex, toolCallId, toolName, arguments, fingerprint,
+                replayPolicy, executionKey, state, 0, 0L, result,
+                resolutionActor, resolutionReason, updatedAt, origin, null);
+    }
+
     /** Copies a {@link ToolIntent} into an updated state while preserving its execution key. */
     static ToolIntent copyIntent(
             ToolIntent source,
@@ -337,6 +423,18 @@ final class RunCommitSupport {
             ToolResult result,
             Instant updatedAt) {
         return copyIntent(source, state, attempt, result, source.projectedResult(), updatedAt);
+    }
+
+    /** Validates the state transition and copies {@code source} with explicit receipt and projection. */
+    static ToolIntent withValidatedState(
+            ToolIntent source,
+            ToolIntentState targetState,
+            int attempt,
+            ToolResult result,
+            ToolResult projectedResult,
+            Instant updatedAt) {
+        ToolIntentState validated = source.state().transitionTo(targetState);
+        return copyIntent(source, validated, attempt, result, projectedResult, updatedAt);
     }
 
     /** Copies a {@link ToolIntent} updating both durable receipt and bounded projected result. */
@@ -348,24 +446,51 @@ final class RunCommitSupport {
             ToolResult projectedResult,
             Instant updatedAt) {
         return new ToolIntent(
-                source.run(),
-                source.batchId(),
-                source.callIndex(),
-                source.toolCallId(),
-                source.toolName(),
-                source.arguments(),
-                source.toolFingerprint(),
-                source.replayPolicy(),
-                source.executionKey(),
-                state,
-                attempt,
-                source.generation(),
-                result,
-                source.resolutionActor(),
-                source.resolutionReason(),
-                updatedAt,
-                source.origin(),
-                projectedResult);
+                source.run(), source.batchId(), source.callIndex(), source.toolCallId(),
+                source.toolName(), source.arguments(), source.toolFingerprint(), source.replayPolicy(),
+                source.executionKey(), state, attempt, source.generation(), result,
+                source.resolutionActor(), source.resolutionReason(), updatedAt,
+                source.origin(), projectedResult);
+    }
+
+    /** Builds the next checkpoint advancing phase/tip/batch while preserving turn, output, and queues. */
+    static RunCheckpoint nextCheckpoint(
+            RunSegmentContext segment,
+            ExecutionPhase phase,
+            String tipEntryId,
+            String batchId,
+            RunAccounting accounting) {
+        return nextCheckpoint(
+                segment,
+                phase,
+                segment.checkpoint.turnIndex(),
+                tipEntryId,
+                segment.checkpoint.assistantEntryId(),
+                batchId,
+                segment.checkpoint.turn(),
+                accounting,
+                segment.checkpoint.output(),
+                segment.checkpoint.queues(),
+                segment.checkpoint.discoveredTools());
+    }
+
+    /** Builds the next checkpoint with explicit phase fields and {@code revision + 1}. */
+    static RunCheckpoint nextCheckpoint(
+            RunSegmentContext segment,
+            ExecutionPhase phase,
+            int turnIndex,
+            String tipEntryId,
+            String assistantEntryId,
+            String batchId,
+            TurnSnapshot turn,
+            RunAccounting accounting,
+            OutputProgress output,
+            PendingQueues queues,
+            List<String> discoveredTools) {
+        return new RunCheckpoint(
+                segment.runKey, segment.run.revision() + 1L, phase, turnIndex, tipEntryId,
+                assistantEntryId, batchId, segment.checkpoint.profile(), turn,
+                accounting, output, queues, discoveredTools);
     }
 
     /** Returns a copy of {@code checkpoint} reflecting the supplied accounting snapshot and revision. */

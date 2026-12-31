@@ -4,15 +4,10 @@ package io.github.kongweiguang.ja.agent;
 import io.github.kongweiguang.ja.agent.context.ContextUsage;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmission;
 import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
-import io.github.kongweiguang.ja.agent.profile.ResolvedRunProfile;
-import io.github.kongweiguang.ja.agent.profile.RunProfile;
-import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.SessionTree;
-import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -71,22 +66,8 @@ final class SessionLifecycleCoordinator {
      */
     public ContextUsage contextUsage() {
         SessionReadView readView = session.deps.sessionStore().readActive(session.key);
-        ResolvedRunProfile operationProfile = session.profileSupport.activeOrDefaultResolvedProfile();
-        RunProfile profile = operationProfile.definition();
-        RunProfileSnapshot snapshot = operationProfile.snapshot();
-        List<ToolDefinition> tools = session.deps.toolCatalogSupplier().get().tools().stream()
-                .filter(snapshot::permits)
-                .map(AgentTool::definition)
-                .toList();
-        return session.contextManager.measure(
-                readView,
-                operationProfile.effectiveContextPolicy(),
-                snapshot.defaultModel(),
-                session.profileSupport.effectiveSystemPrompt(profile),
-                session.profileSupport.resolvePromptSections(profile),
-                tools,
-                0L,
-                null);
+        return SessionCoordinationSupport.measureContextUsage(
+                session, readView, session.profileSupport.activeOrDefaultResolvedProfile()).usage();
     }
 
     /**
@@ -120,7 +101,7 @@ final class SessionLifecycleCoordinator {
      */
     boolean tryPinForAdmission() {
         synchronized (state.stateLock) {
-            if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+            if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                 return false;
             }
             state.evictionPins++;
@@ -193,35 +174,22 @@ final class SessionLifecycleCoordinator {
 
     /** Shared bounded shutdown path; skips {@code tryBeginClose} only when eviction already claimed it. */
     void closeInternal(Duration timeout, String abortReason, boolean alreadyClaimedClosing) {
-        Objects.requireNonNull(timeout, "timeout");
-        if (timeout.isNegative()) {
-            throw JaException.invalidArgument("timeout cannot be negative");
-        }
+        SessionCoordinationSupport.requireNonNegative(timeout, "timeout");
         long deadlineNanos = computeShutdownDeadlineNanos(timeout);
         if (!alreadyClaimedClosing && !session.lifecycle.tryBeginClose()) {
             return;
         }
         DefaultAgentRun<?> active;
-        List<DefaultAgentRun<?>> suspended;
-        List<DefaultAgentRun<?>> reconcilable;
-        List<DefaultAgentRun<?>> observers = new ArrayList<>();
+        List<DefaultAgentRun<?>> trackedHandles = new ArrayList<>();
         synchronized (state.stateLock) {
             state.closingOrClosed = true;
             for (AtomicBoolean compactShutdown : state.activeCompactShutdowns) {
                 compactShutdown.set(true);
             }
             active = state.activeRun;
-            suspended = new ArrayList<>(state.suspendedRunsById.values());
+            collectNonActiveHandlesLocked(active, trackedHandles);
             state.suspendedRunsById.clear();
-            reconcilable = new ArrayList<>(state.reconcilableRunsById.values());
             state.reconcilableRunsById.clear();
-            for (List<DefaultAgentRun<?>> list : state.observersByRunId.values()) {
-                for (DefaultAgentRun<?> observer : list) {
-                    if (!SessionObserverRegistry.containsIdentity(observers, observer)) {
-                        observers.add(observer);
-                    }
-                }
-            }
             state.observersByRunId.clear();
         }
         try {
@@ -230,27 +198,9 @@ final class SessionLifecycleCoordinator {
             if (active != null) {
                 active.markShutdownRequested();
             }
-            for (DefaultAgentRun<?> run : suspended) {
-                run.markShutdownRequested();
-            }
-            for (DefaultAgentRun<?> run : reconcilable) {
-                run.markShutdownRequested();
-            }
-            for (DefaultAgentRun<?> run : observers) {
-                run.markShutdownRequested();
-            }
+            trackedHandles.forEach(DefaultAgentRun::markShutdownRequested);
             session.lifecycle.cancelActive(abortReason);
-            for (DefaultAgentRun<?> run : suspended) {
-                if (run != active) {
-                    run.detachForShutdown();
-                }
-            }
-            for (DefaultAgentRun<?> run : reconcilable) {
-                if (run != active) {
-                    run.detachForShutdown();
-                }
-            }
-            for (DefaultAgentRun<?> run : observers) {
+            for (DefaultAgentRun<?> run : trackedHandles) {
                 if (run != active) {
                     run.detachForShutdown();
                 }
@@ -263,31 +213,14 @@ final class SessionLifecycleCoordinator {
             session.lifecycle.awaitIdle(timeout);
         } finally {
             session.lifecycle.markClosed();
+            List<DefaultAgentRun<?>> allHandles = new ArrayList<>(trackedHandles.size() + 1);
+            SessionObserverRegistry.addUniqueIdentity(allHandles, active);
+            for (DefaultAgentRun<?> run : trackedHandles) {
+                SessionObserverRegistry.addUniqueIdentity(allHandles, run);
+            }
             synchronized (state.stateLock) {
-                if (state.activeRun != null && state.activeRun != active) {
-                    if (active == null) {
-                        active = state.activeRun;
-                    } else if (!SessionObserverRegistry.containsIdentity(observers, state.activeRun)) {
-                        observers.add(state.activeRun);
-                    }
-                }
-                for (DefaultAgentRun<?> run : state.suspendedRunsById.values()) {
-                    if (!SessionObserverRegistry.containsIdentity(suspended, run)) {
-                        suspended.add(run);
-                    }
-                }
-                for (DefaultAgentRun<?> run : state.reconcilableRunsById.values()) {
-                    if (!SessionObserverRegistry.containsIdentity(reconcilable, run)) {
-                        reconcilable.add(run);
-                    }
-                }
-                for (List<DefaultAgentRun<?>> list : state.observersByRunId.values()) {
-                    for (DefaultAgentRun<?> observer : list) {
-                        if (!SessionObserverRegistry.containsIdentity(observers, observer)) {
-                            observers.add(observer);
-                        }
-                    }
-                }
+                SessionObserverRegistry.addUniqueIdentity(allHandles, state.activeRun);
+                collectNonActiveHandlesLocked(null, allHandles);
                 state.activeRun = null;
                 state.commandQueuesOwnerRunId = null;
                 state.activePermit = null;
@@ -301,9 +234,33 @@ final class SessionLifecycleCoordinator {
                 state.pendingAbortReasons.clear();
                 state.terminalCache.clear();
             }
-            settleUnresolvedHandlesForShutdown(active, suspended, reconcilable, observers);
-            closeDetachedObservers(deadlineNanos, active, suspended, reconcilable, observers);
+            settleUnresolvedHandlesForShutdown(allHandles);
+            for (DefaultAgentRun<?> run : allHandles) {
+                run.closeDetachedObservers(deadlineNanos);
+            }
             session.deps.closeListener().accept(session);
+        }
+    }
+
+    /** Appends all suspended, reconcilable, and observer handles (deduplicated) into {@code target}. */
+    private void collectNonActiveHandlesLocked(
+            DefaultAgentRun<?> exclude, List<DefaultAgentRun<?>> target) {
+        for (DefaultAgentRun<?> run : state.suspendedRunsById.values()) {
+            if (run != exclude) {
+                SessionObserverRegistry.addUniqueIdentity(target, run);
+            }
+        }
+        for (DefaultAgentRun<?> run : state.reconcilableRunsById.values()) {
+            if (run != exclude) {
+                SessionObserverRegistry.addUniqueIdentity(target, run);
+            }
+        }
+        for (List<DefaultAgentRun<?>> list : state.observersByRunId.values()) {
+            for (DefaultAgentRun<?> observer : list) {
+                if (observer != exclude) {
+                    SessionObserverRegistry.addUniqueIdentity(target, observer);
+                }
+            }
         }
     }
 
@@ -318,7 +275,7 @@ final class SessionLifecycleCoordinator {
     static void settleUnpublishedRunForShutdown(DefaultAgentRun<?> run) {
         run.markShutdownRequested();
         run.detachForShutdown();
-        settleUnresolvedHandlesForShutdown(run, List.of(), List.of(), List.of());
+        settleUnresolvedHandlesForShutdown(List.of(run));
         run.closeDetachedObservers(System.nanoTime());
     }
 
@@ -334,27 +291,6 @@ final class SessionLifecycleCoordinator {
             nanos = Long.MAX_VALUE / 2L;
         }
         return System.nanoTime() + nanos;
-    }
-
-    /** Closes detached observer resources across all shutdown-settled handles within {@code deadlineNanos}. */
-    static void closeDetachedObservers(
-            long deadlineNanos,
-            DefaultAgentRun<?> active,
-            List<DefaultAgentRun<?>> suspended,
-            List<DefaultAgentRun<?>> reconcilable,
-            List<DefaultAgentRun<?>> observers) {
-        if (active != null) {
-            active.closeDetachedObservers(deadlineNanos);
-        }
-        for (DefaultAgentRun<?> run : suspended) {
-            run.closeDetachedObservers(deadlineNanos);
-        }
-        for (DefaultAgentRun<?> run : reconcilable) {
-            run.closeDetachedObservers(deadlineNanos);
-        }
-        for (DefaultAgentRun<?> run : observers) {
-            run.closeDetachedObservers(deadlineNanos);
-        }
     }
 
     /** Closes both session and admission permits independently and replays deferred signals if held. */
@@ -382,32 +318,9 @@ final class SessionLifecycleCoordinator {
      * Fails every remaining non-terminal local observer handle with {@code C0409} during shutdown
      * so public {@code result()} and child futures settle cleanly while durable rows remain intact.
      */
-    static void settleUnresolvedHandlesForShutdown(
-            DefaultAgentRun<?> active,
-            List<DefaultAgentRun<?>> suspended,
-            List<DefaultAgentRun<?>> reconcilable,
-            List<DefaultAgentRun<?>> observers) {
+    static void settleUnresolvedHandlesForShutdown(List<DefaultAgentRun<?>> handles) {
         JaException shutdownError = shutdownObservationError();
-        List<DefaultAgentRun<?>> all = new ArrayList<>();
-        if (active != null) {
-            all.add(active);
-        }
-        for (DefaultAgentRun<?> run : suspended) {
-            if (!SessionObserverRegistry.containsIdentity(all, run)) {
-                all.add(run);
-            }
-        }
-        for (DefaultAgentRun<?> run : reconcilable) {
-            if (!SessionObserverRegistry.containsIdentity(all, run)) {
-                all.add(run);
-            }
-        }
-        for (DefaultAgentRun<?> run : observers) {
-            if (!SessionObserverRegistry.containsIdentity(all, run)) {
-                all.add(run);
-            }
-        }
-        for (DefaultAgentRun<?> run : all) {
+        for (DefaultAgentRun<?> run : handles) {
             if (!run.state().isTerminal()) {
                 run.failObservation(shutdownError);
             }

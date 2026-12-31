@@ -130,7 +130,22 @@ public final class JsonlAgentStore implements AgentStore {
     private final DirectorySyncer directorySyncer;
     private final Clock clock;
     private final boolean useAtomicRewrite;
+    private final DurabilityMode durabilityMode;
     private final ConcurrentHashMap<Path, CachedLog> logCache = new ConcurrentHashMap<>();
+
+    /**
+     * Controls whether WAL appends, temp files, and directory metadata are forced to stable storage.
+     *
+     * <p>{@link #STRICT_FSYNC} preserves full crash durability on every operation.
+     * {@link #BUFFERED_FLUSH} relies on the OS page cache while keeping cross-process file locks,
+     * atomic rename publication, {@code .bak} attachment rollback, and {@code O_APPEND} ordering.
+     */
+    public enum DurabilityMode {
+        /** Forces written bytes and parent directory metadata to physical storage via {@code fsync}. */
+        STRICT_FSYNC,
+        /** Writes through the OS page cache without per-operation physical {@code fsync} calls. */
+        BUFFERED_FLUSH
+    }
 
     /** Creates a store rooted at the supplied path string, creating the directory if absent. */
     public JsonlAgentStore(String directory) {
@@ -139,7 +154,7 @@ public final class JsonlAgentStore implements AgentStore {
 
     /** Creates a store rooted at the supplied directory, creating it if absent. */
     public JsonlAgentStore(Path directory) {
-        this(directory, LocalAtomicFiles::forceDirectoryBestEffort, Clock.systemUTC(), false);
+        this(directory, LocalAtomicFiles::forceDirectoryBestEffort, Clock.systemUTC(), false, DurabilityMode.STRICT_FSYNC);
     }
 
     /**
@@ -147,28 +162,49 @@ public final class JsonlAgentStore implements AgentStore {
      * expiry checks so it stays aligned with the owning {@code AgentRuntime} clock.
      */
     public JsonlAgentStore(Path directory, Clock clock) {
-        this(directory, LocalAtomicFiles::forceDirectoryBestEffort, clock, false);
+        this(directory, LocalAtomicFiles::forceDirectoryBestEffort, clock, false, DurabilityMode.STRICT_FSYNC);
+    }
+
+    /**
+     * Creates a store rooted at {@code directory} with an explicit {@code clock} and
+     * {@link DurabilityMode}.
+     *
+     * @param directory session storage directory
+     * @param clock clock for timestamps and lease expiry checks
+     * @param durabilityMode fsync durability mode for WAL appends and atomic rewrites
+     */
+    public JsonlAgentStore(Path directory, Clock clock, DurabilityMode durabilityMode) {
+        this(
+                directory,
+                Objects.requireNonNull(durabilityMode, "durabilityMode") == DurabilityMode.BUFFERED_FLUSH
+                        ? JsonlAgentStore::skipDirectorySync
+                        : LocalAtomicFiles::forceDirectoryBestEffort,
+                clock,
+                false,
+                durabilityMode);
     }
 
     /** Creates a store with an injectable directory syncer for durability fault testing. */
     JsonlAgentStore(Path directory, DirectorySyncer directorySyncer) {
-        this(directory, directorySyncer, Clock.systemUTC(), true);
+        this(directory, directorySyncer, Clock.systemUTC(), true, DurabilityMode.STRICT_FSYNC);
     }
 
     /** Creates a store with injectable directory syncer and clock for deterministic testing. */
     JsonlAgentStore(Path directory, DirectorySyncer directorySyncer, Clock clock) {
-        this(directory, directorySyncer, clock, true);
+        this(directory, directorySyncer, clock, true, DurabilityMode.STRICT_FSYNC);
     }
 
     private JsonlAgentStore(
             Path directory,
             DirectorySyncer directorySyncer,
             Clock clock,
-            boolean useAtomicRewrite) {
+            boolean useAtomicRewrite,
+            DurabilityMode durabilityMode) {
         Objects.requireNonNull(directory, "directory");
         this.directorySyncer = Objects.requireNonNull(directorySyncer, "directorySyncer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.useAtomicRewrite = useAtomicRewrite;
+        this.durabilityMode = Objects.requireNonNull(durabilityMode, "durabilityMode");
         try {
             this.directory = LocalAtomicFiles.ensureDirectory(directory);
             this.locksDirectory = LocalAtomicFiles.ensureDirectory(
@@ -178,6 +214,11 @@ public final class JsonlAgentStore implements AgentStore {
             throw new SessionStorageException(
                     "Cannot create session directory: " + directory, error);
         }
+    }
+
+    /** No-op directory syncer used when {@link DurabilityMode#BUFFERED_FLUSH} is configured. */
+    private static void skipDirectorySync(Path directory) {
+        return;
     }
 
     /** Filesystem directory-sync boundary isolated for durability testing. */
@@ -1448,7 +1489,7 @@ public final class JsonlAgentStore implements AgentStore {
                 Path temporary = null;
                 try {
                     temporary = Files.createTempFile(attachmentDir, "att-", ".tmp");
-                    LocalAtomicFiles.writeBytesDurably(temporary, attachment.content());
+                    writeBytes(temporary, attachment.content());
                     moveAtomically(temporary, target);
                 } finally {
                     LocalAtomicFiles.deleteQuietly(temporary, "temporary attachment file");
@@ -1576,7 +1617,9 @@ public final class JsonlAgentStore implements AgentStore {
                 while (buffer.hasRemaining()) {
                     channel.write(buffer);
                 }
-                channel.force(false);
+                if (durabilityMode == DurabilityMode.STRICT_FSYNC) {
+                    channel.force(false);
+                }
             }
             BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
             lines.add(line);
@@ -1598,7 +1641,7 @@ public final class JsonlAgentStore implements AgentStore {
         Path temporary = null;
         try {
             temporary = Files.createTempFile(directory, requiredFileName(path), ".tmp");
-            LocalAtomicFiles.writeBytesDurably(temporary, encodeLines(lines));
+            writeBytes(temporary, encodeLines(lines));
             moveAtomically(temporary, path);
             if (state != null) {
                 BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
@@ -1619,6 +1662,21 @@ public final class JsonlAgentStore implements AgentStore {
             throw error;
         } finally {
             LocalAtomicFiles.deleteQuietly(temporary, "temporary session file");
+        }
+    }
+
+    /** Writes bytes durably under {@link DurabilityMode#STRICT_FSYNC} or via OS page cache otherwise. */
+    private void writeBytes(Path target, byte[] content) throws IOException {
+        if (durabilityMode == DurabilityMode.STRICT_FSYNC) {
+            LocalAtomicFiles.writeBytesDurably(target, content);
+            return;
+        }
+        try (FileChannel channel = FileChannel.open(
+                target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            ByteBuffer buffer = ByteBuffer.wrap(content);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
         }
     }
 

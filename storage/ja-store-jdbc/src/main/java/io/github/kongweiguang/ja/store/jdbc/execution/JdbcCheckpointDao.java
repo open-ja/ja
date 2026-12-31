@@ -7,8 +7,6 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.store.jdbc.JdbcCodec;
 import io.github.kongweiguang.ja.store.jdbc.JdbcValues;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Objects;
@@ -54,46 +52,38 @@ public final class JdbcCheckpointDao {
         Objects.requireNonNull(checkpoint, "checkpoint");
         Objects.requireNonNull(now, "now");
         String payloadJson = codec.encodeCheckpoint(checkpoint);
-        try (PreparedStatement update = connection.prepareStatement(UPDATE_CHECKPOINT)) {
-            update.setLong(1, checkpoint.revision());
-            update.setString(2, payloadJson);
-            update.setLong(3, now.toEpochMilli());
-            JdbcValues.bindRunKey(update, 4, checkpoint.key());
-            if (update.executeUpdate() > 0) {
-                return;
-            }
+        long nowMs = now.toEpochMilli();
+        int updated = JdbcValues.update(connection, UPDATE_CHECKPOINT, s -> {
+            s.setLong(1, checkpoint.revision());
+            s.setString(2, payloadJson);
+            s.setLong(3, nowMs);
+            JdbcValues.bindRunKey(s, 4, checkpoint.key());
+        });
+        if (updated > 0) {
+            return;
         }
-        try (PreparedStatement insert = connection.prepareStatement(INSERT_CHECKPOINT)) {
-            JdbcValues.bindRunKey(insert, 1, checkpoint.key());
-            insert.setLong(5, checkpoint.revision());
-            insert.setString(6, payloadJson);
-            insert.setLong(7, now.toEpochMilli());
-            insert.executeUpdate();
-        }
+        JdbcValues.update(connection, INSERT_CHECKPOINT, s -> {
+            JdbcValues.bindRunKey(s, 1, checkpoint.key());
+            s.setLong(5, checkpoint.revision());
+            s.setString(6, payloadJson);
+            s.setLong(7, nowMs);
+        });
     }
 
     /** Reads the latest durable checkpoint for {@code runKey}, if present. */
     public Optional<RunCheckpoint> find(Connection connection, RunKey runKey) throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_CHECKPOINT)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    return Optional.empty();
-                }
-                return Optional.of(codec.decodeCheckpoint(
-                        JdbcValues.readLargeText(rows, "payload_json")));
-            }
-        }
+        return JdbcValues.queryOne(
+                connection,
+                SELECT_CHECKPOINT,
+                s -> JdbcValues.bindRunKey(s, 1, runKey),
+                rows -> codec.decodeCheckpoint(JdbcValues.readLargeText(rows, "payload_json")));
     }
 
     /** Deletes the checkpoint row when a run terminates. */
     public void delete(Connection connection, RunKey runKey) throws SQLException {
         Objects.requireNonNull(runKey, "runKey");
-        try (PreparedStatement statement = connection.prepareStatement(DELETE_CHECKPOINT)) {
-            JdbcValues.bindRunKey(statement, 1, runKey);
-            statement.executeUpdate();
-        }
+        JdbcValues.update(connection, DELETE_CHECKPOINT, s -> JdbcValues.bindRunKey(s, 1, runKey));
     }
 
     /** Advances the stored checkpoint revision while preserving its existing accounting snapshot. */
@@ -103,55 +93,31 @@ public final class JdbcCheckpointDao {
         return advanceRevision(connection, runKey, nextRevision, now, null);
     }
 
-    /**
-     * Advances the stored checkpoint revision and atomically aligns its tool-call accounting so
-     * recovery's budget baseline matches the run row committed in the same transaction.
-     */
+    /** Advances checkpoint revision and atomically aligns its tool-call accounting snapshot. */
     public RunCheckpoint advanceRevision(
-            Connection connection,
-            RunKey runKey,
-            long nextRevision,
-            Instant now,
-            RunAccounting accounting) throws SQLException {
+            Connection connection, RunKey runKey, long nextRevision, Instant now, RunAccounting accounting)
+            throws SQLException {
         Optional<RunCheckpoint> current = find(connection, runKey);
         if (current.isEmpty()) {
             return null;
         }
         RunCheckpoint existing = current.get();
-        RunCheckpoint advanced = new RunCheckpoint(
-                existing.key(),
-                nextRevision,
-                existing.phase(),
-                existing.turnIndex(),
-                existing.expectedTipEntryId(),
-                existing.assistantEntryId(),
-                existing.batchId(),
-                existing.profile(),
-                existing.turn(),
-                accounting == null ? existing.accounting() : accounting,
-                existing.output(),
-                existing.queues(),
-                existing.discoveredTools());
+        RunCheckpoint advanced = copy(
+                existing, nextRevision, accounting == null ? existing.accounting() : accounting);
         upsert(connection, advanced, now);
         return advanced;
     }
 
     /** Returns the supplied checkpoint with accounting aligned to its enclosing run commit. */
-    public static RunCheckpoint withAccounting(
-            RunCheckpoint checkpoint, RunAccounting accounting) {
+    public static RunCheckpoint withAccounting(RunCheckpoint checkpoint, RunAccounting accounting) {
+        return copy(checkpoint, checkpoint.revision(), accounting);
+    }
+
+    private static RunCheckpoint copy(RunCheckpoint base, long revision, RunAccounting accounting) {
         return new RunCheckpoint(
-                checkpoint.key(),
-                checkpoint.revision(),
-                checkpoint.phase(),
-                checkpoint.turnIndex(),
-                checkpoint.expectedTipEntryId(),
-                checkpoint.assistantEntryId(),
-                checkpoint.batchId(),
-                checkpoint.profile(),
-                checkpoint.turn(),
-                accounting,
-                checkpoint.output(),
-                checkpoint.queues(),
-                checkpoint.discoveredTools());
+                base.key(), revision, base.phase(), base.turnIndex(),
+                base.expectedTipEntryId(), base.assistantEntryId(), base.batchId(),
+                base.profile(), base.turn(), accounting, base.output(),
+                base.queues(), base.discoveredTools());
     }
 }

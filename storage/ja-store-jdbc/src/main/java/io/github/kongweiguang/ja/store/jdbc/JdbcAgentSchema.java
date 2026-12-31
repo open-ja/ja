@@ -92,12 +92,10 @@ public final class JdbcAgentSchema {
                         ? Set.of()
                         : JdbcSchemaVerifier.existingIndexNames(connection, dialect, table.name());
                 for (JdbcSchemaCatalog.IndexSpec index : table.indexes()) {
-                    ensureIndex(
-                            connection,
-                            dialect,
-                            existingIndexes,
-                            index.name(),
-                            index.createSql(table.name()));
+                    if (dialect.supportsCreateIndexIfNotExists()
+                            || !existingIndexes.contains(index.name().toLowerCase(Locale.ROOT))) {
+                        execute(connection, index.createSql(dialect, table.name()));
+                    }
                 }
             }
             JdbcSchemaVerifier.verify(connection, false);
@@ -247,28 +245,5 @@ public final class JdbcAgentSchema {
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         }
-    }
-
-    /** Creates an index idempotently using dialect-appropriate syntax or preloaded index names. */
-    private static void ensureIndex(
-            Connection connection,
-            JdbcDialect dialect,
-            Set<String> existingIndexes,
-            String index,
-            String createSql) throws SQLException {
-        if (!dialect.supportsCreateIndexIfNotExists()) {
-            if (!existingIndexes.contains(index.toLowerCase(Locale.ROOT))) {
-                execute(connection, createSql);
-            }
-            return;
-        }
-        int extension = createSql.indexOf("CREATE INDEX ");
-        if (extension < 0) {
-            throw new SQLException("Unsupported index DDL");
-        }
-        String idempotentSql = createSql.substring(0, extension + "CREATE INDEX ".length())
-                + "IF NOT EXISTS "
-                + createSql.substring(extension + "CREATE INDEX ".length());
-        execute(connection, idempotentSql);
     }
 }

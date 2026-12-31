@@ -19,375 +19,140 @@ import static io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema.TOOL_INTENT_T
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Declarative table, column, constraint, and index catalog for the Ja 1.0 JDBC schema.
+ * Single declarative catalog of all 12 Ja 1.0 JDBC tables, columns, constraints, and indexes.
  *
- * <p>Keeping a single catalog shared by live schema installation, DDL script rendering, MySQL
- * {@code utf8mb4} key-budget estimation, and metadata verification eliminates schema drift across
- * dialects without introducing runtime migration patches.
+ * <p>Drives live schema installation, DDL script rendering, MySQL {@code utf8mb4} key-budget
+ * estimation, and metadata verification (including identity collation and large-text checks)
+ * from one source of truth so dialect SQL and verification never drift.
  *
  * @author kongweiguang
  */
 final class JdbcSchemaCatalog {
-    private static final int COMPONENT_WIDTH = 64;
-    private static final int ID_WIDTH = 128;
-    private static final int TENANT_ID_WIDTH = 128;
-    private static final int USER_ID_WIDTH = 128;
-    private static final int SESSION_ID_WIDTH = 128;
-    private static final int RUN_ID_WIDTH = 128;
-    private static final int ENTRY_ID_WIDTH = 128;
-    private static final int ATTACHMENT_ID_WIDTH = 128;
-    private static final int BATCH_ID_WIDTH = 64;
-    private static final int ITEM_ID_WIDTH = 64;
-    private static final int OPERATION_KEY_WIDTH = 128;
-    private static final int EXECUTION_KEY_WIDTH = 191;
-    private static final int INTENT_ID_WIDTH = 191;
-    private static final int TOOL_CALL_ID_WIDTH = 128;
-    private static final int TOOL_NAME_WIDTH = 255;
-    private static final int FINGERPRINT_WIDTH = 128;
-    private static final int SHA256_WIDTH = 64;
-    private static final int STATE_WIDTH = 32;
-    private static final int KIND_WIDTH = 64;
-    private static final int CODE_WIDTH = 64;
-    private static final int ACTOR_WIDTH = 128;
-    private static final int CURRENCY_WIDTH = 16;
-    private static final int TITLE_WIDTH = 255;
-    private static final int MIME_WIDTH = 128;
-    private static final int FILE_NAME_WIDTH = 255;
-    private static final int STORAGE_KEY_WIDTH = 512;
+    /** Shared logical prefix owned by every Ja 1.0 store table. */
+    static final String TABLE_PREFIX = "ja_";
 
-    private static final List<ColumnSpec> SCHEMA_VERSION_COLUMNS = List.of(
-            varchar("component", COMPONENT_WIDTH, false),
-            integer("schema_version", false),
-            bigint("installed_at_ms", false));
-
-    private static final List<ColumnSpec> SESSION_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            bigint("version", false),
-            varchar("tip_entry_id", ENTRY_ID_WIDTH, true),
-            varchar("active_run_id", RUN_ID_WIDTH, true),
-            varchar("title", TITLE_WIDTH, true),
-            largeJson("metadata_json", false),
-            bigint("created_at_ms", false),
-            bigint("updated_at_ms", false),
-            bigint("archived_at_ms", true));
-
-    private static final List<ColumnSpec> ENTRY_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("entry_id", ENTRY_ID_WIDTH, false),
-            varchar("parent_id", ENTRY_ID_WIDTH, true),
-            bigint("revision", false),
-            varchar("entry_kind", KIND_WIDTH, false),
-            largeJson("payload_json", false),
-            bigint("created_at_ms", false));
-
-    private static final List<ColumnSpec> ATTACHMENT_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("attachment_id", ATTACHMENT_ID_WIDTH, false),
-            varchar("entry_id", ENTRY_ID_WIDTH, false),
-            integer("block_index", false),
-            varchar("modality", STATE_WIDTH, false),
-            varchar("mime_type", MIME_WIDTH, false),
-            varchar("file_name", FILE_NAME_WIDTH, true),
-            bigint("size_bytes", false),
-            varchar("sha256", SHA256_WIDTH, false),
-            varchar("storage_key", STORAGE_KEY_WIDTH, false),
-            bigint("created_at_ms", false));
-
-    private static final List<ColumnSpec> OPERATION_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("operation_key", OPERATION_KEY_WIDTH, false),
-            varchar("request_fingerprint", FINGERPRINT_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            bigint("created_at_ms", false));
-
-    private static final List<ColumnSpec> RUN_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            varchar("run_state", STATE_WIDTH, false),
-            varchar("execution_phase", STATE_WIDTH, false),
-            bigint("run_revision", false),
-            varchar("owner_id", ACTOR_WIDTH, true),
-            bigint("generation", false),
-            bigint("lease_until_ms", true),
-            // Contractually nullable to support entryless accounting-only runs (e.g. billable
-            // non-applied manual compactions).
-            varcharRequiredNullable("first_entry_id", ENTRY_ID_WIDTH),
-            varchar("final_entry_id", ENTRY_ID_WIDTH, true),
-            varchar("parent_session_id", SESSION_ID_WIDTH, true),
-            varchar("parent_run_id", RUN_ID_WIDTH, true),
-            integer("subrun_depth", false),
-            varchar("output_contract_id", ID_WIDTH, true),
-            varchar("output_contract_fingerprint", FINGERPRINT_WIDTH, true),
-            largeJson("profile_json", false),
-            largeJson("accounting_json", false),
-            varchar("estimated_cost_currency", CURRENCY_WIDTH, true),
-            decimal("estimated_cost_amount", true),
-            largeJson("terminal_result_json", true),
-            varchar("error_code", CODE_WIDTH, true),
-            largeText("error_message", true),
-            largeJson("cancellation_json", true),
-            bigint("created_at_ms", false),
-            bigint("updated_at_ms", false),
-            bigint("completed_at_ms", true));
-
-    private static final List<ColumnSpec> CHECKPOINT_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            bigint("revision", false),
-            largeJson("payload_json", false),
-            bigint("updated_at_ms", false));
-
-    private static final List<ColumnSpec> TOOL_INTENT_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            varchar("batch_id", BATCH_ID_WIDTH, false),
-            integer("call_index", false),
-            varchar("tool_call_id", TOOL_CALL_ID_WIDTH, false),
-            varchar("tool_name", TOOL_NAME_WIDTH, false),
-            varchar("execution_key", EXECUTION_KEY_WIDTH, false),
-            varchar("intent_state", STATE_WIDTH, false),
-            integer("attempt", false),
-            bigint("generation", false),
-            largeJson("arguments_json", false),
-            varchar("tool_fingerprint", FINGERPRINT_WIDTH, false),
-            varchar("replay_policy", STATE_WIDTH, false),
-            largeJson("result_json", true),
-            largeJson("projected_result_json", true),
-            varchar("resolution_actor", ACTOR_WIDTH, true),
-            largeText("resolution_reason", true),
-            largeJson("tool_origin_json", false),
-            bigint("created_at_ms", false),
-            bigint("updated_at_ms", false));
-
-    private static final List<ColumnSpec> SUSPENSION_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            varchar("batch_id", BATCH_ID_WIDTH, false),
-            bigint("revision", false),
-            varchar("suspension_state", STATE_WIDTH, false),
-            bigint("created_at_ms", false),
-            bigint("updated_at_ms", false),
-            bigint("ready_at_ms", true));
-
-    private static final List<ColumnSpec> SUSPENSION_ITEM_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            varchar("batch_id", BATCH_ID_WIDTH, false),
-            varchar("item_id", ITEM_ID_WIDTH, false),
-            integer("ordinal", false),
-            varchar("intent_id", INTENT_ID_WIDTH, true),
-            varchar("item_kind", STATE_WIDTH, false),
-            varchar("item_state", STATE_WIDTH, false),
-            bigint("expires_at_ms", true),
-            largeJson("request_json", false),
-            largeJson("answer_json", true),
-            varchar("actor", ACTOR_WIDTH, true),
-            varchar("operation_key", OPERATION_KEY_WIDTH, true),
-            bigint("created_at_ms", false),
-            bigint("decided_at_ms", true),
-            bigint("updated_at_ms", false));
-
-    private static final List<ColumnSpec> RUN_EVENT_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            bigint("event_cursor", false),
-            varchar("event_type", KIND_WIDTH, false),
-            varchar("entry_id", ENTRY_ID_WIDTH, true),
-            largeJson("payload_json", false),
-            bigint("created_at_ms", false));
-
-    private static final List<ColumnSpec> RUN_COMMAND_COLUMNS = List.of(
-            varchar("tenant_id", TENANT_ID_WIDTH, false),
-            varchar("user_id", USER_ID_WIDTH, false),
-            varchar("session_id", SESSION_ID_WIDTH, false),
-            varchar("run_id", RUN_ID_WIDTH, false),
-            varchar("command_id", ID_WIDTH, false),
-            varchar("command_kind", STATE_WIDTH, false),
-            varchar("operation_key", OPERATION_KEY_WIDTH, false),
-            largeJson("payload_json", true),
-            varchar("actor", ACTOR_WIDTH, true),
-            largeText("reason", true),
-            bigint("created_at_ms", false),
-            bigint("consumed_at_ms", true));
-
-    private static final List<String> SESSION_KEY_COLS =
-            List.of("tenant_id", "user_id", "session_id");
-    private static final List<String> RUN_KEY_COLS =
-            List.of("tenant_id", "user_id", "session_id", "run_id");
-    private static final List<String> ENTRY_KEY_COLS =
-            List.of("tenant_id", "user_id", "session_id", "entry_id");
-    private static final List<String> SUSPENSION_KEY_COLS =
+    private static final List<String> SESSION_KEY = List.of("tenant_id", "user_id", "session_id");
+    private static final List<String> RUN_KEY = List.of("tenant_id", "user_id", "session_id", "run_id");
+    private static final List<String> ENTRY_KEY = List.of("tenant_id", "user_id", "session_id", "entry_id");
+    private static final List<String> SUSPENSION_KEY =
             List.of("tenant_id", "user_id", "session_id", "run_id", "batch_id");
 
-    /** Ordered in FK-safe installation sequence from roots to leaf tables. */
+    /** Ordered in FK-safe installation sequence from root tables to leaves. */
     private static final List<TableSpec> TABLES = List.of(
-            new TableSpec(
-                    SCHEMA_VERSION_TABLE,
-                    SCHEMA_VERSION_COLUMNS,
-                    List.of("component"),
-                    List.of(),
-                    List.of(),
-                    List.of()),
-            new TableSpec(
-                    SESSION_TABLE,
-                    SESSION_COLUMNS,
-                    SESSION_KEY_COLS,
-                    List.of(),
-                    List.of(),
-                    List.of(
-                            new IndexSpec(
-                                    "idx_ja_session_tenant_user_updated",
-                                    List.of("tenant_id", "user_id", "updated_at_ms")),
-                            new IndexSpec(
-                                    "idx_ja_session_updated",
-                                    List.of("updated_at_ms")),
-                            new IndexSpec(
-                                    "idx_ja_session_archived",
-                                    List.of("archived_at_ms", "tenant_id", "user_id", "session_id")))),
-            new TableSpec(
-                    ENTRY_TABLE,
-                    ENTRY_COLUMNS,
-                    ENTRY_KEY_COLS,
-                    List.of(new UniqueSpec(
-                            "uk_ja_entry_revision",
-                            List.of("tenant_id", "user_id", "session_id", "revision"))),
-                    List.of(sameNameFk("fk_ja_entry_session", SESSION_TABLE, SESSION_KEY_COLS)),
-                    List.of()),
-            new TableSpec(
-                    ATTACHMENT_TABLE,
-                    ATTACHMENT_COLUMNS,
+            table(SCHEMA_VERSION_TABLE, List.of(
+                    str("component", 64, false), i32("schema_version", false), i64("installed_at_ms", false)),
+                    List.of("component"), List.of(), List.of(), List.of()),
+            table(SESSION_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    i64("version", false), str("tip_entry_id", 128, true), str("active_run_id", 128, true),
+                    str("title", 255, true), text("metadata_json", false),
+                    i64("created_at_ms", false), i64("updated_at_ms", false), i64("archived_at_ms", true)),
+                    SESSION_KEY, List.of(), List.of(), List.of(
+                            idx("idx_ja_session_tenant_user_updated", "tenant_id", "user_id", "updated_at_ms"),
+                            idx("idx_ja_session_updated", "updated_at_ms"),
+                            idx("idx_ja_session_archived", "archived_at_ms", "tenant_id", "user_id", "session_id"))),
+            table(ENTRY_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("entry_id", 128, false), str("parent_id", 128, true), i64("revision", false),
+                    str("entry_kind", 64, false), text("payload_json", false), i64("created_at_ms", false)),
+                    ENTRY_KEY, List.of(uk("uk_ja_entry_revision", "tenant_id", "user_id", "session_id", "revision")),
+                    List.of(fk("fk_ja_entry_session", SESSION_TABLE, SESSION_KEY)), List.of()),
+            table(ATTACHMENT_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("attachment_id", 128, false), str("entry_id", 128, false), i32("block_index", false),
+                    str("modality", 32, false), str("mime_type", 128, false), str("file_name", 255, true),
+                    i64("size_bytes", false), str("sha256", 64, false), str("storage_key", 512, false),
+                    i64("created_at_ms", false)),
                     List.of("tenant_id", "user_id", "session_id", "attachment_id"),
-                    List.of(new UniqueSpec(
-                            "uk_ja_attachment_entry_block",
-                            List.of("tenant_id", "user_id", "session_id",
-                                    "entry_id", "block_index"))),
-                    List.of(sameNameFk("fk_ja_attachment_entry", ENTRY_TABLE, ENTRY_KEY_COLS)),
-                    List.of()),
-            new TableSpec(
-                    OPERATION_TABLE,
-                    OPERATION_COLUMNS,
-                    List.of("tenant_id", "user_id", "session_id", "operation_key"),
-                    List.of(),
-                    List.of(sameNameFk("fk_ja_operation_session", SESSION_TABLE, SESSION_KEY_COLS)),
-                    List.of()),
-            new TableSpec(
-                    RUN_TABLE,
-                    RUN_COLUMNS,
-                    RUN_KEY_COLS,
-                    List.of(),
-                    List.of(sameNameFk("fk_ja_run_session", SESSION_TABLE, SESSION_KEY_COLS)),
+                    List.of(uk("uk_ja_attachment_entry_block", "tenant_id", "user_id", "session_id", "entry_id", "block_index")),
+                    List.of(fk("fk_ja_attachment_entry", ENTRY_TABLE, ENTRY_KEY)), List.of()),
+            table(OPERATION_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("operation_key", 128, false), str("request_fingerprint", 128, false),
+                    str("run_id", 128, false), i64("created_at_ms", false)),
+                    List.of("tenant_id", "user_id", "session_id", "operation_key"), List.of(),
+                    List.of(fk("fk_ja_operation_session", SESSION_TABLE, SESSION_KEY)), List.of()),
+            table(RUN_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), str("run_state", 32, false), str("execution_phase", 32, false),
+                    i64("run_revision", false), str("owner_id", 128, true), i64("generation", false),
+                    i64("lease_until_ms", true),
+                    // Contractually nullable for entryless accounting-only runs (e.g. non-applied compactions).
+                    reqNullStr("first_entry_id", 128), str("final_entry_id", 128, true),
+                    str("parent_session_id", 128, true), str("parent_run_id", 128, true), i32("subrun_depth", false),
+                    str("output_contract_id", 128, true), str("output_contract_fingerprint", 128, true),
+                    text("profile_json", false), text("accounting_json", false),
+                    str("estimated_cost_currency", 16, true), dec("estimated_cost_amount", true),
+                    text("terminal_result_json", true), str("error_code", 64, true), text("error_message", true),
+                    text("cancellation_json", true), i64("created_at_ms", false), i64("updated_at_ms", false),
+                    i64("completed_at_ms", true)),
+                    RUN_KEY, List.of(), List.of(fk("fk_ja_run_session", SESSION_TABLE, SESSION_KEY)), List.of(
+                            idx("idx_ja_run_recovery", "run_state", "lease_until_ms", "run_id"),
+                            idx("idx_ja_run_parent", "tenant_id", "user_id", "parent_session_id", "parent_run_id"),
+                            idx("idx_ja_run_session_state", "tenant_id", "user_id", "session_id", "run_state"),
+                            idx("idx_ja_run_cost", "estimated_cost_currency", "estimated_cost_amount"))),
+            table(CHECKPOINT_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), i64("revision", false), text("payload_json", false),
+                    i64("updated_at_ms", false)),
+                    RUN_KEY, List.of(), List.of(fk("fk_ja_checkpoint_run", RUN_TABLE, RUN_KEY)), List.of()),
+            table(TOOL_INTENT_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), str("batch_id", 64, false), i32("call_index", false),
+                    str("tool_call_id", 128, false), str("tool_name", 255, false),
+                    // 191 chars keeps utf8mb4 unique keys well inside InnoDB's 3072-byte limit.
+                    str("execution_key", 191, false), str("intent_state", 32, false),
+                    i32("attempt", false), i64("generation", false), text("arguments_json", false),
+                    str("tool_fingerprint", 128, false), str("replay_policy", 32, false),
+                    text("result_json", true), text("projected_result_json", true),
+                    str("resolution_actor", 128, true), text("resolution_reason", true),
+                    text("tool_origin_json", false), i64("created_at_ms", false), i64("updated_at_ms", false)),
+                    List.of("tenant_id", "user_id", "session_id", "run_id", "batch_id", "call_index"),
+                    List.of(uk("uk_ja_tool_intent_exec_key", "tenant_id", "user_id", "session_id", "execution_key")),
+                    List.of(fk("fk_ja_tool_intent_run", RUN_TABLE, RUN_KEY)),
+                    List.of(idx("idx_ja_tool_intent_session_state", "tenant_id", "user_id", "session_id", "intent_state"))),
+            table(SUSPENSION_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), str("batch_id", 64, false), i64("revision", false),
+                    str("suspension_state", 32, false), i64("created_at_ms", false),
+                    i64("updated_at_ms", false), i64("ready_at_ms", true)),
+                    SUSPENSION_KEY, List.of(), List.of(fk("fk_ja_suspension_run", RUN_TABLE, RUN_KEY)),
+                    List.of(idx("idx_ja_suspension_session_state", "tenant_id", "user_id", "session_id", "suspension_state"))),
+            table(SUSPENSION_ITEM_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), str("batch_id", 64, false), str("item_id", 64, false),
+                    i32("ordinal", false), str("intent_id", 191, true), str("item_kind", 32, false),
+                    str("item_state", 32, false), i64("expires_at_ms", true), text("request_json", false),
+                    text("answer_json", true), str("actor", 128, true), str("operation_key", 128, true),
+                    i64("created_at_ms", false), i64("decided_at_ms", true), i64("updated_at_ms", false)),
+                    List.of("tenant_id", "user_id", "session_id", "run_id", "batch_id", "item_id"),
                     List.of(
-                            new IndexSpec(
-                                    "idx_ja_run_recovery",
-                                    List.of("run_state", "lease_until_ms", "run_id")),
-                            new IndexSpec(
-                                    "idx_ja_run_parent",
-                                    List.of("tenant_id", "user_id",
-                                            "parent_session_id", "parent_run_id")),
-                            new IndexSpec(
-                                    "idx_ja_run_session_state",
-                                    List.of("tenant_id", "user_id", "session_id", "run_state")),
-                            new IndexSpec(
-                                    "idx_ja_run_cost",
-                                    List.of("estimated_cost_currency", "estimated_cost_amount")))),
-            new TableSpec(
-                    CHECKPOINT_TABLE,
-                    CHECKPOINT_COLUMNS,
-                    RUN_KEY_COLS,
-                    List.of(),
-                    List.of(sameNameFk("fk_ja_checkpoint_run", RUN_TABLE, RUN_KEY_COLS)),
-                    List.of()),
-            new TableSpec(
-                    TOOL_INTENT_TABLE,
-                    TOOL_INTENT_COLUMNS,
-                    List.of("tenant_id", "user_id", "session_id",
-                            "run_id", "batch_id", "call_index"),
-                    List.of(new UniqueSpec(
-                            "uk_ja_tool_intent_exec_key",
-                            List.of("tenant_id", "user_id", "session_id", "execution_key"))),
-                    List.of(sameNameFk("fk_ja_tool_intent_run", RUN_TABLE, RUN_KEY_COLS)),
-                    List.of(new IndexSpec(
-                            "idx_ja_tool_intent_session_state",
-                            List.of("tenant_id", "user_id", "session_id", "intent_state")))),
-            new TableSpec(
-                    SUSPENSION_TABLE,
-                    SUSPENSION_COLUMNS,
-                    SUSPENSION_KEY_COLS,
-                    List.of(),
-                    List.of(sameNameFk("fk_ja_suspension_run", RUN_TABLE, RUN_KEY_COLS)),
-                    List.of(new IndexSpec(
-                            "idx_ja_suspension_session_state",
-                            List.of("tenant_id", "user_id", "session_id", "suspension_state")))),
-            new TableSpec(
-                    SUSPENSION_ITEM_TABLE,
-                    SUSPENSION_ITEM_COLUMNS,
-                    List.of("tenant_id", "user_id", "session_id",
-                            "run_id", "batch_id", "item_id"),
+                            uk("uk_ja_suspension_item_ordinal", "tenant_id", "user_id", "session_id", "run_id", "batch_id", "ordinal"),
+                            uk("uk_ja_suspension_item_opkey", "tenant_id", "user_id", "session_id", "run_id", "batch_id", "operation_key")),
+                    List.of(fk("fk_ja_suspension_item_batch", SUSPENSION_TABLE, SUSPENSION_KEY)),
                     List.of(
-                            new UniqueSpec(
-                                    "uk_ja_suspension_item_ordinal",
-                                    List.of("tenant_id", "user_id", "session_id",
-                                            "run_id", "batch_id", "ordinal")),
-                            new UniqueSpec(
-                                    "uk_ja_suspension_item_opkey",
-                                    List.of("tenant_id", "user_id", "session_id",
-                                            "run_id", "batch_id", "operation_key"))),
-                    List.of(sameNameFk(
-                            "fk_ja_suspension_item_batch",
-                            SUSPENSION_TABLE,
-                            SUSPENSION_KEY_COLS)),
-                    List.of(
-                            new IndexSpec(
-                                    "idx_ja_suspension_item_due",
-                                    List.of("item_state", "expires_at_ms")),
-                            new IndexSpec(
-                                    "idx_ja_suspension_item_kind_state",
-                                    List.of("item_kind", "item_state", "item_id")))),
-            new TableSpec(
-                    RUN_EVENT_TABLE,
-                    RUN_EVENT_COLUMNS,
+                            idx("idx_ja_suspension_item_due", "item_state", "expires_at_ms"),
+                            idx("idx_ja_suspension_item_kind_state", "item_kind", "item_state", "item_id"))),
+            table(RUN_EVENT_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), i64("event_cursor", false), str("event_type", 64, false),
+                    str("entry_id", 128, true), text("payload_json", false), i64("created_at_ms", false)),
                     List.of("tenant_id", "user_id", "session_id", "run_id", "event_cursor"),
-                    List.of(),
-                    List.of(sameNameFk("fk_ja_run_event_run", RUN_TABLE, RUN_KEY_COLS)),
-                    List.of()),
-            new TableSpec(
-                    RUN_COMMAND_TABLE,
-                    RUN_COMMAND_COLUMNS,
+                    List.of(), List.of(fk("fk_ja_run_event_run", RUN_TABLE, RUN_KEY)), List.of()),
+            table(RUN_COMMAND_TABLE, List.of(
+                    str("tenant_id", 128, false), str("user_id", 128, false), str("session_id", 128, false),
+                    str("run_id", 128, false), str("command_id", 128, false), str("command_kind", 32, false),
+                    str("operation_key", 128, false), text("payload_json", true), str("actor", 128, true),
+                    text("reason", true), i64("created_at_ms", false), i64("consumed_at_ms", true)),
                     List.of("tenant_id", "user_id", "session_id", "run_id", "command_id"),
-                    List.of(new UniqueSpec(
-                            "uk_ja_run_command_opkey",
-                            List.of("tenant_id", "user_id", "session_id",
-                                    "run_id", "operation_key"))),
-                    List.of(sameNameFk("fk_ja_run_command_run", RUN_TABLE, RUN_KEY_COLS)),
-                    List.of(new IndexSpec(
-                            "idx_ja_run_command_pending",
-                            List.of("tenant_id", "user_id", "session_id",
-                                    "run_id", "consumed_at_ms", "command_kind",
-                                    "created_at_ms")))));
+                    List.of(uk("uk_ja_run_command_opkey", "tenant_id", "user_id", "session_id", "run_id", "operation_key")),
+                    List.of(fk("fk_ja_run_command_run", RUN_TABLE, RUN_KEY)),
+                    List.of(idx("idx_ja_run_command_pending", "tenant_id", "user_id", "session_id", "run_id", "consumed_at_ms", "command_kind", "created_at_ms"))));
 
     private static final Map<String, TableSpec> TABLES_BY_NAME = indexTables(TABLES);
     private static final List<String> ALL_TABLES = TABLES.stream().map(TableSpec::name).toList();
@@ -405,116 +170,83 @@ final class JdbcSchemaCatalog {
         return ALL_TABLES;
     }
 
-    /**
-     * Renders a complete, deterministic DDL script for {@code dialect} directly from the
-     * declarative {@link TableSpec} catalog.
-     */
+    /** Renders a complete, deterministic DDL script for {@code dialect} from {@link #TABLES}. */
     static String ddlScript(JdbcDialect dialect) {
         Objects.requireNonNull(dialect, "dialect");
-        StringBuilder script = new StringBuilder(4096);
-        script.append("-- Ja 1.0 Agent Store DDL (").append(dialect.name()).append(")\n");
-        script.append("-- Component: ").append(COMPONENT)
+        StringBuilder script = new StringBuilder(4096)
+                .append("-- Ja 1.0 Agent Store DDL (").append(dialect.name()).append(")\n")
+                .append("-- Component: ").append(COMPONENT)
                 .append(", schema_version: ").append(CURRENT_SCHEMA_VERSION).append("\n\n");
-        for (TableSpec table : TABLES) {
-            String createSql = createTableSql(dialect, table.name());
-            script.append(stripTrailingNewline(createSql)).append(";\n\n");
+        for (TableSpec spec : TABLES) {
+            String createSql = createTableSql(dialect, spec.name());
+            script.append(createSql.endsWith("\n") ? createSql.substring(0, createSql.length() - 1) : createSql)
+                    .append(";\n\n");
         }
-        for (TableSpec table : TABLES) {
-            for (IndexSpec index : table.indexes()) {
-                String createSql = index.createSql(table.name());
-                if (dialect.supportsCreateIndexIfNotExists()) {
-                    int marker = createSql.indexOf("CREATE INDEX ");
-                    createSql = createSql.substring(0, marker + "CREATE INDEX ".length())
-                            + "IF NOT EXISTS "
-                            + createSql.substring(marker + "CREATE INDEX ".length());
-                } else {
-                    script.append("-- MySQL index creation is non-idempotent; ")
-                            .append("run once on a fresh schema.\n");
+        for (TableSpec spec : TABLES) {
+            for (IndexSpec index : spec.indexes()) {
+                if (!dialect.supportsCreateIndexIfNotExists()) {
+                    script.append("-- MySQL index creation is non-idempotent; run once on a fresh schema.\n");
                 }
-                script.append(createSql).append(";\n");
+                script.append(index.createSql(dialect, spec.name())).append(";\n");
             }
         }
-        script.append('\n');
-        script.append("-- Replace installed_at_ms (0) with deployment epoch millis if desired.\n");
-        script.append(schemaVersionSeedSql(dialect)).append('\n');
-        return script.toString();
+        return script.append('\n')
+                .append("-- Replace installed_at_ms (0) with deployment epoch millis if desired.\n")
+                .append(schemaVersionSeedSql(dialect)).append('\n')
+                .toString();
     }
 
-    /**
-     * Builds one {@code CREATE TABLE IF NOT EXISTS} DDL statement for the selected dialect.
-     */
+    /** Builds one {@code CREATE TABLE IF NOT EXISTS} statement for the selected dialect. */
     static String createTableSql(JdbcDialect dialect, String table) {
         Objects.requireNonNull(dialect, "dialect");
         TableSpec spec = TABLES_BY_NAME.get(table);
         if (spec == null) {
             throw new IllegalArgumentException("Unknown schema table: " + table);
         }
-        StringBuilder sql = new StringBuilder(512);
-        sql.append("CREATE TABLE IF NOT EXISTS ").append(spec.name()).append(" (\n");
         List<String> items = new ArrayList<>(
-                spec.columns().size() + 1 + spec.uniqueConstraints().size()
-                        + spec.foreignKeys().size());
+                spec.columns().size() + 1 + spec.uniqueConstraints().size() + spec.foreignKeys().size());
         for (ColumnSpec column : spec.columns()) {
             items.add("    " + column.ddl(dialect));
         }
         items.add("    PRIMARY KEY (" + String.join(", ", spec.primaryKey()) + ")");
         for (UniqueSpec unique : spec.uniqueConstraints()) {
-            items.add("    CONSTRAINT " + unique.name()
-                    + " UNIQUE (" + String.join(", ", unique.columns()) + ")");
+            items.add("    CONSTRAINT " + unique.name() + " UNIQUE (" + String.join(", ", unique.columns()) + ")");
         }
-        for (ForeignKeySpec foreignKey : spec.foreignKeys()) {
-            items.add("    CONSTRAINT " + foreignKey.name()
-                    + " FOREIGN KEY (" + String.join(", ", foreignKey.fromColumns()) + ")"
-                    + " REFERENCES " + foreignKey.referencedTable()
-                    + " (" + String.join(", ", foreignKey.toColumns()) + ") ON DELETE CASCADE");
+        for (ForeignKeySpec fk : spec.foreignKeys()) {
+            items.add("    CONSTRAINT " + fk.name()
+                    + " FOREIGN KEY (" + String.join(", ", fk.fromColumns()) + ")"
+                    + " REFERENCES " + fk.referencedTable()
+                    + " (" + String.join(", ", fk.toColumns()) + ") ON DELETE CASCADE");
         }
-        sql.append(String.join(",\n", items)).append("\n)");
-        String tableOptions = dialect.tableOptions();
-        if (!tableOptions.isEmpty()) {
-            sql.append(tableOptions);
-        }
-        sql.append('\n');
-        return sql.toString();
+        return "CREATE TABLE IF NOT EXISTS " + spec.name() + " (\n"
+                + String.join(",\n", items) + "\n)" + dialect.tableOptions() + '\n';
     }
 
     /**
-     * Estimates the conservative worst-case MySQL 8.4 InnoDB {@code utf8mb4} byte length for every
+     * Estimates conservative worst-case MySQL 8.4 InnoDB {@code utf8mb4} byte length for every
      * primary key, unique constraint, and secondary index across all tables.
-     *
-     * <p>Each {@code VARCHAR(N)} counts {@code 4 * N + 2} bytes (4 bytes per {@code utf8mb4}
-     * code point plus the 2-byte length prefix), {@code BIGINT} counts 8 bytes, {@code INT} counts
-     * 4 bytes, {@code DECIMAL(32, 12)} counts 15 bytes, and every nullable column adds 1
-     * null-indicator byte.
      */
     static Map<String, Integer> mysqlIndexKeyByteLengths() {
         Map<String, Integer> lengths = new LinkedHashMap<>();
-        for (TableSpec table : TABLES) {
-            lengths.put(
-                    table.name() + ".PK",
-                    estimateMysqlKeyBytes(table, table.primaryKey()));
-            for (UniqueSpec unique : table.uniqueConstraints()) {
-                lengths.put(
-                        table.name() + "." + unique.name(),
-                        estimateMysqlKeyBytes(table, unique.columns()));
+        for (TableSpec spec : TABLES) {
+            lengths.put(spec.name() + ".PK", estimateMysqlKeyBytes(spec, spec.primaryKey()));
+            for (UniqueSpec unique : spec.uniqueConstraints()) {
+                lengths.put(spec.name() + "." + unique.name(), estimateMysqlKeyBytes(spec, unique.columns()));
             }
-            for (IndexSpec index : table.indexes()) {
-                lengths.put(
-                        table.name() + "." + index.name(),
-                        estimateMysqlKeyBytes(table, index.columns()));
+            for (IndexSpec index : spec.indexes()) {
+                lengths.put(spec.name() + "." + index.name(), estimateMysqlKeyBytes(spec, index.columns()));
             }
         }
         return Map.copyOf(lengths);
     }
 
-    /** Computes the conservative MySQL InnoDB index key length in bytes for one column list. */
     private static int estimateMysqlKeyBytes(TableSpec table, List<String> keyColumns) {
         Map<String, ColumnSpec> byName = table.columnsByName();
         int total = 0;
         for (String name : keyColumns) {
             ColumnSpec column = byName.get(name);
             if (column == null) {
-                throw new IllegalStateException(
-                        "Unknown index column " + table.name() + "." + name);
+                throw new IllegalStateException("Unknown index column " + table.name() + "." + name);
             }
             total += switch (column.kind()) {
                 case VARCHAR -> column.width() * JdbcDialect.MYSQL_UTF8MB4_BYTES_PER_CHAR + 2;
@@ -522,10 +254,8 @@ final class JdbcSchemaCatalog {
                 case INT -> 4;
                 case DECIMAL -> 15;
                 case LARGE_TEXT -> throw new IllegalStateException(
-                        "Unbounded column cannot be indexed without prefix: "
-                                + table.name() + "." + name);
-                default -> throw new IllegalStateException(
-                        "Unexpected column kind: " + column.kind());
+                        "Unbounded column cannot be indexed without prefix: " + table.name() + "." + name);
+                default -> throw new IllegalStateException("Unexpected column kind: " + column.kind());
             };
             if (column.nullable()) {
                 total += 1;
@@ -534,7 +264,6 @@ final class JdbcSchemaCatalog {
         return total;
     }
 
-    /** Produces the dialect-specific idempotent seed upsert for {@code ja_schema_version}. */
     private static String schemaVersionSeedSql(JdbcDialect dialect) {
         return switch (dialect) {
             case H2 -> "MERGE INTO " + SCHEMA_VERSION_TABLE
@@ -544,67 +273,69 @@ final class JdbcSchemaCatalog {
                     + " (component, schema_version, installed_at_ms) VALUES ('"
                     + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0)"
                     + " ON CONFLICT (component) DO UPDATE SET"
-                    + " schema_version = EXCLUDED.schema_version,"
-                    + " installed_at_ms = EXCLUDED.installed_at_ms;";
+                    + " schema_version = EXCLUDED.schema_version, installed_at_ms = EXCLUDED.installed_at_ms;";
             case MYSQL -> "INSERT INTO " + SCHEMA_VERSION_TABLE
                     + " (component, schema_version, installed_at_ms) VALUES ('"
                     + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0) AS new_row"
                     + " ON DUPLICATE KEY UPDATE"
-                    + " schema_version = new_row.schema_version,"
-                    + " installed_at_ms = new_row.installed_at_ms;";
+                    + " schema_version = new_row.schema_version, installed_at_ms = new_row.installed_at_ms;";
             default -> throw new IllegalStateException("Unexpected JDBC dialect: " + dialect);
         };
     }
 
-    /** Removes a single trailing newline so generated scripts append semicolons cleanly. */
-    private static String stripTrailingNewline(String sql) {
-        return sql.endsWith("\n") ? sql.substring(0, sql.length() - 1) : sql;
-    }
-
-    /** Builds a lookup map of table definitions keyed by logical table name. */
     private static Map<String, TableSpec> indexTables(List<TableSpec> tables) {
         Map<String, TableSpec> map = new LinkedHashMap<>();
-        for (TableSpec table : tables) {
-            map.put(table.name(), table);
+        for (TableSpec spec : tables) {
+            map.put(spec.name(), spec);
         }
         return Map.copyOf(map);
     }
 
-    private static ColumnSpec varchar(String name, int width, boolean nullable) {
+    private static ColumnSpec str(String name, int width, boolean nullable) {
         return new ColumnSpec(name, ColumnKind.VARCHAR, width, nullable, false);
     }
 
-    /** Declares a VARCHAR column that runtime writes contractually require to allow NULL. */
-    private static ColumnSpec varcharRequiredNullable(String name, int width) {
+    private static ColumnSpec reqNullStr(String name, int width) {
         return new ColumnSpec(name, ColumnKind.VARCHAR, width, true, true);
     }
 
-    private static ColumnSpec bigint(String name, boolean nullable) {
+    private static ColumnSpec i64(String name, boolean nullable) {
         return new ColumnSpec(name, ColumnKind.BIGINT, 0, nullable, false);
     }
 
-    private static ColumnSpec integer(String name, boolean nullable) {
+    private static ColumnSpec i32(String name, boolean nullable) {
         return new ColumnSpec(name, ColumnKind.INT, 0, nullable, false);
     }
 
-    private static ColumnSpec decimal(String name, boolean nullable) {
+    private static ColumnSpec dec(String name, boolean nullable) {
         return new ColumnSpec(name, ColumnKind.DECIMAL, 0, nullable, false);
     }
 
-    private static ColumnSpec largeText(String name, boolean nullable) {
+    private static ColumnSpec text(String name, boolean nullable) {
         return new ColumnSpec(name, ColumnKind.LARGE_TEXT, 0, nullable, false);
     }
 
-    private static ColumnSpec largeJson(String name, boolean nullable) {
-        return largeText(name, nullable);
+    private static UniqueSpec uk(String name, String... columns) {
+        return new UniqueSpec(name, List.of(columns));
     }
 
-    private static ForeignKeySpec sameNameFk(
-            String name, String referencedTable, List<String> columns) {
-        List<ForeignKeyColumn> mappings = columns.stream()
-                .map(column -> new ForeignKeyColumn(column, column))
-                .toList();
-        return new ForeignKeySpec(name, referencedTable, mappings);
+    private static IndexSpec idx(String name, String... columns) {
+        return new IndexSpec(name, List.of(columns));
+    }
+
+    private static ForeignKeySpec fk(String name, String referencedTable, List<String> columns) {
+        return new ForeignKeySpec(
+                name, referencedTable, columns.stream().map(c -> new ForeignKeyColumn(c, c)).toList());
+    }
+
+    private static TableSpec table(
+            String name,
+            List<ColumnSpec> columns,
+            List<String> primaryKey,
+            List<UniqueSpec> uniqueConstraints,
+            List<ForeignKeySpec> foreignKeys,
+            List<IndexSpec> indexes) {
+        return new TableSpec(name, columns, primaryKey, uniqueConstraints, foreignKeys, indexes);
     }
 
     /** Physical column families mapped onto dialect-specific DDL types. */
@@ -617,12 +348,7 @@ final class JdbcSchemaCatalog {
     }
 
     /** Declarative column specification shared by DDL generation, verification, and key sizing. */
-    record ColumnSpec(
-            String name,
-            ColumnKind kind,
-            int width,
-            boolean nullable,
-            boolean requireNullable) {
+    record ColumnSpec(String name, ColumnKind kind, int width, boolean nullable, boolean requireNullable) {
         ColumnSpec {
             if (requireNullable && !nullable) {
                 throw new IllegalArgumentException(
@@ -630,9 +356,18 @@ final class JdbcSchemaCatalog {
             }
         }
 
-        /** Renders this column's portable SQL type declaration for the target dialect. */
-        String sqlType(JdbcDialect dialect) {
-            return switch (kind) {
+        /** Returns whether this column participates in exact tenant, entity, or key identity. */
+        boolean isIdentity() {
+            String normalized = name.toLowerCase(Locale.ROOT);
+            return normalized.equals("id")
+                    || normalized.equals("component")
+                    || normalized.endsWith("_id")
+                    || normalized.endsWith("_key");
+        }
+
+        /** Renders this column's portable SQL declaration for {@code dialect}. */
+        String ddl(JdbcDialect dialect) {
+            String type = switch (kind) {
                 case VARCHAR -> "VARCHAR(" + width + ")";
                 case BIGINT -> "BIGINT";
                 case INT -> "INT";
@@ -640,16 +375,7 @@ final class JdbcSchemaCatalog {
                 case LARGE_TEXT -> dialect.largeJsonType();
                 default -> throw new IllegalStateException("Unexpected column kind: " + kind);
             };
-        }
-
-        /** Renders this column's portable SQL declaration for the target dialect. */
-        String ddl(JdbcDialect dialect) {
-            StringBuilder definition = new StringBuilder(64);
-            definition.append(name).append(' ').append(sqlType(dialect));
-            if (!nullable) {
-                definition.append(" NOT NULL");
-            }
-            return definition.toString();
+            return name + ' ' + type + (nullable ? "" : " NOT NULL");
         }
     }
 
@@ -666,16 +392,15 @@ final class JdbcSchemaCatalog {
             columns = List.copyOf(columns);
         }
 
-        /** Builds the portable CREATE INDEX statement for H2, PostgreSQL, or MySQL. */
-        String createSql(String table) {
-            return "CREATE INDEX " + name + " ON " + table + " ("
-                    + String.join(", ", columns) + ")";
+        /** Builds the portable CREATE INDEX statement (idempotent when supported by {@code dialect}). */
+        String createSql(JdbcDialect dialect, String table) {
+            String keyword = dialect.supportsCreateIndexIfNotExists() ? "CREATE INDEX IF NOT EXISTS " : "CREATE INDEX ";
+            return keyword + name + " ON " + table + " (" + String.join(", ", columns) + ")";
         }
     }
 
     /** Declarative composite foreign key specification enforcing ON DELETE CASCADE. */
-    record ForeignKeySpec(
-            String name, String referencedTable, List<ForeignKeyColumn> columns) {
+    record ForeignKeySpec(String name, String referencedTable, List<ForeignKeyColumn> columns) {
         ForeignKeySpec {
             columns = List.copyOf(columns);
         }

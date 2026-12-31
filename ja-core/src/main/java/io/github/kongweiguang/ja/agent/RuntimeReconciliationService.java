@@ -52,6 +52,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -504,25 +505,12 @@ final class RuntimeReconciliationService {
         if (lifecycle.isNotAccepting()) {
             return;
         }
-        try {
-            Optional<AgentSession> sessionOpt =
-                    sessionCache.openPinnedSessionForResume(runKey.sessionKey());
-            if (sessionOpt.isEmpty()) {
-                return;
-            }
-            AgentSession session = sessionOpt.get();
-            try {
-                session.resumeReadyRun(runKey);
-            } finally {
-                session.unpinForAdmission();
-            }
-        } catch (RuntimeException error) {
-            LOGGER.debug(
-                    "Initial READY wakeup failed for {}: {}",
-                    runKey,
-                    RuntimeLifecycleManager.safeMessage(error));
-            schedulePendingResumeRetry(runKey);
-        }
+        invokePinnedSession(
+                runKey,
+                session -> session.resumeReadyRun(runKey),
+                "Initial READY wakeup",
+                false,
+                false);
     }
 
     /** Submits one fenced {@code RunEngine.advance} execution transferring ownership of {@code runPermit}. */
@@ -536,31 +524,71 @@ final class RuntimeReconciliationService {
             }
             return;
         }
+        boolean transferred = invokePinnedSession(
+                runKey,
+                session -> session.advanceClaimedRun(runKey, fence, runPermit),
+                "Run advance",
+                true,
+                true);
+        if (!transferred && runPermit != null) {
+            runPermit.close();
+        }
+    }
+
+    /** Transfers a pre-acquired permit to the owning session for a deferred READY or resolved resume. */
+    private void dispatchPendingResumeWithPermit(
+            RunKey runKey, ExecutionAdmission.AdmissionPermit runPermit) {
+        boolean transferred = invokePinnedSession(
+                runKey,
+                session -> {
+                    inPendingResumeDispatch.set(Boolean.TRUE);
+                    try {
+                        session.resumeWithPreAcquiredPermit(runKey, runPermit);
+                    } finally {
+                        inPendingResumeDispatch.remove();
+                    }
+                },
+                "Pending resume dispatch",
+                false,
+                true);
+        if (!transferred) {
+            runPermit.close();
+        }
+    }
+
+    /** Opens and pins the owning session for {@code runKey}, scheduling retry on transient failure. */
+    private boolean invokePinnedSession(
+            RunKey runKey,
+            Consumer<AgentSession> action,
+            String label,
+            boolean warnOnFailure,
+            boolean transferBeforeInvoke) {
         boolean transferred = false;
         try {
             Optional<AgentSession> sessionOpt =
                     sessionCache.openPinnedSessionForResume(runKey.sessionKey());
             if (sessionOpt.isEmpty()) {
-                return;
+                return false;
             }
             AgentSession session = sessionOpt.get();
             try {
+                if (transferBeforeInvoke) {
+                    transferred = true;
+                }
+                action.accept(session);
                 transferred = true;
-                session.advanceClaimedRun(runKey, fence, runPermit);
             } finally {
                 session.unpinForAdmission();
             }
         } catch (RuntimeException error) {
-            LOGGER.warn(
-                    "Run advance failed for {}: {}",
-                    runKey,
-                    RuntimeLifecycleManager.safeMessage(error));
-            schedulePendingResumeRetry(runKey);
-        } finally {
-            if (!transferred && runPermit != null) {
-                runPermit.close();
+            if (warnOnFailure) {
+                LOGGER.warn("{} failed for {}: {}", label, runKey, RuntimeLifecycleManager.safeMessage(error));
+            } else {
+                LOGGER.debug("{} failed for {}: {}", label, runKey, RuntimeLifecycleManager.safeMessage(error));
             }
+            schedulePendingResumeRetry(runKey);
         }
+        return transferred;
     }
 
     /** Logs pre-claim recovery rejections with sanitized diagnostics. */
@@ -615,38 +643,6 @@ final class RuntimeReconciliationService {
         }
     }
 
-    /** Transfers a pre-acquired permit to the owning session for a deferred READY or resolved resume. */
-    private void dispatchPendingResumeWithPermit(
-            RunKey runKey, ExecutionAdmission.AdmissionPermit runPermit) {
-        boolean transferred = false;
-        try {
-            Optional<AgentSession> sessionOpt =
-                    sessionCache.openPinnedSessionForResume(runKey.sessionKey());
-            if (sessionOpt.isEmpty()) {
-                return;
-            }
-            AgentSession session = sessionOpt.get();
-            inPendingResumeDispatch.set(Boolean.TRUE);
-            try {
-                transferred = true;
-                session.resumeWithPreAcquiredPermit(runKey, runPermit);
-            } finally {
-                inPendingResumeDispatch.remove();
-                session.unpinForAdmission();
-            }
-        } catch (RuntimeException error) {
-            LOGGER.debug(
-                    "Pending resume dispatch failed for {}: {}",
-                    runKey,
-                    RuntimeLifecycleManager.safeMessage(error));
-            schedulePendingResumeRetry(runKey);
-        } finally {
-            if (!transferred) {
-                runPermit.close();
-            }
-        }
-    }
-
     /** Performs one bounded sweep over queued child runs so a saturated tenant cannot block others. */
     private void drainPendingChildDispatchesOnce() {
         int budget;
@@ -676,12 +672,7 @@ final class RuntimeReconciliationService {
             try {
                 permitOpt = runDispatcher.tryAcquireNonBlockingRunPermit(tenantId);
             } catch (RuntimeException error) {
-                if (!requeueOrMarkShutdown(next)) {
-                    if (rejectedForShutdown == null) {
-                        rejectedForShutdown = new ArrayList<>();
-                    }
-                    rejectedForShutdown.add(next);
-                }
+                rejectedForShutdown = requeueOrCollectShutdown(next, rejectedForShutdown);
                 LOGGER.warn(
                         "Failed to probe run permit for queued child {}: {}",
                         next.admission().initialRun().key(),
@@ -689,12 +680,7 @@ final class RuntimeReconciliationService {
                 continue;
             }
             if (permitOpt.isEmpty()) {
-                if (!requeueOrMarkShutdown(next)) {
-                    if (rejectedForShutdown == null) {
-                        rejectedForShutdown = new ArrayList<>();
-                    }
-                    rejectedForShutdown.add(next);
-                }
+                rejectedForShutdown = requeueOrCollectShutdown(next, rejectedForShutdown);
                 continue;
             }
             boolean shutdownAfterPermit;
@@ -704,10 +690,7 @@ final class RuntimeReconciliationService {
             }
             if (shutdownAfterPermit) {
                 permitOpt.get().close();
-                if (rejectedForShutdown == null) {
-                    rejectedForShutdown = new ArrayList<>();
-                }
-                rejectedForShutdown.add(next);
+                rejectedForShutdown = addRejectedForShutdown(next, rejectedForShutdown);
                 continue;
             }
             dispatchPendingChild(next, permitOpt.get());
@@ -717,6 +700,21 @@ final class RuntimeReconciliationService {
                 completePendingChildOnShutdown(pending);
             }
         }
+    }
+
+    private List<PendingChildDispatch<?>> requeueOrCollectShutdown(
+            PendingChildDispatch<?> next, List<PendingChildDispatch<?>> rejectedForShutdown) {
+        return requeueOrMarkShutdown(next)
+                ? rejectedForShutdown
+                : addRejectedForShutdown(next, rejectedForShutdown);
+    }
+
+    private static List<PendingChildDispatch<?>> addRejectedForShutdown(
+            PendingChildDispatch<?> next, List<PendingChildDispatch<?>> rejectedForShutdown) {
+        List<PendingChildDispatch<?>> list =
+                rejectedForShutdown == null ? new ArrayList<>() : rejectedForShutdown;
+        list.add(next);
+        return list;
     }
 
     /** Requeues a child dispatch if open, otherwise decrements the outstanding counter for shutdown. */

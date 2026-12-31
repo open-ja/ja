@@ -5,10 +5,6 @@ import io.github.kongweiguang.ja.agent.context.CompactionOutcome;
 import io.github.kongweiguang.ja.agent.context.CompactionPayload;
 import io.github.kongweiguang.ja.agent.context.CompactionRequest;
 import io.github.kongweiguang.ja.agent.context.CompactionStatus;
-import io.github.kongweiguang.ja.agent.context.CompactionStrategy;
-import io.github.kongweiguang.ja.agent.context.ContextPolicy;
-import io.github.kongweiguang.ja.agent.context.ContextUsage;
-import io.github.kongweiguang.ja.agent.context.PromptSection;
 import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.OutputProgress;
 import io.github.kongweiguang.ja.agent.execution.PendingQueues;
@@ -21,7 +17,6 @@ import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
 import io.github.kongweiguang.ja.agent.profile.ResolvedRunProfile;
-import io.github.kongweiguang.ja.agent.profile.RunProfile;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
@@ -38,12 +33,12 @@ import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.StoredOperation;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
+import io.github.kongweiguang.ja.agent.context.ContextPolicy;
+import io.github.kongweiguang.ja.agent.context.ContextUsage;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
-import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
@@ -97,7 +92,7 @@ final class SessionCompactionCoordinator {
                     session.lifecycle.acquire(SessionLifecycle.Operation.COMPACT)) {
                 AtomicBoolean compactShutdown = new AtomicBoolean();
                 synchronized (state.stateLock) {
-                    if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+                    if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                         compactShutdown.set(true);
                     } else {
                         state.activeCompactShutdowns.add(compactShutdown);
@@ -128,7 +123,6 @@ final class SessionCompactionCoordinator {
                 : null;
         String fingerprint = SessionCompactionSupport.compactionRequestFingerprint(request);
         ResolvedRunProfile operationProfile = session.profileSupport.activeOrDefaultResolvedProfile();
-        RunProfile profile = operationProfile.definition();
         RunProfileSnapshot profileSnapshot = operationProfile.snapshot();
         ContextPolicy effectiveContextPolicy = operationProfile.effectiveContextPolicy();
         long startNanos = System.nanoTime();
@@ -169,49 +163,33 @@ final class SessionCompactionCoordinator {
         ExecutionAdmission.AdmissionPermit runPermit = null;
         try {
             if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting new compactions (draining or closing)");
+                throw SessionCoordinationSupport.notAcceptingWork("new compactions");
             }
             Duration remainingForAdmission =
                     SessionCompactionSupport.remainingDuration(absoluteDeadline, session.deps.clock().instant());
-            if (remainingForAdmission != null
-                    && (remainingForAdmission.isZero() || remainingForAdmission.isNegative())) {
+            if (isExpiredDuration(remainingForAdmission)) {
                 throw JaException.budgetExceeded("Manual compaction exceeded budget deadline");
             }
             runPermit = session.deps.executionAdmission().acquireRun(
                     session.key.tenantId(), permit.cancellation(), remainingForAdmission);
             if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting new compactions (draining or closing)");
+                throw SessionCoordinationSupport.notAcceptingWork("new compactions");
             }
             SessionReadView readView = session.deps.sessionStore().readActive(session.key);
             SessionTree tree = session.deps.sessionStore().readTree(session.key);
             SessionSnapshot expectedSnapshot = readView.session();
-            String systemPrompt = session.profileSupport.effectiveSystemPrompt(profile);
-            List<PromptSection> promptSections = session.profileSupport.resolvePromptSections(profile);
-            List<ToolDefinition> tools = session.deps.toolCatalogSupplier().get().tools().stream()
-                    .filter(profileSnapshot::permits)
-                    .map(AgentTool::definition)
-                    .toList();
-            ContextUsage usage = session.contextManager.measure(
-                    readView,
-                    effectiveContextPolicy,
-                    profileSnapshot.defaultModel(),
-                    systemPrompt,
-                    promptSections,
-                    tools,
-                    0L,
-                    null);
+            SessionCoordinationSupport.ContextMeasurement measurement =
+                    SessionCoordinationSupport.measureContextUsage(session, readView, operationProfile);
+            ContextUsage usage = measurement.usage();
             long fixedRequestTokens = session.contextManager.fixedRequestTokens(
-                    systemPrompt,
-                    promptSections,
-                    tools,
+                    measurement.systemPrompt(),
+                    measurement.promptSections(),
+                    measurement.tools(),
                     0L);
             Instant nowBeforeReserve = session.deps.clock().instant();
             SessionCompactionSupport.checkCompactionDeadline(absoluteDeadline, nowBeforeReserve);
             if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting new compactions (draining or closing)");
+                throw SessionCoordinationSupport.notAcceptingWork("new compactions");
             }
             String compactionRunId = UUID.randomUUID().toString();
             RunKey compactionRunKey = RunKey.of(session.key, compactionRunId);
@@ -291,25 +269,9 @@ final class SessionCompactionCoordinator {
                         null);
             }
             Duration remainingForProvider = SessionCompactionSupport.remainingDuration(absoluteDeadline, nowAfterReserve);
-            if (remainingForProvider != null
-                    && (remainingForProvider.isZero() || remainingForProvider.isNegative())) {
-                Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
-                JaException budgetError = JaException.budgetExceeded(
-                        "Manual compaction exceeded budget deadline");
-                session.compactionSupport.finishManualCompactionSuppressingSecondary(
-                        started,
-                        startCheckpoint,
-                        request,
-                        null,
-                        CompactionOutcome.failed(
-                                "Manual compaction exceeded budget deadline",
-                                Usage.ZERO,
-                                elapsed),
-                        RunAccounting.ZERO,
-                        true,
-                        started.run().fence(),
-                        budgetError);
-                throw budgetError;
+            if (isExpiredDuration(remainingForProvider)) {
+                throw failDeadlineExceeded(
+                        started, startCheckpoint, request, startNanos, RunAccounting.ZERO, started.run().fence(), null);
             }
             if (isCompactShutdownTriggered(compactShutdown)) {
                 throw SessionCompactionSupport.compactionShutdownOutcomeUnknown(null);
@@ -333,25 +295,9 @@ final class SessionCompactionCoordinator {
                             null);
                 }
                 remainingForProvider = SessionCompactionSupport.remainingDuration(absoluteDeadline, session.deps.clock().instant());
-                if (remainingForProvider != null
-                        && (remainingForProvider.isZero() || remainingForProvider.isNegative())) {
-                    Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
-                    JaException budgetError = JaException.budgetExceeded(
-                            "Manual compaction exceeded budget deadline");
-                    session.compactionSupport.finishManualCompactionSuppressingSecondary(
-                            started,
-                            startCheckpoint,
-                            request,
-                            null,
-                            CompactionOutcome.failed(
-                                    "Manual compaction exceeded budget deadline",
-                                    Usage.ZERO,
-                                    elapsed),
-                            RunAccounting.ZERO,
-                            true,
-                            lease.currentFence(),
-                            budgetError);
-                    throw budgetError;
+                if (isExpiredDuration(remainingForProvider)) {
+                    throw failDeadlineExceeded(
+                            started, startCheckpoint, request, startNanos, RunAccounting.ZERO, lease.currentFence(), null);
                 }
                 AutoCloseable parentLink = permit.cancellation().onCancel(
                         () -> compactionCancel.cancel(permit.cancellation().reason()));
@@ -387,106 +333,19 @@ final class SessionCompactionCoordinator {
                     throw JaException.runAdmissionOutcomeUnknown(
                             "Manual compaction lease expired before completion; reconcile before retrying",
                             conflict);
-                } catch (JaException error) {
-                    if (isCompactShutdownTriggered(compactShutdown)) {
-                        throw SessionCompactionSupport.compactionShutdownOutcomeUnknown(error);
-                    }
-                    if (lease.isFenceLost()
-                            || lease.currentFence().isExpiredAt(session.deps.clock().instant())) {
-                        throw JaException.runAdmissionOutcomeUnknown(
-                                "Manual compaction lease lost or expired before completion; reconcile before retrying",
-                                error);
-                    }
-                    Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
-                    RunAccounting accounting = SessionCompactionSupport.snapshotCompactionAccounting(
-                            budgetTracker, elapsed, modelCallsBefore, deadlineFired.get());
-                    if (deadlineFired.get()) {
-                        JaException budgetError = JaException.of(
-                                JaErrorCode.BUDGET_EXCEEDED,
-                                false,
-                                null,
-                                null,
-                                "Manual compaction exceeded budget deadline",
-                                error);
-                        session.compactionSupport.finishManualCompactionSuppressingSecondary(
-                                started,
-                                startCheckpoint,
-                                request,
-                                null,
-                                CompactionOutcome.failed(
-                                        "Manual compaction exceeded budget deadline",
-                                        Usage.ZERO,
-                                        elapsed),
-                                accounting,
-                                true,
-                                lease.currentFence(),
-                                budgetError);
-                        throw budgetError;
-                    }
-                    CompactionOutcome failureOutcome = error.errorCode() == JaErrorCode.CANCELLED
-                            ? CompactionOutcome.cancelled(SessionLifecycleCoordinator.extractMessage(error), Usage.ZERO, elapsed)
-                            : CompactionOutcome.failed(SessionLifecycleCoordinator.extractMessage(error), Usage.ZERO, elapsed);
-                    session.compactionSupport.finishManualCompactionSuppressingSecondary(
-                            started,
-                            startCheckpoint,
-                            request,
-                            null,
-                            failureOutcome,
-                            accounting,
-                            false,
-                            lease.currentFence(),
-                            error);
-                    throw error;
                 } catch (RuntimeException error) {
-                    if (isCompactShutdownTriggered(compactShutdown)) {
-                        throw SessionCompactionSupport.compactionShutdownOutcomeUnknown(error);
-                    }
-                    if (lease.isFenceLost()
-                            || lease.currentFence().isExpiredAt(session.deps.clock().instant())) {
-                        throw JaException.runAdmissionOutcomeUnknown(
-                                "Manual compaction lease lost or expired before completion; reconcile before retrying",
-                                error);
-                    }
-                    Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
-                    RunAccounting accounting = SessionCompactionSupport.snapshotCompactionAccounting(
-                            budgetTracker, elapsed, modelCallsBefore, deadlineFired.get());
-                    if (deadlineFired.get()) {
-                        JaException budgetError = JaException.of(
-                                JaErrorCode.BUDGET_EXCEEDED,
-                                false,
-                                null,
-                                null,
-                                "Manual compaction exceeded budget deadline",
-                                error);
-                        session.compactionSupport.finishManualCompactionSuppressingSecondary(
-                                started,
-                                startCheckpoint,
-                                request,
-                                null,
-                                CompactionOutcome.failed(
-                                        "Manual compaction exceeded budget deadline",
-                                        Usage.ZERO,
-                                        elapsed),
-                                accounting,
-                                true,
-                                lease.currentFence(),
-                                budgetError);
-                        throw budgetError;
-                    }
-                    CompactionOutcome failureOutcome = compactionCancel.isCancelled()
-                            ? CompactionOutcome.cancelled(SessionLifecycleCoordinator.extractMessage(error), Usage.ZERO, elapsed)
-                            : CompactionOutcome.failed(SessionLifecycleCoordinator.extractMessage(error), Usage.ZERO, elapsed);
-                    session.compactionSupport.finishManualCompactionSuppressingSecondary(
+                    throw handleCompactionFailure(
+                            error,
+                            compactShutdown,
+                            lease,
                             started,
                             startCheckpoint,
                             request,
-                            null,
-                            failureOutcome,
-                            accounting,
-                            false,
-                            lease.currentFence(),
-                            error);
-                    throw error;
+                            budgetTracker,
+                            startNanos,
+                            modelCallsBefore,
+                            deadlineFired.get(),
+                            compactionCancel);
                 } finally {
                     budgetTracker.attachOwnershipGuard(null);
                     if (deadlineTimer != null) {
@@ -514,32 +373,10 @@ final class SessionCompactionCoordinator {
                                 || compactionCancel.isCancelled())) {
                     throw SessionCompactionSupport.compactionShutdownOutcomeUnknown(null);
                 }
-                if (lease.isFenceLost()
-                        || lease.currentFence().isExpiredAt(session.deps.clock().instant())) {
-                    if (isCompactShutdownTriggered(compactShutdown)) {
-                        throw SessionCompactionSupport.compactionShutdownOutcomeUnknown(null);
-                    }
-                    throw JaException.runAdmissionOutcomeUnknown(
-                            "Manual compaction lease lost or expired before completion; reconcile before retrying",
-                            null);
-                }
+                ensureLeaseStillValid(lease, compactShutdown, null);
                 if (deadlineFired.get()) {
-                    JaException budgetError = JaException.budgetExceeded(
-                            "Manual compaction exceeded budget deadline");
-                    session.compactionSupport.finishManualCompactionSuppressingSecondary(
-                            started,
-                            startCheckpoint,
-                            request,
-                            null,
-                            CompactionOutcome.failed(
-                                    "Manual compaction exceeded budget deadline",
-                                    Usage.ZERO,
-                                    elapsed),
-                            accounting,
-                            true,
-                            lease.currentFence(),
-                            budgetError);
-                    throw budgetError;
+                    throw failDeadlineExceeded(
+                            started, startCheckpoint, request, startNanos, accounting, lease.currentFence(), null);
                 }
                 if (!outcome.isApplied()) {
                     try {
@@ -742,13 +579,99 @@ final class SessionCompactionCoordinator {
                 null);
     }
 
+    /** Returns {@code true} when {@code remaining} is non-null and already elapsed. */
+    private static boolean isExpiredDuration(Duration remaining) {
+        return remaining != null && (remaining.isZero() || remaining.isNegative());
+    }
+
+    /** Finalizes a deadline-exceeded compaction attempt and returns the budget exception to throw. */
+    private JaException failDeadlineExceeded(
+            CommitResult started,
+            RunCheckpoint startCheckpoint,
+            CompactionRequest request,
+            long startNanos,
+            RunAccounting accounting,
+            ExecutionFence fence,
+            Throwable cause) {
+        Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
+        JaException budgetError = cause == null
+                ? JaException.budgetExceeded("Manual compaction exceeded budget deadline")
+                : JaException.of(
+                        JaErrorCode.BUDGET_EXCEEDED,
+                        false,
+                        null,
+                        null,
+                        "Manual compaction exceeded budget deadline",
+                        cause);
+        session.compactionSupport.finishManualCompactionSuppressingSecondary(
+                started,
+                startCheckpoint,
+                request,
+                null,
+                CompactionOutcome.failed("Manual compaction exceeded budget deadline", Usage.ZERO, elapsed),
+                accounting,
+                true,
+                fence,
+                budgetError);
+        return budgetError;
+    }
+
+    /** Normalizes strategy failures (JaException or RuntimeException) while honoring shutdown/lease loss. */
+    private RuntimeException handleCompactionFailure(
+            RuntimeException error,
+            AtomicBoolean compactShutdown,
+            SegmentLease lease,
+            CommitResult started,
+            RunCheckpoint startCheckpoint,
+            CompactionRequest request,
+            BudgetTracker budgetTracker,
+            long startNanos,
+            int modelCallsBefore,
+            boolean deadlineFired,
+            CancellationTokenSource compactionCancel) {
+        if (isCompactShutdownTriggered(compactShutdown)) {
+            return SessionCompactionSupport.compactionShutdownOutcomeUnknown(error);
+        }
+        ensureLeaseStillValid(lease, compactShutdown, error);
+        Duration elapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
+        RunAccounting accounting = SessionCompactionSupport.snapshotCompactionAccounting(
+                budgetTracker, elapsed, modelCallsBefore, deadlineFired);
+        if (deadlineFired) {
+            return failDeadlineExceeded(
+                    started, startCheckpoint, request, startNanos, accounting, lease.currentFence(), error);
+        }
+        boolean cancelled = error instanceof JaException ja
+                ? ja.errorCode() == JaErrorCode.CANCELLED
+                : compactionCancel.isCancelled();
+        String message = SessionLifecycleCoordinator.extractMessage(error);
+        CompactionOutcome failureOutcome = cancelled
+                ? CompactionOutcome.cancelled(message, Usage.ZERO, elapsed)
+                : CompactionOutcome.failed(message, Usage.ZERO, elapsed);
+        session.compactionSupport.finishManualCompactionSuppressingSecondary(
+                started, startCheckpoint, request, null, failureOutcome, accounting, false, lease.currentFence(), error);
+        return error;
+    }
+
+    /** Throws {@code C0409} if the compaction lease was lost or expired (preferring shutdown error). */
+    private void ensureLeaseStillValid(
+            SegmentLease lease, AtomicBoolean compactShutdown, Throwable cause) {
+        if (lease.isFenceLost() || lease.currentFence().isExpiredAt(session.deps.clock().instant())) {
+            if (isCompactShutdownTriggered(compactShutdown)) {
+                throw SessionCompactionSupport.compactionShutdownOutcomeUnknown(cause);
+            }
+            throw JaException.runAdmissionOutcomeUnknown(
+                    "Manual compaction lease lost or expired before completion; reconcile before retrying",
+                    cause);
+        }
+    }
+
     /** Returns {@code true} when runtime or session shutdown interrupted this compaction attempt. */
     boolean isCompactShutdownTriggered(AtomicBoolean compactShutdown) {
         if (compactShutdown.get()) {
             return true;
         }
         synchronized (state.stateLock) {
-            return state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed();
+            return SessionCoordinationSupport.isClosingOrClosedLocked(session, state);
         }
     }
 

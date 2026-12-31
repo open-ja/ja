@@ -16,7 +16,6 @@ import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.session.SessionNotFoundException;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
-import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.RunExecutionStore;
 import io.github.kongweiguang.ja.agent.store.StoredOperation;
@@ -30,9 +29,9 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolResultProjections;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
+import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
@@ -67,10 +66,8 @@ final class SessionOutcomeReconciler {
      */
     public CommitResult resolveUnknownOutcome(OutcomeResolutionRequest request) {
         Objects.requireNonNull(request, "request");
-        if (!session.key.equals(request.run().sessionKey())) {
-            throw JaException.invalidArgument(
-                    "OutcomeResolutionRequest run does not belong to session " + session.sessionId());
-        }
+        SessionCoordinationSupport.requireRunBelongsToSession(
+                session.key, request.run(), "OutcomeResolutionRequest run");
         RunKey runKey = request.run();
         StoredRun stored = session.deps.runStore().findRun(runKey)
                 .orElseThrow(() -> JaException.invalidArgument("Unknown run: " + runKey.runId()));
@@ -151,8 +148,7 @@ final class SessionOutcomeReconciler {
                 checkpoint.output(),
                 checkpoint.queues(),
                 checkpoint.discoveredTools());
-        String sanitizedReason = SensitiveDataSanitizer.sanitizeDiagnostic(
-                request.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String sanitizedReason = SessionCoordinationSupport.safeDiagnostic(request.reason());
         JournalEventDraft resolutionDraft = new JournalEventDraft(
                 "tool.outcome_resolved",
                 checkpoint.expectedTipEntryId(),
@@ -211,17 +207,12 @@ final class SessionOutcomeReconciler {
         if (!result.idempotentReplay()) {
             // Emit before resuming or completing the parked handle so observers receive the
             // resolution strictly before RunResumed or terminal RunFailed.
-            String safeReason = SensitiveDataSanitizer.sanitizeDiagnostic(
-                    request.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS);
+            String safeReason = SessionCoordinationSupport.safeDiagnostic(request.reason());
             String eventReason = safeReason == null || safeReason.isBlank()
                     ? request.disposition().name()
                     : safeReason;
-            Long resolvedCursor = null;
-            for (JournalEvent appended : result.appendedEvents()) {
-                if ("tool.outcome_resolved".equals(appended.eventType())) {
-                    resolvedCursor = appended.cursor();
-                }
-            }
+            Long resolvedCursor = SessionCoordinationSupport.findEventCursor(
+                    result.appendedEvents(), "tool.outcome_resolved");
             state.publishRunEvent(
                     runKey,
                     new AgentEvent.ToolOutcomeResolved(
@@ -264,21 +255,12 @@ final class SessionOutcomeReconciler {
      */
     void completeAndEvictParkedRun(
             StoredRun terminalRun, String reason, List<JournalEvent> appendedEvents) {
-        String safeReason = SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String safeReason = SessionCoordinationSupport.safeDiagnostic(reason);
         JaException failure = terminalRun.state() == RunState.CANCELLED
                 ? JaException.cancelled(safeReason)
                 : JaException.runOutcomeUnknown(safeReason);
-        AgentResult<Object> terminalResult = new AgentResult<>(
-                terminalRun.key(),
-                terminalRun.state(),
-                null,
-                null,
-                terminalRun.accounting().consumedUsage(),
-                terminalRun.accounting(),
-                terminalRun.accounting().turnCount(),
-                terminalRun.accounting().activeDuration(),
-                failure,
-                safeReason);
+        AgentResult<Object> terminalResult = SessionCoordinationSupport.failureResult(
+                terminalRun.key(), terminalRun.state(), terminalRun.accounting(), failure, safeReason);
         state.completeAllObservers(terminalRun.key(), terminalResult, null, appendedEvents);
     }
 
@@ -427,20 +409,10 @@ final class SessionOutcomeReconciler {
         ToolResult rawResult;
         ToolResult projectedResult = null;
         switch (request.disposition()) {
-            case CONFIRM_SUCCEEDED -> {
-                nextState = ToolIntentState.SUCCEEDED;
-                ToolResult confirmed = request.confirmedResult();
-                if (confirmed != null) {
-                    ToolResultProjections.ProjectedOutcome projected =
-                            projectConfirmedResult(current, confirmed);
-                    rawResult = projected.rawResult();
-                    projectedResult = projected.projectedResult();
-                } else {
-                    rawResult = null;
-                }
-            }
-            case CONFIRM_FAILED -> {
-                nextState = ToolIntentState.FAILED;
+            case CONFIRM_SUCCEEDED, CONFIRM_FAILED -> {
+                nextState = request.disposition() == OutcomeDisposition.CONFIRM_SUCCEEDED
+                        ? ToolIntentState.SUCCEEDED
+                        : ToolIntentState.FAILED;
                 ToolResult confirmed = request.confirmedResult();
                 if (confirmed != null) {
                     ToolResultProjections.ProjectedOutcome projected =
@@ -458,9 +430,7 @@ final class SessionOutcomeReconciler {
             case TERMINATE_RUN -> {
                 nextState = ToolIntentState.FAILED;
                 rawResult = new ToolResult(
-                        List.of(TextContent.of(
-                                SensitiveDataSanitizer.sanitizeDiagnostic(
-                                        request.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS))),
+                        List.of(TextContent.of(SessionCoordinationSupport.safeDiagnostic(request.reason()))),
                         null,
                         true,
                         true,
@@ -504,8 +474,7 @@ final class SessionOutcomeReconciler {
             LOGGER.debug(
                     "Unable to resolve tool '{}' while projecting operator confirmation: {}",
                     current.toolName(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(error));
         }
         ToolCallContext callContext = new ToolCallContext(
                 session.key,

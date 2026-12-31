@@ -132,36 +132,12 @@ final class PrepareToolsPhase {
                 now);
         boolean suspending = batch != null;
         RunState targetState = suspending ? RunState.SUSPENDED : segment.run.state();
-        RunCheckpoint nextCheckpoint = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                ExecutionPhase.EXECUTE_TOOLS,
-                segment.checkpoint.turnIndex(),
-                segment.session.tipEntryId(),
-                segment.checkpoint.assistantEntryId(),
-                prepared.batchId(),
-                segment.checkpoint.profile(),
-                segment.checkpoint.turn(),
-                accounting,
-                segment.checkpoint.output(),
-                segment.checkpoint.queues(),
-                segment.checkpoint.discoveredTools());
+        RunCheckpoint nextCheckpoint = RunCommitSupport.nextCheckpoint(
+                segment, ExecutionPhase.EXECUTE_TOOLS, segment.session.tipEntryId(),
+                prepared.batchId(), accounting);
         List<JournalEventDraft> drafts = suspending
-                ? List.of(
-                        RunCommitSupport.milestoneDraft(
-                                "suspension.opened",
-                                segment.checkpoint.assistantEntryId(),
-                                JsonObject.builder()
-                                        .put("batchId", batch.batchId())
-                                        .put("itemCount", batch.items().size())
-                                        .build()),
-                        RunCommitSupport.milestoneDraft(
-                                "run.suspended",
-                                segment.checkpoint.assistantEntryId(),
-                                JsonObject.builder()
-                                        .put("batchId", batch.batchId())
-                                        .put("turnIndex", segment.checkpoint.turnIndex())
-                                        .build()))
+                ? RunCommitSupport.suspensionDrafts(
+                        segment.checkpoint.assistantEntryId(), batch, segment.checkpoint.turnIndex())
                 : List.of(RunCommitSupport.milestoneDraft(
                         "tool.batch_prepared",
                         segment.checkpoint.assistantEntryId(),
@@ -182,11 +158,7 @@ final class PrepareToolsPhase {
                 nextCheckpoint,
                 drafts));
         if (suspending) {
-            segment.handle.emit(new AgentEvent.SuspensionOpened(segment.runKey, batch));
-            segment.handle.emit(new AgentEvent.RunSuspended(
-                    segment.runKey, batch.batchId(), segment.checkpoint.turnIndex()));
-            segment.handle.transitionState(RunState.SUSPENDED);
-            segment.finished = true;
+            RunCommitSupport.emitAndParkSuspended(segment, batch);
         }
     }
 
@@ -357,27 +329,9 @@ final class PrepareToolsPhase {
                             ? null
                             : toolCatalog.find(intent.toolName()).orElse(null);
                     if (tool != null && tool.flags().executionTarget() == ToolExecutionTarget.EXTERNAL) {
-                        Instant expiresAt = now.plus(
-                                effectiveApprovalPolicy.timeoutFor(tool.definition().name()));
-                        ExternalCallRequest extRequest = new ExternalCallRequest(
-                                intent.toolCallId(),
-                                intent.toolName(),
-                                intent.arguments(),
-                                targetHintFor(tool),
-                                intent.executionKey(),
-                                expiresAt);
-                        int ordinal = pendingExternalItems.size();
-                        pendingExternalItems.add(new SuspensionItem(
-                                followUpBatchId + ":s" + ordinal,
-                                ordinal,
-                                intent.intentId(),
-                                extRequest,
-                                expiresAt,
-                                ItemState.PENDING,
-                                null,
-                                null,
-                                null,
-                                null));
+                        pendingExternalItems.add(externalCallItem(
+                                followUpBatchId, pendingExternalItems.size(),
+                                intent, tool, effectiveApprovalPolicy, now));
                     }
                     updated.add(intent);
                 }
@@ -430,26 +384,8 @@ final class PrepareToolsPhase {
             if (tool == null || tool.flags().executionTarget() != ToolExecutionTarget.EXTERNAL) {
                 continue;
             }
-            Instant expiresAt = now.plus(approvalPolicy.timeoutFor(tool.definition().name()));
-            ExternalCallRequest request = new ExternalCallRequest(
-                    intent.toolCallId(),
-                    intent.toolName(),
-                    intent.arguments(),
-                    targetHintFor(tool),
-                    intent.executionKey(),
-                    expiresAt);
-            int ordinal = items.size();
-            items.add(new SuspensionItem(
-                    prepared.batchId() + ":s" + ordinal,
-                    ordinal,
-                    intent.intentId(),
-                    request,
-                    expiresAt,
-                    ItemState.PENDING,
-                    null,
-                    null,
-                    null,
-                    null));
+            items.add(externalCallItem(
+                    prepared.batchId(), items.size(), intent, tool, approvalPolicy, now));
         }
         if (items.isEmpty()) {
             return null;
@@ -462,6 +398,18 @@ final class PrepareToolsPhase {
                 items,
                 now,
                 null);
+    }
+
+    /** Builds a pending {@code EXTERNAL_CALL} suspension item using the policy timeout. */
+    private static SuspensionItem externalCallItem(
+            String batchId, int ordinal, ToolIntent intent, AgentTool tool,
+            ApprovalPolicy approvalPolicy, Instant now) {
+        Instant expiresAt = now.plus(approvalPolicy.timeoutFor(tool.definition().name()));
+        ExternalCallRequest request = new ExternalCallRequest(
+                intent.toolCallId(), intent.toolName(), intent.arguments(),
+                targetHintFor(tool), intent.executionKey(), expiresAt);
+        return RunCommitSupport.pendingSuspensionItem(
+                batchId, ordinal, intent.intentId(), request, expiresAt);
     }
 
     /** Computes a bounded routing hint for an external tool declaration. */
@@ -499,35 +447,11 @@ final class PrepareToolsPhase {
                 projected = candidate;
             }
         }
-        if (intent.state() == ToolIntentState.PREPARED) {
-            synchronized (segment.commitLock) {
-                segment.commit(new RunCommit.RecordToolIntentRunning(
-                        segment.runKey,
-                        segment.run.revision(),
-                        segment.session.tipEntryId(),
-                        segment.lease.currentFence(),
-                        intent.batchId(),
-                        intent.callIndex(),
-                        intent.attempt() + 1,
-                        List.of(),
-                        true));
-            }
-            segment.budgetTracker.settle(null, null, Usage.ZERO, 0, 1);
-            intent = RunCommitSupport.copyIntent(
-                    intent, ToolIntentState.RUNNING, intent.attempt() + 1, null, now);
-        }
+        intent = recordPreparedRunning(segment, intent, true, now);
         ToolIntentState targetState = projected.isError()
                 ? ToolIntentState.FAILED
                 : ToolIntentState.SUCCEEDED;
-        JournalEventDraft endDraft = RunCommitSupport.milestoneDraft(
-                "tool.execution_end",
-                null,
-                io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec
-                        .encodeToolExecutionEndPayload(
-                                intent.toolCallId(),
-                                intent.toolName(),
-                                intent.executionKey(),
-                                projected));
+        JournalEventDraft endDraft = RunCommitSupport.toolExecutionEndDraft(intent, projected);
         CommitResult committed = RunCommitSupport.commitIntentResult(
                 segment, intent, targetState, rawResult, projected, List.of(endDraft));
         ToolIntent updated = RunCommitSupport.copyIntent(
@@ -551,20 +475,9 @@ final class PrepareToolsPhase {
         List<SessionEntry> entries = RunCommitSupport.buildMessageEntries(deps, segment, closed.messages());
         RunAccounting accounting = segment.budgetTracker.snapshot(segment.currentActiveDuration());
         ExecutionPhase nextPhase = cancelled ? ExecutionPhase.FINALIZE_RUN : ExecutionPhase.FINALIZE_TURN;
-        RunCheckpoint nextCheckpoint = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                nextPhase,
-                segment.checkpoint.turnIndex(),
-                RunCommitSupport.lastTip(entries, segment.session.tipEntryId()),
-                segment.checkpoint.assistantEntryId(),
-                null,
-                segment.checkpoint.profile(),
-                segment.checkpoint.turn(),
-                accounting,
-                segment.checkpoint.output(),
-                segment.checkpoint.queues(),
-                segment.checkpoint.discoveredTools());
+        RunCheckpoint nextCheckpoint = RunCommitSupport.nextCheckpoint(
+                segment, nextPhase, RunCommitSupport.lastTip(entries, segment.session.tipEntryId()),
+                null, accounting);
         RunState targetState = cancelled
                 ? (segment.run.state().canTransitionTo(RunState.CANCELLED)
                         ? segment.run.state()
@@ -608,24 +521,28 @@ final class PrepareToolsPhase {
      */
     private static ToolIntent persistDirectResolution(
             RunSegmentContext segment, ToolIntent intent, ToolResult result, Instant now) {
-        if (intent.state() == ToolIntentState.PREPARED) {
-            synchronized (segment.commitLock) {
-                segment.commit(new RunCommit.RecordToolIntentRunning(
-                        segment.runKey,
-                        segment.run.revision(),
-                        segment.session.tipEntryId(),
-                        segment.lease.currentFence(),
-                        intent.batchId(),
-                        intent.callIndex(),
-                        intent.attempt() + 1,
-                        List.of(),
-                        false));
-            }
-            intent = RunCommitSupport.copyIntent(
-                    intent, ToolIntentState.RUNNING, intent.attempt() + 1, null, now);
-        }
+        intent = recordPreparedRunning(segment, intent, false, now);
         return RunCommitSupport.persistAndEmitToolClosed(
                 segment, intent, ToolIntentState.SUCCEEDED, result, now);
+    }
+
+    /** Transitions a {@code PREPARED} intent to {@code RUNNING}, optionally charging {@code maxToolCalls}. */
+    private static ToolIntent recordPreparedRunning(
+            RunSegmentContext segment, ToolIntent intent, boolean chargeToolBudget, Instant now) {
+        if (intent.state() != ToolIntentState.PREPARED) {
+            return intent;
+        }
+        synchronized (segment.commitLock) {
+            segment.commit(new RunCommit.RecordToolIntentRunning(
+                    segment.runKey, segment.run.revision(), segment.session.tipEntryId(),
+                    segment.lease.currentFence(), intent.batchId(), intent.callIndex(),
+                    intent.attempt() + 1, List.of(), chargeToolBudget));
+        }
+        if (chargeToolBudget) {
+            segment.budgetTracker.settle(null, null, Usage.ZERO, 0, 1);
+        }
+        return RunCommitSupport.copyIntent(
+                intent, ToolIntentState.RUNNING, intent.attempt() + 1, null, now);
     }
 
     /**

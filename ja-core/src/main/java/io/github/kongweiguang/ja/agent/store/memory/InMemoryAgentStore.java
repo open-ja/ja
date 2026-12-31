@@ -47,6 +47,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,6 +74,7 @@ import java.util.function.Supplier;
  */
 public final class InMemoryAgentStore implements AgentStore {
     private static final int LOCK_STRIPES = 64;
+    private static final RunState[] RUN_STATES = RunState.values();
     private static final Comparator<SessionSnapshot> SESSION_ORDER = Comparator
             .comparing(SessionSnapshot::updatedAt)
             .reversed()
@@ -89,6 +91,10 @@ public final class InMemoryAgentStore implements AgentStore {
     private final ConcurrentHashMap<SessionKey, SessionState> sessions = new ConcurrentHashMap<>();
     private final Object[] admissionLocks = createLocks();
     private final AtomicLongArray admissionEpochs = new AtomicLongArray(LOCK_STRIPES);
+    private final Object summaryLock = new Object();
+    private final int[] runStateCounts = new int[RUN_STATES.length];
+    private final Map<String, BigDecimal> costByCurrency = new TreeMap<>();
+    private final Map<String, Integer> costCountByCurrency = new HashMap<>();
 
     /** Creates an empty in-memory agent store using the UTC system clock. */
     public InMemoryAgentStore() {
@@ -170,7 +176,10 @@ public final class InMemoryAgentStore implements AgentStore {
             if (state == null) {
                 return null;
             }
-            state.ensureIdleForMaintenance();
+            synchronized (state) {
+                state.ensureIdleForMaintenance();
+                recordSessionRemoved(state);
+            }
             return null;
         });
     }
@@ -218,14 +227,33 @@ public final class InMemoryAgentStore implements AgentStore {
                     sessionKey.tenantId(), sessionKey.userId(), parentSessionId);
             int stripe = stripeFor(parentKey);
             synchronized (admissionLocks[stripe]) {
-                CommitResult result = mutate(sessionKey, state -> state.start(command).result());
+                CommitResult result = startInSession(sessionKey, command);
                 if (!result.idempotentReplay()) {
                     admissionEpochs.incrementAndGet(stripe);
                 }
                 return result;
             }
         }
-        return mutate(command.sessionKey(), state -> state.start(command).result());
+        return startInSession(command.sessionKey(), command);
+    }
+
+    /** Executes start under the session bin lock and monitor so summary counts stay atomic with delete/purge. */
+    private CommitResult startInSession(SessionKey sessionKey, StartRunCommand command) {
+        CommitResult[] resultHolder = new CommitResult[1];
+        SessionState found = sessions.computeIfPresent(sessionKey, (ignored, state) -> {
+            synchronized (state) {
+                CommitResult result = state.start(command).result();
+                if (!result.idempotentReplay()) {
+                    recordRunAdded(result.run());
+                }
+                resultHolder[0] = result;
+                return state;
+            }
+        });
+        if (found == null) {
+            throw new SessionNotFoundException(sessionKey.sessionId());
+        }
+        return resultHolder[0];
     }
 
     /** Attempts to claim execution ownership of a recoverable run with a new fencing generation. */
@@ -233,11 +261,20 @@ public final class InMemoryAgentStore implements AgentStore {
     public Optional<ExecutionFence> claim(
             RunKey runKey, String ownerId, Instant now, Instant leaseUntil) {
         Objects.requireNonNull(runKey, "runKey");
-        SessionState state = sessions.get(runKey.sessionKey());
-        if (state == null) {
-            return Optional.empty();
-        }
-        return state.claim(runKey, ownerId, now, leaseUntil).map(StoredRun::fence);
+        ExecutionFence[] fenceHolder = new ExecutionFence[1];
+        sessions.computeIfPresent(runKey.sessionKey(), (ignored, state) -> {
+            synchronized (state) {
+                StoredRun before = state.findRun(runKey.runId()).orElse(null);
+                Optional<StoredRun> claimed = state.claim(runKey, ownerId, now, leaseUntil);
+                if (claimed.isPresent()) {
+                    StoredRun after = claimed.get();
+                    recordRunTransition(before, after);
+                    fenceHolder[0] = after.fence();
+                }
+                return state;
+            }
+        });
+        return Optional.ofNullable(fenceHolder[0]);
     }
 
     /**
@@ -257,9 +294,25 @@ public final class InMemoryAgentStore implements AgentStore {
     @Override
     public CancelResult requestCancel(CancelRequest request) {
         Objects.requireNonNull(request, "request");
-        SessionKey key = request.runKey().sessionKey();
+        RunKey runKey = request.runKey();
+        SessionKey key = runKey.sessionKey();
         synchronized (admissionLocks[stripeFor(key)]) {
-            return mutate(key, state -> state.requestCancel(request).result());
+            CancelResult[] resultHolder = new CancelResult[1];
+            SessionState found = sessions.computeIfPresent(key, (ignored, state) -> {
+                synchronized (state) {
+                    StoredRun before = state.findRun(runKey.runId()).orElse(null);
+                    SessionState.CancelDelta delta = state.requestCancel(request);
+                    if (delta.persisted()) {
+                        recordRunTransition(before, delta.run());
+                    }
+                    resultHolder[0] = delta.result();
+                    return state;
+                }
+            });
+            if (found == null) {
+                throw new SessionNotFoundException(key.sessionId());
+            }
+            return resultHolder[0];
         }
     }
 
@@ -285,7 +338,24 @@ public final class InMemoryAgentStore implements AgentStore {
     @Override
     public CommitResult commit(RunCommit commit) {
         Objects.requireNonNull(commit, "commit");
-        return mutate(commit.runKey().sessionKey(), state -> state.commit(commit).result());
+        SessionKey sessionKey = commit.runKey().sessionKey();
+        String runId = commit.runKey().runId();
+        CommitResult[] resultHolder = new CommitResult[1];
+        SessionState found = sessions.computeIfPresent(sessionKey, (ignored, state) -> {
+            synchronized (state) {
+                StoredRun before = state.findRun(runId).orElse(null);
+                CommitResult result = state.commit(commit).result();
+                if (!result.idempotentReplay()) {
+                    recordRunTransition(before, result.run());
+                }
+                resultHolder[0] = result;
+                return state;
+            }
+        });
+        if (found == null) {
+            throw new SessionNotFoundException(sessionKey.sessionId());
+        }
+        return resultHolder[0];
     }
 
     /** Finds one durable run record by full tenant-scoped run identity. */
@@ -416,11 +486,14 @@ public final class InMemoryAgentStore implements AgentStore {
                 return Optional.empty();
             }
             SessionState.ChildBuildResult built = SessionState.fromChildAdmission(admission, clock);
-            SessionState prior = sessions.putIfAbsent(childKey, built.state());
-            if (prior != null) {
-                throw new SessionConflictException(
-                        childKey.sessionId(), 0L, prior.snapshot().version());
-            }
+            sessions.compute(childKey, (ignored, existing) -> {
+                if (existing != null) {
+                    throw new SessionConflictException(
+                            childKey.sessionId(), 0L, existing.snapshot().version());
+                }
+                recordRunAdded(admission.initialRun());
+                return built.state();
+            });
             admissionEpochs.incrementAndGet(stripeFor(admission.parentKey()));
             return Optional.of(new CommitResult(
                     built.state().snapshot(),
@@ -630,35 +703,117 @@ public final class InMemoryAgentStore implements AgentStore {
 
     /**
      * Summarizes active, waiting, and unknown-outcome run counts along with per-currency
-     * estimated costs in a single O(S + R) pass directly over {@code sessions.values()}, avoiding
-     * the default paged {@link #listAllSessions(int, int)} scan.
+     * estimated costs in O(1) time from incrementally maintained counters and currency totals.
      */
     @Override
     public RunStateSummary summarizeRunStates() {
         int active = 0;
         int waiting = 0;
         int unknown = 0;
-        Map<String, BigDecimal> costByCurrency = new TreeMap<>();
-        for (SessionState session : sessions.values()) {
-            for (StoredRun run : session.runs()) {
-                RunState state = run.effectiveState();
-                if (state == RunState.SUSPENDED || state == RunState.PAUSED) {
-                    waiting++;
-                } else if (state == RunState.OUTCOME_UNKNOWN) {
-                    unknown++;
-                } else if (!state.isTerminal()) {
-                    active++;
+        Map<String, BigDecimal> costSnapshot;
+        synchronized (summaryLock) {
+            for (int i = 0; i < RUN_STATES.length; i++) {
+                int count = runStateCounts[i];
+                if (count == 0) {
+                    continue;
                 }
-                MoneyAmount estimated = run.accounting().estimatedCost();
-                if (estimated != null && estimated.amount() != null) {
-                    String currency = estimated.currency() == null || estimated.currency().isBlank()
-                            ? "USD"
-                            : estimated.currency().strip().toUpperCase(Locale.ROOT);
-                    costByCurrency.merge(currency, estimated.amount(), BigDecimal::add);
+                RunState state = RUN_STATES[i];
+                if (state == RunState.SUSPENDED || state == RunState.PAUSED) {
+                    waiting += count;
+                } else if (state == RunState.OUTCOME_UNKNOWN) {
+                    unknown += count;
+                } else if (!state.isTerminal()) {
+                    active += count;
                 }
             }
+            costSnapshot = costByCurrency.isEmpty() ? Map.of() : new TreeMap<>(costByCurrency);
         }
-        return new RunStateSummary(active, waiting, unknown, costByCurrency);
+        return new RunStateSummary(active, waiting, unknown, costSnapshot);
+    }
+
+    /** Records a newly inserted run under {@code summaryLock}. */
+    private void recordRunAdded(StoredRun run) {
+        synchronized (summaryLock) {
+            runStateCounts[run.effectiveState().ordinal()]++;
+            addCostLocked(run.accounting().estimatedCost());
+        }
+    }
+
+    /** Applies an effective-state and/or estimated-cost delta, skipping the lock when neither changed. */
+    private void recordRunTransition(StoredRun before, StoredRun after) {
+        if (after == null || before == after) {
+            return;
+        }
+        if (before == null) {
+            recordRunAdded(after);
+            return;
+        }
+        RunState oldState = before.effectiveState();
+        RunState newState = after.effectiveState();
+        MoneyAmount oldCost = before.accounting().estimatedCost();
+        MoneyAmount newCost = after.accounting().estimatedCost();
+        boolean stateChanged = oldState != newState;
+        boolean costChanged = !Objects.equals(oldCost, newCost);
+        if (!stateChanged && !costChanged) {
+            return;
+        }
+        synchronized (summaryLock) {
+            if (stateChanged) {
+                runStateCounts[oldState.ordinal()]--;
+                runStateCounts[newState.ordinal()]++;
+            }
+            if (costChanged) {
+                removeCostLocked(oldCost);
+                addCostLocked(newCost);
+            }
+        }
+    }
+
+    /** Subtracts every run belonging to a deleted or purged session from the incremental summary index. */
+    private void recordSessionRemoved(SessionState state) {
+        List<StoredRun> removedRuns = state.runs();
+        if (removedRuns.isEmpty()) {
+            return;
+        }
+        synchronized (summaryLock) {
+            for (int i = 0, size = removedRuns.size(); i < size; i++) {
+                StoredRun run = removedRuns.get(i);
+                runStateCounts[run.effectiveState().ordinal()]--;
+                removeCostLocked(run.accounting().estimatedCost());
+            }
+        }
+    }
+
+    /** Adds one run's estimated cost and increments its currency contributor count. */
+    private void addCostLocked(MoneyAmount estimated) {
+        if (estimated == null || estimated.amount() == null) {
+            return;
+        }
+        String currency = normalizeCurrency(estimated);
+        costByCurrency.merge(currency, estimated.amount(), BigDecimal::add);
+        costCountByCurrency.merge(currency, 1, Integer::sum);
+    }
+
+    /** Subtracts one run's estimated cost, dropping the currency entry when the last contributor leaves. */
+    private void removeCostLocked(MoneyAmount estimated) {
+        if (estimated == null || estimated.amount() == null) {
+            return;
+        }
+        String currency = normalizeCurrency(estimated);
+        Integer prevCount = costCountByCurrency.get(currency);
+        if (prevCount == null || prevCount <= 1) {
+            costCountByCurrency.remove(currency);
+            costByCurrency.remove(currency);
+        } else {
+            costCountByCurrency.put(currency, prevCount - 1);
+            BigDecimal prevTotal = costByCurrency.get(currency);
+            costByCurrency.put(currency, prevTotal.subtract(estimated.amount()));
+        }
+    }
+
+    private static String normalizeCurrency(MoneyAmount estimated) {
+        String raw = estimated.currency();
+        return raw == null || raw.isBlank() ? "USD" : raw.strip().toUpperCase(Locale.ROOT);
     }
 
     /**
@@ -720,9 +875,14 @@ public final class InMemoryAgentStore implements AgentStore {
                 } else {
                     boolean[] deleted = {false};
                     sessions.compute(candidateKey, (ignored, state) -> {
-                        if (state != null && state.isEligibleForRetentionPurge(cutoff)) {
-                            deleted[0] = true;
-                            return null;
+                        if (state != null) {
+                            synchronized (state) {
+                                if (state.isEligibleForRetentionPurge(cutoff)) {
+                                    recordSessionRemoved(state);
+                                    deleted[0] = true;
+                                    return null;
+                                }
+                            }
                         }
                         return state;
                     });

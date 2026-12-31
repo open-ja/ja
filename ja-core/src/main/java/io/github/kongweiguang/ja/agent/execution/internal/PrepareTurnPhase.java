@@ -72,22 +72,12 @@ final class PrepareTurnPhase {
 
     /** Executes Phase 1 ({@link ExecutionPhase#PREPARE_TURN}). */
     void handle(RunSegmentContext segment) {
-        if (segment.isCancelled()) {
-            if (segment.isRuntimeShutdown()) {
-                finalizeRunPhase.exitForRuntimeShutdown(segment);
-                return;
-            }
-            finalizeRunPhase.transitionToFinalizeCancelled(segment);
+        if (finalizeRunPhase.exitIfCancelled(segment) || RunSupport.pauseIfRequested(deps, segment)) {
             return;
         }
-        if (RunSupport.pauseIfRequested(deps, segment)) {
-            return;
-        }
-        RunProfile activeProfile = null;
-        if (deps.profileResolver() != null) {
-            // A retryable registry failure escapes as a pause signal; permanent revocation fails closed.
-            activeProfile = RunSupport.refreshActiveAuthorization(deps, segment);
-        }
+        RunProfile activeProfile = deps.profileResolver() != null
+                ? RunSupport.refreshActiveAuthorization(deps, segment)
+                : null;
         segment.budgetTracker.checkDeadline(segment.currentActiveDuration());
         int turnIndex = segment.checkpoint.turnIndex();
         int turnLimit = RunSupport.effectiveMaxTurns(deps, segment);
@@ -95,38 +85,10 @@ final class PrepareTurnPhase {
             throw JaException.budgetExceeded("Run exceeded maximum turn limit: " + turnLimit);
         }
 
-        segment.preparePendingTurnMessages();
-        SessionReadView persistedView = deps.sessionStore().readActive(segment.runKey.sessionKey());
-        segment.session = persistedView.session();
-        SessionReadView planningView = augmentWithPendingMessages(persistedView, segment.pendingTurnMessages);
-
+        TurnPlanContext planCtx = preparePlanningContext(segment);
         RunProfileSnapshot profile = segment.checkpoint.profile();
-        ModelRef planningModel = segment.checkpoint.turn().model() != null
-                ? segment.checkpoint.turn().model()
-                : profile.defaultModel();
-        // RequestPlanner resolves provider capabilities, so authorization must precede that lookup.
-        RunSupport.verifyModelAuthorization(deps, segment, planningModel);
-        TurnContext turnContext = new TurnContext(
-                segment.runKey.sessionKey(),
-                segment.runKey,
-                turnIndex,
-                planningModel,
-                profile.thinkingLevel(),
-                Usage.ZERO,
-                segment.budgetTracker.snapshot(segment.currentActiveDuration()).consumedUsage(),
-                profile.profileId(),
-                null,
-                List.of(),
-                resolveTurnInputMessages(persistedView, segment.pendingTurnMessages));
-
-        RunEngine.TurnCatalogSnapshot turnCatalog = segment.ensureTurnCatalog();
-        if (segment.cachedContributions == null) {
-            segment.cachedContributions = deps.requestPlanner()
-                    .collectContributions(turnContext, segment.cancelToken, turnCatalog.contextContributors());
-        }
-
-        PlannedRequest planned =
-                planTurnRequest(segment, turnContext, planningView, turnCatalog, activeProfile);
+        PlannedRequest planned = planTurnRequest(
+                segment, planCtx.turnContext(), planCtx.planningView(), planCtx.turnCatalog(), activeProfile);
         if (segment.resolvedProfile.effectiveContextPolicy().autoEnabled()
                 && !segment.thresholdCompactionAttempted
                 && planned.estimatedUsage().exceedsTrigger()) {
@@ -139,9 +101,9 @@ final class PrepareTurnPhase {
             if (outcome.status() == CompactionStatus.CANCELLED || segment.isCancelled()) {
                 if (segment.isRuntimeShutdown()) {
                     finalizeRunPhase.exitForRuntimeShutdown(segment);
-                    return;
+                } else {
+                    finalizeRunPhase.transitionToFinalizeCancelled(segment);
                 }
-                finalizeRunPhase.transitionToFinalizeCancelled(segment);
                 return;
             }
             if (outcome.isApplied()) {
@@ -152,7 +114,7 @@ final class PrepareTurnPhase {
                 SessionReadView refreshedPlanning =
                         augmentWithPendingMessages(refreshed, segment.pendingTurnMessages);
                 planned = planTurnRequest(
-                        segment, turnContext, refreshedPlanning, turnCatalog, activeProfile);
+                        segment, planCtx.turnContext(), refreshedPlanning, planCtx.turnCatalog(), activeProfile);
             }
         }
 
@@ -170,20 +132,10 @@ final class PrepareTurnPhase {
                 planned.executableTools(),
                 false,
                 extractDeferredCandidateNames(planned.deferredCandidates()));
-        RunCheckpoint nextCheckpoint = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                ExecutionPhase.CALL_MODEL,
-                turnIndex,
-                segment.session.tipEntryId(),
-                null,
-                null,
-                profile,
-                nextTurn,
-                accounting,
-                segment.checkpoint.output(),
-                segment.checkpoint.queues(),
-                segment.checkpoint.discoveredTools());
+        RunCheckpoint nextCheckpoint = RunCommitSupport.nextCheckpoint(
+                segment, ExecutionPhase.CALL_MODEL, turnIndex, segment.session.tipEntryId(),
+                null, null, nextTurn, accounting, segment.checkpoint.output(),
+                segment.checkpoint.queues(), segment.checkpoint.discoveredTools());
         segment.commit(new RunCommit.AdvancePhase(
                 segment.runKey,
                 segment.run.revision(),
@@ -209,24 +161,34 @@ final class PrepareTurnPhase {
         if (segment.currentPlannedRequest != null) {
             return segment.currentPlannedRequest;
         }
+        RunProfile activeProfile = deps.profileResolver() != null
+                ? RunSupport.refreshActiveAuthorization(deps, segment)
+                : null;
+        TurnPlanContext planCtx = preparePlanningContext(segment);
+        PlannedRequest planned = planTurnRequest(
+                segment, planCtx.turnContext(), planCtx.planningView(), planCtx.turnCatalog(), activeProfile);
+        segment.currentPlannedRequest = planned;
+        syncActiveDeferredCandidates(segment, planned);
+        return planned;
+    }
+
+    /** Refreshes session view, verifies planning model authorization, and caches turn contributions. */
+    private TurnPlanContext preparePlanningContext(RunSegmentContext segment) {
         segment.preparePendingTurnMessages();
         SessionReadView persistedView = deps.sessionStore().readActive(segment.runKey.sessionKey());
         segment.session = persistedView.session();
         SessionReadView planningView = augmentWithPendingMessages(persistedView, segment.pendingTurnMessages);
         RunProfileSnapshot profile = segment.checkpoint.profile();
-        ModelRef model = segment.checkpoint.turn().model() != null
+        ModelRef planningModel = segment.checkpoint.turn().model() != null
                 ? segment.checkpoint.turn().model()
                 : profile.defaultModel();
-        RunProfile activeProfile = null;
-        if (deps.profileResolver() != null) {
-            activeProfile = RunSupport.refreshActiveAuthorization(deps, segment);
-        }
-        RunSupport.verifyModelAuthorization(deps, segment, model);
+        // RequestPlanner resolves provider capabilities, so authorization must precede that lookup.
+        RunSupport.verifyModelAuthorization(deps, segment, planningModel);
         TurnContext turnContext = new TurnContext(
                 segment.runKey.sessionKey(),
                 segment.runKey,
                 segment.checkpoint.turnIndex(),
-                model,
+                planningModel,
                 profile.thinkingLevel(),
                 Usage.ZERO,
                 segment.budgetTracker.snapshot(segment.currentActiveDuration()).consumedUsage(),
@@ -239,11 +201,7 @@ final class PrepareTurnPhase {
             segment.cachedContributions = deps.requestPlanner()
                     .collectContributions(turnContext, segment.cancelToken, turnCatalog.contextContributors());
         }
-        PlannedRequest planned =
-                planTurnRequest(segment, turnContext, planningView, turnCatalog, activeProfile);
-        segment.currentPlannedRequest = planned;
-        syncActiveDeferredCandidates(segment, planned);
-        return planned;
+        return new TurnPlanContext(turnContext, planningView, turnCatalog);
     }
 
     /**
@@ -371,20 +329,11 @@ final class PrepareTurnPhase {
                         currentTurn.deferredCandidateTools())
                 : currentTurn;
         RunAccounting accounting = segment.budgetTracker.snapshot(segment.currentActiveDuration());
-        RunCheckpoint nextCheckpoint = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                overflowRecovery ? ExecutionPhase.PREPARE_TURN : segment.checkpoint.phase(),
-                segment.checkpoint.turnIndex(),
-                entryId,
-                segment.checkpoint.assistantEntryId(),
-                segment.checkpoint.batchId(),
-                segment.checkpoint.profile(),
-                nextTurn,
-                accounting,
-                segment.checkpoint.output(),
-                segment.checkpoint.queues(),
-                segment.checkpoint.discoveredTools());
+        RunCheckpoint nextCheckpoint = RunCommitSupport.nextCheckpoint(
+                segment, overflowRecovery ? ExecutionPhase.PREPARE_TURN : segment.checkpoint.phase(),
+                segment.checkpoint.turnIndex(), entryId, segment.checkpoint.assistantEntryId(),
+                segment.checkpoint.batchId(), nextTurn, accounting, segment.checkpoint.output(),
+                segment.checkpoint.queues(), segment.checkpoint.discoveredTools());
         segment.commit(new RunCommit.CommitCompaction(
                 segment.runKey,
                 segment.run.revision(),
@@ -535,5 +484,11 @@ final class PrepareTurnPhase {
             names.add(candidate.name());
         }
         return Set.copyOf(names);
+    }
+
+    /** Prepared turn context, augmented planning view, and catalog snapshot for one turn. */
+    private record TurnPlanContext(
+            TurnContext turnContext, SessionReadView planningView,
+            RunEngine.TurnCatalogSnapshot turnCatalog) {
     }
 }

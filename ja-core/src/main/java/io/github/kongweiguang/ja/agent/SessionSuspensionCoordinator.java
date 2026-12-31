@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent;
 
-import io.github.kongweiguang.ja.agent.execution.internal.ExecutionSegment;
 import io.github.kongweiguang.ja.agent.execution.internal.RunEngine;
 import io.github.kongweiguang.ja.agent.governance.ExecutionAdmission;
 import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
@@ -19,6 +18,7 @@ import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.subrun.ChildRunHandle;
 import io.github.kongweiguang.ja.agent.subrun.ChildRunRequest;
+import io.github.kongweiguang.ja.agent.subrun.ChildRunResult;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionService;
@@ -81,8 +81,7 @@ final class SessionSuspensionCoordinator {
         session.deps.beginAdmission().run();
         try {
             if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting new child runs (draining or closing)");
+                throw SessionCoordinationSupport.notAcceptingWork("new child runs");
             }
             RunKey parentKey = RunKey.of(session.key, parentRunId);
             StoredRun parent = session.deps.runStore().findRun(parentKey)
@@ -183,7 +182,7 @@ final class SessionSuspensionCoordinator {
             try {
                 permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
             } catch (JaException closed) {
-                if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+                if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                     throw SessionLifecycleCoordinator.shutdownObservationError();
                 }
                 throw closed;
@@ -206,27 +205,12 @@ final class SessionSuspensionCoordinator {
                     effectiveMaxTokens,
                     effectiveTemperature);
             run.resolvedProfile(resolvedProfile);
-            run.fence(fence);
-            run.registerObservers();
-            ExecutionSegment segment = new ExecutionSegment(
-                    run, fence, permit, runPermit, traceContext);
-            boolean published;
-            synchronized (state.stateLock) {
-                published = state.tryPublishRunSegmentLocked(run, segment, permit, true);
-            }
-            if (!published) {
-                SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(run);
+            if (!SessionCoordinationSupport.publishAndDispatchSegment(
+                    session, state, run, fence, permit, runPermit, traceContext, true)) {
                 throw SessionLifecycleCoordinator.shutdownObservationError();
             }
             transferred = true;
-            session.resumeCoordinator.dispatchSegment(run, segment);
-            return run.result().thenApply(result -> new io.github.kongweiguang.ja.agent.subrun.ChildRunResult<>(
-                    runKey,
-                    result.state(),
-                    result.finalMessage() == null ? "" : result.finalMessage().text(),
-                    result.value(),
-                    result.usage(),
-                    result.failure()));
+            return childResultStage(runKey, run);
         } finally {
             if (!transferred) {
                 session.lifecycleCoordinator.closePermitsSafely(permit, runPermit);
@@ -244,20 +228,12 @@ final class SessionSuspensionCoordinator {
             CancellationTokenSource childCancellation) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(childCancellation, "childCancellation");
-        if (!session.key.equals(runKey.sessionKey())) {
-            throw JaException.invalidArgument("Child run key does not belong to this session");
-        }
+        SessionCoordinationSupport.requireRunBelongsToSession(session.key, runKey, "Child run key");
         StoredRun stored = session.deps.runStore().findRun(runKey)
                 .orElseThrow(() -> JaException.invalidArgument("Unknown child run: " + runKey.runId()));
         if (stored.state().isTerminal()) {
             AgentResult<T> result = session.deps.resultResolver().resolveStrict(stored, output);
-            return CompletableFuture.completedFuture(new io.github.kongweiguang.ja.agent.subrun.ChildRunResult<>(
-                    runKey,
-                    result.state(),
-                    result.finalMessage() == null ? "" : result.finalMessage().text(),
-                    result.value(),
-                    result.usage(),
-                    result.failure()));
+            return CompletableFuture.completedFuture(toChildRunResult(runKey, result));
         }
         if (stored.state() == RunState.OUTCOME_UNKNOWN) {
             throw JaException.runOutcomeUnknown(
@@ -304,15 +280,20 @@ final class SessionSuspensionCoordinator {
 
     /** Maps a typed or wildcard run result onto the child facade without losing its identity. */
     @SuppressWarnings("unchecked")
-    <T> CompletionStage<io.github.kongweiguang.ja.agent.subrun.ChildRunResult<T>> childResultStage(
+    <T> CompletionStage<ChildRunResult<T>> childResultStage(
             RunKey runKey, AgentRun<?> run) {
-        return run.result().thenApply(result -> new io.github.kongweiguang.ja.agent.subrun.ChildRunResult<>(
+        return run.result().thenApply(result -> toChildRunResult(runKey, (AgentResult<T>) result));
+    }
+
+    /** Converts a terminal {@link AgentResult} into the corresponding {@link ChildRunResult}. */
+    private static <T> ChildRunResult<T> toChildRunResult(RunKey runKey, AgentResult<T> result) {
+        return new ChildRunResult<>(
                 runKey,
                 result.state(),
                 result.finalMessage() == null ? "" : result.finalMessage().text(),
-                (T) result.value(),
+                result.value(),
                 result.usage(),
-                result.failure()));
+                result.failure());
     }
 
     /**
@@ -353,14 +334,7 @@ final class SessionSuspensionCoordinator {
                 AgentResult<T> resolved = output != null
                         ? session.deps.resultResolver().resolveStrict(stored, output)
                         : (AgentResult<T>) session.deps.resultResolver().resolveWithRegisteredContract(stored);
-                return CompletableFuture.completedFuture(
-                        new io.github.kongweiguang.ja.agent.subrun.ChildRunResult<>(
-                                childKey,
-                                resolved.state(),
-                                resolved.finalMessage() == null ? "" : resolved.finalMessage().text(),
-                                resolved.value(),
-                                resolved.usage(),
-                                resolved.failure()));
+                return CompletableFuture.completedFuture(toChildRunResult(childKey, resolved));
             }
             return CompletableFuture.failedFuture(
                     JaException.runAdmissionOutcomeUnknown(

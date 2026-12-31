@@ -260,7 +260,7 @@ final class RuntimeDeadlineScheduler {
         }
         String key = childWaitDeadlineKey(parentRun, itemId);
         long delayMillis = Math.max(0L, Duration.between(clock.instant(), deadline).toMillis());
-        armDeadlineTask(key, parentRun, itemId, deadline, delayMillis, 0);
+        armDeadlineTask(key, parentRun, itemId, deadline, delayMillis, 0, true);
     }
 
     /**
@@ -283,36 +283,6 @@ final class RuntimeDeadlineScheduler {
         }
     }
 
-    /** Schedules a bounded exponential-backoff retry after a transient child-wait deadline error. */
-    void retryChildWaitDeadline(
-            String key,
-            RunKey parentRun,
-            String itemId,
-            Instant deadline,
-            int errorAttempt,
-            RuntimeException error) {
-        if (lifecycle.isNotAccepting()) {
-            return;
-        }
-        if (errorAttempt >= MAX_DEADLINE_ERROR_RETRIES) {
-            LOGGER.warn(
-                    "Child-wait deadline expiry exhausted {} retries for {}: {}",
-                    MAX_DEADLINE_ERROR_RETRIES,
-                    parentRun,
-                    RuntimeLifecycleManager.safeMessage(error));
-            return;
-        }
-        long delayMillis = deadlineRetryDelayMillis(errorAttempt);
-        LOGGER.debug(
-                "Child-wait deadline expiry failed for {} (attempt {}/{}), retrying in {}ms: {}",
-                parentRun,
-                errorAttempt + 1,
-                MAX_DEADLINE_ERROR_RETRIES,
-                delayMillis,
-                RuntimeLifecycleManager.safeMessage(error));
-        armDeadlineTask(key, parentRun, itemId, deadline, delayMillis, errorAttempt + 1);
-    }
-
     /** Registers or refreshes one scheduled generic suspension deadline task under a stable timer key. */
     private ScheduledFuture<?> armGenericSuspensionDeadlineTask(
             String timerKey,
@@ -321,19 +291,50 @@ final class RuntimeDeadlineScheduler {
             Instant deadline,
             long delayMillis,
             int errorAttempt) {
+        return armDeadlineTask(timerKey, runKey, itemId, deadline, delayMillis, errorAttempt, false);
+    }
+
+    /** Schedules a bounded exponential-backoff retry after a transient child-wait deadline error. */
+    void retryChildWaitDeadline(
+            String key,
+            RunKey parentRun,
+            String itemId,
+            Instant deadline,
+            int errorAttempt,
+            RuntimeException error) {
+        retryDeadlineTask(key, parentRun, itemId, deadline, errorAttempt, error, true);
+    }
+
+    /**
+     * Registers or refreshes one scheduled deadline task when the runtime is open and no active
+     * task is already scheduled for {@code timerKey}, keeping scheduler rejection non-fatal.
+     */
+    private ScheduledFuture<?> armDeadlineTask(
+            String timerKey,
+            RunKey runKey,
+            String itemId,
+            Instant deadline,
+            long delayMillis,
+            int errorAttempt,
+            boolean childWait) {
+        if (lifecycle.isNotAccepting()) {
+            return null;
+        }
+        String label = childWait ? "child-wait deadline" : "suspension deadline";
         return scheduledDeadlines.compute(timerKey, (ignored, existing) -> {
             if (lifecycle.isNotAccepting() || (existing != null && !existing.isDone())) {
                 return existing;
             }
             try {
                 return deadlineScheduler.schedule(
-                        () -> fireGenericSuspensionDeadline(
-                                timerKey, runKey, itemId, deadline, errorAttempt),
+                        () -> fireDeadlineTask(
+                                timerKey, runKey, itemId, deadline, errorAttempt, childWait),
                         Math.max(0L, delayMillis),
                         TimeUnit.MILLISECONDS);
             } catch (RuntimeException error) {
                 LOGGER.debug(
-                        "Unable to schedule suspension deadline for {}: {}",
+                        "Unable to schedule {} for {}: {}",
+                        label,
                         runKey,
                         RuntimeLifecycleManager.safeMessage(error));
                 return null;
@@ -341,13 +342,22 @@ final class RuntimeDeadlineScheduler {
         });
     }
 
-    /** Expires one in-instance pending approval/input item when its scheduled deadline arrives. */
-    private void fireGenericSuspensionDeadline(
-            String timerKey, RunKey runKey, String itemId, Instant deadline, int errorAttempt) {
+    /**
+     * Expires one overdue suspension item, rescheduling briefly on early timer wakeup and
+     * re-arming bounded backoff retries on transient store errors so runs are not stranded.
+     */
+    private void fireDeadlineTask(
+            String timerKey,
+            RunKey runKey,
+            String itemId,
+            Instant deadline,
+            int errorAttempt,
+            boolean childWait) {
         scheduledDeadlines.remove(timerKey);
         if (lifecycle.isNotAccepting()) {
             return;
         }
+        String label = childWait ? "Child-wait deadline" : "In-instance suspension deadline";
         try {
             Optional<SuspensionBatch> openOpt = store.findOpen(runKey);
             if (openOpt.isEmpty() || openOpt.get().state() != SuspensionState.OPEN) {
@@ -356,26 +366,33 @@ final class RuntimeDeadlineScheduler {
             boolean stillPending = openOpt.get().items().stream()
                     .anyMatch(item -> item.itemId().equals(itemId) && item.state() == ItemState.PENDING);
             if (!stillPending) {
+                if (childWait) {
+                    reevaluateOpenChildWaitsAfterDeadline(runKey);
+                }
                 return;
             }
             Instant now = clock.instant();
             if (now.isBefore(deadline)) {
                 long remainingMillis = Math.max(
                         MIN_DEADLINE_RETRY_MILLIS, Duration.between(now, deadline).toMillis());
-                armGenericSuspensionDeadlineTask(
-                        timerKey, runKey, itemId, deadline, remainingMillis, 0);
+                armDeadlineTask(timerKey, runKey, itemId, deadline, remainingMillis, 0, childWait);
                 return;
             }
             suspensionService.expireOpenForRun(runKey, now);
+            if (childWait) {
+                reevaluateOpenChildWaitsAfterDeadline(runKey);
+            }
         } catch (SessionNotFoundException notFound) {
             LOGGER.debug(
-                    "In-instance suspension deadline skipped because run/session is missing for {}: {}",
+                    "{} skipped because run/session is missing for {}: {}",
+                    label,
                     runKey,
                     RuntimeLifecycleManager.safeMessage(notFound));
         } catch (SessionConflictException conflict) {
             if (isItemStillPending(runKey, itemId)) {
-                retryGenericSuspensionDeadline(
-                        timerKey, runKey, itemId, deadline, errorAttempt, conflict);
+                retryDeadlineTask(timerKey, runKey, itemId, deadline, errorAttempt, conflict, childWait);
+            } else if (childWait) {
+                reevaluateOpenChildWaitsAfterDeadline(runKey);
             }
         } catch (RuntimeException error) {
             if (lifecycle.isNotAccepting()) {
@@ -384,26 +401,34 @@ final class RuntimeDeadlineScheduler {
             if (error instanceof JaException ja
                     && ja.errorCode() == JaErrorCode.SUSPENSION_CONFLICT
                     && !isItemStillPending(runKey, itemId)) {
+                if (childWait) {
+                    reevaluateOpenChildWaitsAfterDeadline(runKey);
+                }
                 return;
             }
-            retryGenericSuspensionDeadline(timerKey, runKey, itemId, deadline, errorAttempt, error);
+            retryDeadlineTask(timerKey, runKey, itemId, deadline, errorAttempt, error, childWait);
         }
     }
 
-    /** Schedules bounded exponential-backoff retry after a generic suspension deadline callback error. */
-    private void retryGenericSuspensionDeadline(
+    /** Schedules bounded exponential-backoff retry after a transient deadline callback error. */
+    private void retryDeadlineTask(
             String timerKey,
             RunKey runKey,
             String itemId,
             Instant deadline,
             int errorAttempt,
-            RuntimeException error) {
+            RuntimeException error,
+            boolean childWait) {
         if (lifecycle.isNotAccepting()) {
             return;
         }
+        String label = childWait
+                ? "Child-wait deadline expiry"
+                : "In-instance suspension deadline";
         if (errorAttempt >= MAX_DEADLINE_ERROR_RETRIES) {
             LOGGER.warn(
-                    "In-instance suspension deadline expiry exhausted {} retries for {}: {}",
+                    "{} exhausted {} retries for {}: {}",
+                    label,
                     MAX_DEADLINE_ERROR_RETRIES,
                     runKey,
                     RuntimeLifecycleManager.safeMessage(error));
@@ -411,102 +436,14 @@ final class RuntimeDeadlineScheduler {
         }
         long delayMillis = deadlineRetryDelayMillis(errorAttempt);
         LOGGER.debug(
-                "In-instance suspension deadline failed for {} (attempt {}/{}), retrying in {}ms: {}",
+                "{} failed for {} (attempt {}/{}), retrying in {}ms: {}",
+                label,
                 runKey,
                 errorAttempt + 1,
                 MAX_DEADLINE_ERROR_RETRIES,
                 delayMillis,
                 RuntimeLifecycleManager.safeMessage(error));
-        armGenericSuspensionDeadlineTask(
-                timerKey, runKey, itemId, deadline, delayMillis, errorAttempt + 1);
-    }
-
-    /**
-     * Registers a one-shot deadline task when the runtime is open and no active task is already
-     * scheduled for {@code key}, keeping scheduler rejection non-fatal during shutdown.
-     */
-    private void armDeadlineTask(
-            String key,
-            RunKey parentRun,
-            String itemId,
-            Instant deadline,
-            long delayMillis,
-            int errorAttempt) {
-        if (lifecycle.isNotAccepting()) {
-            return;
-        }
-        scheduledDeadlines.compute(key, (ignored, existing) -> {
-            if (lifecycle.isNotAccepting() || (existing != null && !existing.isDone())) {
-                return existing;
-            }
-            try {
-                return deadlineScheduler.schedule(
-                        () -> fireChildWaitDeadline(key, parentRun, itemId, deadline, errorAttempt),
-                        Math.max(0L, delayMillis),
-                        TimeUnit.MILLISECONDS);
-            } catch (RuntimeException error) {
-                LOGGER.debug(
-                        "Unable to schedule child-wait deadline for {}: {}",
-                        parentRun,
-                        RuntimeLifecycleManager.safeMessage(error));
-                return null;
-            }
-        });
-    }
-
-    /**
-     * Expires overdue items for {@code parentRun}, rescheduling briefly on early timer wakeup and
-     * re-arming bounded backoff retries on transient store errors so runs are not stranded.
-     */
-    private void fireChildWaitDeadline(
-            String key, RunKey parentRun, String itemId, Instant deadline, int errorAttempt) {
-        scheduledDeadlines.remove(key);
-        if (lifecycle.isNotAccepting()) {
-            return;
-        }
-        try {
-            Optional<SuspensionBatch> openOpt = store.findOpen(parentRun);
-            if (openOpt.isEmpty() || openOpt.get().state() != SuspensionState.OPEN) {
-                return;
-            }
-            boolean stillPending = openOpt.get().items().stream()
-                    .anyMatch(item -> item.itemId().equals(itemId) && item.state() == ItemState.PENDING);
-            if (!stillPending) {
-                reevaluateOpenChildWaitsAfterDeadline(parentRun);
-                return;
-            }
-            Instant now = clock.instant();
-            if (now.isBefore(deadline)) {
-                long remainingMillis = Math.max(
-                        MIN_DEADLINE_RETRY_MILLIS, Duration.between(now, deadline).toMillis());
-                armDeadlineTask(key, parentRun, itemId, deadline, remainingMillis, 0);
-                return;
-            }
-            suspensionService.expireOpenForRun(parentRun, now);
-            reevaluateOpenChildWaitsAfterDeadline(parentRun);
-        } catch (SessionNotFoundException notFound) {
-            LOGGER.debug(
-                    "Child-wait deadline skipped because run/session is missing for {}: {}",
-                    parentRun,
-                    RuntimeLifecycleManager.safeMessage(notFound));
-        } catch (SessionConflictException conflict) {
-            if (isItemStillPending(parentRun, itemId)) {
-                retryChildWaitDeadline(key, parentRun, itemId, deadline, errorAttempt, conflict);
-            } else {
-                reevaluateOpenChildWaitsAfterDeadline(parentRun);
-            }
-        } catch (RuntimeException error) {
-            if (lifecycle.isNotAccepting()) {
-                return;
-            }
-            if (error instanceof JaException ja
-                    && ja.errorCode() == JaErrorCode.SUSPENSION_CONFLICT
-                    && !isItemStillPending(parentRun, itemId)) {
-                reevaluateOpenChildWaitsAfterDeadline(parentRun);
-                return;
-            }
-            retryChildWaitDeadline(key, parentRun, itemId, deadline, errorAttempt, error);
-        }
+        armDeadlineTask(timerKey, runKey, itemId, deadline, delayMillis, errorAttempt + 1, childWait);
     }
 
     /** Re-evaluates any remaining open {@code CHILD_WAIT} items after a deadline callback finishes. */
@@ -549,8 +486,7 @@ final class RuntimeDeadlineScheduler {
 
     /** Computes capped exponential backoff for transient deadline retry attempts. */
     private static long deadlineRetryDelayMillis(int errorAttempt) {
-        int shift = Math.min(Math.max(errorAttempt, 0), 5);
-        long delay = DEADLINE_ERROR_RETRY_BASE_MILLIS << shift;
-        return Math.min(DEADLINE_ERROR_RETRY_MAX_MILLIS, delay);
+        return SessionCoordinationSupport.backoffDelayMillis(
+                DEADLINE_ERROR_RETRY_BASE_MILLIS, DEADLINE_ERROR_RETRY_MAX_MILLIS, errorAttempt);
     }
 }

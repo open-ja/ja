@@ -17,7 +17,6 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
 import java.util.ArrayList;
@@ -29,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -121,35 +121,58 @@ final class SessionObserverRegistry {
         StoredRun stored = storedOpt.get();
         OutputContract<?> contract = session.profileSupport.resolveRegisteredContract(stored);
         if (stored.state().isTerminal()) {
-            DefaultAgentRun<?> restored = restoredTerminalRun(stored, contract);
-            return Optional.of(restored);
+            return Optional.of(restoredTerminalRun(stored, contract));
         }
-        DefaultAgentRun<?> snapshot;
+        return Optional.of(resolveOrRegisterNonTerminal(stored, contract, true));
+    }
+
+    /**
+     * Returns an existing live/suspended/reconcilable handle (or cached terminal handle when
+     * requested), otherwise registers a store-restored snapshot for reconciliation and settles it
+     * immediately with {@code C0409} if shutdown has already begun.
+     */
+    @SuppressWarnings("unchecked")
+    <T> DefaultAgentRun<T> resolveOrRegisterNonTerminal(
+            StoredRun stored, OutputContract<T> contract, boolean checkTerminalCache) {
+        DefaultAgentRun<T> snapshot;
         boolean settleForShutdown = false;
         synchronized (stateLock) {
-            DefaultAgentRun<?> existing = liveOrSuspendedLocked(runId);
+            DefaultAgentRun<?> existing = liveOrSuspendedLocked(stored.runId());
             if (existing != null) {
-                return Optional.of(existing);
+                return (DefaultAgentRun<T>) existing;
             }
-            DefaultAgentRun<?> cached = terminalCache.get(runId);
-            if (cached != null) {
-                return Optional.of(cached);
+            if (checkTerminalCache) {
+                DefaultAgentRun<?> cached = terminalCache.get(stored.runId());
+                if (cached != null) {
+                    return (DefaultAgentRun<T>) cached;
+                }
             }
-            snapshot = DefaultAgentRun.restoredSnapshot(
-                    stored, contract, session.deps.liveEventChannel(), session.deps.streamEpoch(), session.deps.clock(), session.abortCoordinator::abortHandle);
-            snapshot.commandHandler(session.commandHandler);
-            wireLiveSequence(snapshot);
+            snapshot = wireRestoredSnapshot(stored, contract);
             if (closingOrClosed || session.lifecycle.isClosed()) {
                 settleForShutdown = true;
             } else {
-                reconcilableRunsById.put(runId, snapshot);
+                reconcilableRunsById.put(stored.runId(), snapshot);
                 registerObserverLocked(snapshot);
             }
         }
         if (settleForShutdown) {
             snapshot.failObservation(SessionLifecycleCoordinator.shutdownObservationError());
         }
-        return Optional.of(snapshot);
+        return snapshot;
+    }
+
+    /** Creates a non-terminal restored snapshot wired to this session's command handler and live sequence. */
+    <T> DefaultAgentRun<T> wireRestoredSnapshot(StoredRun stored, OutputContract<T> contract) {
+        DefaultAgentRun<T> snapshot = DefaultAgentRun.restoredSnapshot(
+                stored,
+                contract,
+                session.deps.liveEventChannel(),
+                session.deps.streamEpoch(),
+                session.deps.clock(),
+                session.abortCoordinator::abortHandle);
+        snapshot.commandHandler(session.commandHandler);
+        wireLiveSequence(snapshot);
+        return snapshot;
     }
 
     /** Reconstructs a terminal run handle with restored {@code finalMessage} and decoded DTO. */
@@ -175,7 +198,7 @@ final class SessionObserverRegistry {
             ExecutionSegment segment,
             SessionLifecycle.SessionPermit permit,
             boolean registerObserver) {
-        if (closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+        if (SessionCoordinationSupport.isClosingOrClosedLocked(session, this)) {
             return false;
         }
         activeRun = run;
@@ -213,19 +236,7 @@ final class SessionObserverRegistry {
         String safeReason = SessionAbortCoordinator.normalizeAbortReason(reason);
         List<DefaultAgentRun<?>> targets;
         synchronized (stateLock) {
-            targets = new ArrayList<>(2);
-            DefaultAgentRun<?> live = liveOrSuspendedLocked(runId);
-            if (live != null) {
-                targets.add(live);
-            }
-            List<DefaultAgentRun<?>> observers = observersByRunId.get(runId);
-            if (observers != null) {
-                for (DefaultAgentRun<?> observer : observers) {
-                    if (!containsIdentity(targets, observer)) {
-                        targets.add(observer);
-                    }
-                }
-            }
+            targets = collectHandlesForRunLocked(runId, null);
         }
         for (DefaultAgentRun<?> target : targets) {
             target.markShutdownRequested();
@@ -251,14 +262,93 @@ final class SessionObserverRegistry {
 
     /** Returns whether any active, suspended, reconcilable, or observer handle tracks {@code runId}. */
     boolean hasTrackedHandleLocked(String runId) {
-        if (activeRun != null && activeRun.runId().equals(runId)) {
-            return true;
+        return findHandleMatchingLocked(runId, ignored -> true) != null;
+    }
+
+    /** Returns the first tracked handle for {@code runId} satisfying {@code predicate}, or {@code null}. */
+    DefaultAgentRun<?> findHandleMatchingLocked(
+            String runId, Predicate<DefaultAgentRun<?>> predicate) {
+        if (activeRun != null && activeRun.runId().equals(runId) && predicate.test(activeRun)) {
+            return activeRun;
         }
-        if (suspendedRunsById.containsKey(runId) || reconcilableRunsById.containsKey(runId)) {
-            return true;
+        DefaultAgentRun<?> suspended = suspendedRunsById.get(runId);
+        if (suspended != null && predicate.test(suspended)) {
+            return suspended;
+        }
+        DefaultAgentRun<?> reconcilable = reconcilableRunsById.get(runId);
+        if (reconcilable != null && predicate.test(reconcilable)) {
+            return reconcilable;
         }
         List<DefaultAgentRun<?>> registered = observersByRunId.get(runId);
-        return registered != null && !registered.isEmpty();
+        if (registered != null) {
+            for (DefaultAgentRun<?> observer : registered) {
+                if (predicate.test(observer)) {
+                    return observer;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Collects identity-deduplicated handles tracked for {@code runId} (optionally filtered by {@code filterKey}). */
+    List<DefaultAgentRun<?>> collectHandlesForRunLocked(String runId, RunKey filterKey) {
+        List<DefaultAgentRun<?>> collected = new ArrayList<>(2);
+        addIfMatching(collected, activeRun, runId, filterKey);
+        addIfMatching(collected, suspendedRunsById.get(runId), runId, filterKey);
+        addIfMatching(collected, reconcilableRunsById.get(runId), runId, filterKey);
+        List<DefaultAgentRun<?>> observers = observersByRunId.get(runId);
+        if (observers != null) {
+            for (DefaultAgentRun<?> observer : observers) {
+                addIfMatching(collected, observer, runId, filterKey);
+            }
+        }
+        return collected;
+    }
+
+    /** Adds {@code candidate} to {@code target} when non-null, matching filters, and not yet present by identity. */
+    static void addUniqueIdentity(List<DefaultAgentRun<?>> target, DefaultAgentRun<?> candidate) {
+        if (candidate != null && !containsIdentity(target, candidate)) {
+            target.add(candidate);
+        }
+    }
+
+    private static void addIfMatching(
+            List<DefaultAgentRun<?>> target,
+            DefaultAgentRun<?> candidate,
+            String runId,
+            RunKey filterKey) {
+        if (candidate != null
+                && candidate.runId().equals(runId)
+                && (filterKey == null || candidate.runKey().equals(filterKey))) {
+            addUniqueIdentity(target, candidate);
+        }
+    }
+
+    /** Removes a single handle identity from suspended, reconcilable, and observer maps. */
+    void removeRunHandleLocked(DefaultAgentRun<?> run) {
+        String runId = run.runId();
+        if (suspendedRunsById.get(runId) == run) {
+            suspendedRunsById.remove(runId);
+        }
+        if (reconcilableRunsById.get(runId) == run) {
+            reconcilableRunsById.remove(runId);
+        }
+        List<DefaultAgentRun<?>> registered = observersByRunId.get(runId);
+        if (registered != null) {
+            registered.removeIf(observer -> observer == run);
+            if (registered.isEmpty()) {
+                observersByRunId.remove(runId);
+            }
+        }
+    }
+
+    /** Clears auxiliary per-run coordination maps once no active owner remains. */
+    void clearRunTrackingMapsLocked(String runId) {
+        pendingSignals.remove(runId);
+        pendingAbortReasons.remove(runId);
+        initFailureRetryCounts.remove(runId);
+        carriedCompactionAccounting.remove(runId);
+        latestPublishedSegmentByRunId.remove(runId);
     }
 
     /** Creates a live typed run handle wired to session queues, tool catalog, prompt framing, and callbacks. */
@@ -412,9 +502,7 @@ final class SessionObserverRegistry {
         }
         List<DefaultAgentRun<?>> observers =
                 observersByRunId.computeIfAbsent(run.runId(), ignored -> new ArrayList<>(2));
-        if (!containsIdentity(observers, run)) {
-            observers.add(run);
-        }
+        addUniqueIdentity(observers, run);
     }
 
     /**
@@ -441,23 +529,15 @@ final class SessionObserverRegistry {
             carriedCompactionAccounting.remove(runId);
             latestPublishedSegmentByRunId.remove(runId);
         }
-        if (primary != null) {
-            drained.add(primary);
+        addUniqueIdentity(drained, primary);
+        if (activeRun != null && activeRun.runId().equals(runId)) {
+            addUniqueIdentity(drained, activeRun);
         }
-        if (activeRun != null && activeRun.runId().equals(runId) && !containsIdentity(drained, activeRun)) {
-            drained.add(activeRun);
-        }
-        if (suspended != null && !containsIdentity(drained, suspended)) {
-            drained.add(suspended);
-        }
-        if (reconcilable != null && !containsIdentity(drained, reconcilable)) {
-            drained.add(reconcilable);
-        }
+        addUniqueIdentity(drained, suspended);
+        addUniqueIdentity(drained, reconcilable);
         if (registered != null) {
             for (DefaultAgentRun<?> observer : registered) {
-                if (!containsIdentity(drained, observer)) {
-                    drained.add(observer);
-                }
+                addUniqueIdentity(drained, observer);
             }
         }
         if (cacheTerminal && !drained.isEmpty()) {
@@ -474,7 +554,7 @@ final class SessionObserverRegistry {
      */
     boolean deferUntilSegmentExit(RunKey runKey, Runnable completion) {
         ExecutionSegment segment;
-        List<DefaultAgentRun<?>> pendingHandles = new ArrayList<>();
+        List<DefaultAgentRun<?>> pendingHandles = List.of();
         synchronized (stateLock) {
             segment = activeRun != null
                             && activeRun.runKey().equals(runKey)
@@ -482,35 +562,19 @@ final class SessionObserverRegistry {
                     ? activeSegment
                     : null;
             if (segment != null) {
-                if (activeRun != null && activeRun.runKey().equals(runKey)) {
-                    pendingHandles.add(activeRun);
-                }
-                DefaultAgentRun<?> suspended = suspendedRunsById.get(runKey.runId());
-                if (suspended != null && suspended.runKey().equals(runKey)
-                        && !containsIdentity(pendingHandles, suspended)) {
-                    pendingHandles.add(suspended);
-                }
-                DefaultAgentRun<?> reconcilable = reconcilableRunsById.get(runKey.runId());
-                if (reconcilable != null && reconcilable.runKey().equals(runKey)
-                        && !containsIdentity(pendingHandles, reconcilable)) {
-                    pendingHandles.add(reconcilable);
-                }
-                for (DefaultAgentRun<?> observer : observersByRunId.getOrDefault(runKey.runId(), List.of())) {
-                    if (observer.runKey().equals(runKey) && !containsIdentity(pendingHandles, observer)) {
-                        pendingHandles.add(observer);
-                    }
-                }
+                pendingHandles = collectHandlesForRunLocked(runKey.runId(), runKey);
                 pendingHandles.forEach(DefaultAgentRun::markTerminalPublicationPending);
             }
         }
         if (segment == null) {
             return false;
         }
+        List<DefaultAgentRun<?>> handlesToClear = pendingHandles;
         segment.afterExit(() -> {
             try {
                 completion.run();
             } finally {
-                pendingHandles.forEach(DefaultAgentRun::clearTerminalPublicationPending);
+                handlesToClear.forEach(DefaultAgentRun::clearTerminalPublicationPending);
             }
         });
         return true;
@@ -578,16 +642,36 @@ final class SessionObserverRegistry {
      */
     void completeAllObserversFromStored(
             StoredRun stored, AgentResult<?> fallbackResult, DefaultAgentRun<?> primary) {
-        RunKey runKey = stored.key();
+        completeAllObserversFromStoredInternal(stored.key(), stored, fallbackResult, primary, true);
+    }
+
+    /**
+     * Completes all local observers for {@code runKey} without publishing to the live channel
+     * because a peer runtime already committed and published the authoritative terminal event.
+     */
+    void completeAllObserversSilently(
+            RunKey runKey, StoredRun stored, AgentResult<?> fallbackResult) {
+        completeAllObserversFromStoredInternal(runKey, stored, fallbackResult, null, false);
+    }
+
+    /** Shared per-observer terminal decoding and cache settlement for stored terminal completions. */
+    private void completeAllObserversFromStoredInternal(
+            RunKey runKey,
+            StoredRun stored,
+            AgentResult<?> fallbackResult,
+            DefaultAgentRun<?> primary,
+            boolean publishLive) {
         if (deferUntilSegmentExit(
-                runKey, () -> completeAllObserversFromStored(stored, fallbackResult, primary))) {
+                runKey,
+                () -> completeAllObserversFromStoredInternal(
+                        runKey, stored, fallbackResult, primary, publishLive))) {
             return;
         }
         List<DefaultAgentRun<?>> observers;
         synchronized (stateLock) {
             observers = drainObserversLocked(runKey.runId(), primary, false);
         }
-        boolean publishedLive = false;
+        boolean publishedLive = !publishLive;
         DefaultAgentRun<?> cachedTerminal = null;
         for (DefaultAgentRun<?> observer : observers) {
             try {
@@ -600,42 +684,6 @@ final class SessionObserverRegistry {
                 } else {
                     observer.completeSilently(resolved);
                 }
-                if (cachedTerminal == null && observer.terminalResult() != null) {
-                    cachedTerminal = observer;
-                }
-            } catch (RuntimeException decodeError) {
-                observer.failObservation(decodeError);
-            }
-        }
-        if (cachedTerminal != null) {
-            synchronized (stateLock) {
-                cacheTerminalLocked(cachedTerminal);
-            }
-        }
-        session.deps.executionAdmission().releaseRun(runKey);
-        session.deps.liveSequenceReleaser().accept(runKey);
-    }
-
-    /**
-     * Completes all local observers for {@code runKey} without publishing to the live channel
-     * because a peer runtime already committed and published the authoritative terminal event.
-     */
-    void completeAllObserversSilently(
-            RunKey runKey, StoredRun stored, AgentResult<?> fallbackResult) {
-        if (deferUntilSegmentExit(
-                runKey, () -> completeAllObserversSilently(runKey, stored, fallbackResult))) {
-            return;
-        }
-        List<DefaultAgentRun<?>> observers;
-        synchronized (stateLock) {
-            observers = drainObserversLocked(runKey.runId(), null, false);
-        }
-        DefaultAgentRun<?> cachedTerminal = null;
-        for (DefaultAgentRun<?> observer : observers) {
-            try {
-                AgentResult<?> resolved =
-                        resolveTerminalResultForObserver(stored, fallbackResult, observer);
-                observer.completeSilently(resolved);
                 if (cachedTerminal == null && observer.terminalResult() != null) {
                     cachedTerminal = observer;
                 }
@@ -730,8 +778,7 @@ final class SessionObserverRegistry {
             LOGGER.debug(
                     "Failed fallback live event publish for run {}: {}",
                     runKey.runId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(error));
         } finally {
             if (event instanceof AgentEvent.RunCompleted
                     || event instanceof AgentEvent.RunFailed

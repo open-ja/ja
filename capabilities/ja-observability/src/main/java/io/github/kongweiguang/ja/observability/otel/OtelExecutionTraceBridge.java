@@ -93,7 +93,7 @@ public final class OtelExecutionTraceBridge implements ExecutionTraceBridge {
             Map<String, String> carrier = new LinkedHashMap<>();
             resolvePropagator().inject(Context.current(), carrier, MAP_SETTER);
             return toTraceContext(carrier, Map.of());
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to capture OpenTelemetry trace context", failure);
             return TraceContext.empty();
         }
@@ -117,7 +117,7 @@ public final class OtelExecutionTraceBridge implements ExecutionTraceBridge {
             Context extracted = resolvePropagator().extract(base, carrier, CASE_INSENSITIVE_GETTER);
             Scope scope = extracted.makeCurrent();
             return () -> closeQuietly(scope);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to activate OpenTelemetry trace context", failure);
             return TraceScope.NOOP;
         }
@@ -146,7 +146,7 @@ public final class OtelExecutionTraceBridge implements ExecutionTraceBridge {
             }
             propagator.inject(extracted, outbound, MAP_SETTER);
             return outbound.isEmpty() ? Map.of() : Map.copyOf(outbound);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to inject OpenTelemetry trace headers", failure);
             return Map.of();
         }
@@ -167,7 +167,7 @@ public final class OtelExecutionTraceBridge implements ExecutionTraceBridge {
             Map<String, String> normalized = new LinkedHashMap<>();
             propagator.inject(extracted, normalized, MAP_SETTER);
             return toTraceContext(normalized, Map.of());
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to extract OpenTelemetry trace headers", failure);
             return TraceContext.empty();
         }
@@ -226,7 +226,7 @@ public final class OtelExecutionTraceBridge implements ExecutionTraceBridge {
         }
         try {
             scope.close();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to close OpenTelemetry context scope", failure);
         }
     }

@@ -23,7 +23,6 @@ import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
-import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
@@ -36,9 +35,6 @@ import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.model.Usage;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -76,14 +72,8 @@ final class SessionAbortCoordinator {
         }
         Optional<StoredRun> stored = session.deps.runStore().findRun(RunKey.of(session.key, runId));
         if (stored.isPresent() && !stored.get().state().isTerminal()) {
-            DefaultAgentRun<?> restored = DefaultAgentRun.restoredSnapshot(
-                    stored.get(),
-                    session.profileSupport.resolveRegisteredContract(stored.get()),
-                    session.deps.liveEventChannel(),
-                    session.deps.streamEpoch(),
-                    session.deps.clock(),
-                    this::abortHandle);
-            state.wireLiveSequence(restored);
+            DefaultAgentRun<?> restored = state.wireRestoredSnapshot(
+                    stored.get(), session.profileSupport.resolveRegisteredContract(stored.get()));
             abortHandle(restored, reason);
         }
     }
@@ -99,12 +89,9 @@ final class SessionAbortCoordinator {
             return;
         }
         if (run.state() == RunState.OUTCOME_UNKNOWN) {
-            throw JaException.runOutcomeUnknown(
-                    "Cannot abort a run in OUTCOME_UNKNOWN; resolve it via "
-                            + "resolveUnknownOutcome(TERMINATE_RUN)");
+            throw SessionCoordinationSupport.abortOutcomeUnknownException();
         }
-        String safeReason = SensitiveDataSanitizer.sanitizeDiagnostic(
-                normalizeAbortReason(reason), AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String safeReason = SessionCoordinationSupport.safeDiagnostic(normalizeAbortReason(reason));
         commitDurableAbort(run, safeReason, true);
     }
 
@@ -157,30 +144,15 @@ final class SessionAbortCoordinator {
                 }
                 return;
             }
-            if (cancelResult.state() == RunState.OUTCOME_UNKNOWN) {
-                transitionHandleToOutcomeUnknown(run);
-                throw JaException.runOutcomeUnknown(
-                        "Cannot abort a run in OUTCOME_UNKNOWN; resolve it via "
-                                + "resolveUnknownOutcome(TERMINATE_RUN)");
-            }
+            throwIfOutcomeUnknown(run, cancelResult.state());
         } catch (JaException error) {
             if (error.errorCode() == JaErrorCode.RUN_OUTCOME_UNKNOWN) {
                 throw error;
             }
-            LOGGER.warn(
-                    "Failed to record cancel intent for run {} in session {}: {}",
-                    run.runId(),
-                    session.sessionId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+            logAbortWarning("record cancel intent for", run, error);
             throw error;
         } catch (RuntimeException error) {
-            LOGGER.warn(
-                    "Failed to record cancel intent for run {} in session {}: {}",
-                    run.runId(),
-                    session.sessionId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+            logAbortWarning("record cancel intent for", run, error);
             throw error;
         }
         if (skipIfLocallyActive && cancelLocallyActiveRun(runKey, safeReason)) {
@@ -204,17 +176,11 @@ final class SessionAbortCoordinator {
                     completeFromStoredTerminal(run, stored, safeReason);
                     return;
                 }
-                if (stored.state() == RunState.OUTCOME_UNKNOWN) {
-                    transitionHandleToOutcomeUnknown(run);
-                    throw JaException.runOutcomeUnknown(
-                            "Cannot abort a run in OUTCOME_UNKNOWN; resolve it via "
-                                    + "resolveUnknownOutcome(TERMINATE_RUN)");
-                }
+                throwIfOutcomeUnknown(run, stored.state());
                 Instant now = session.deps.clock().instant();
                 ExecutionFence storedFence = stored.fence();
-                if (storedFence != null
-                        && !session.deps.instanceId().equals(storedFence.ownerId())
-                        && !storedFence.isExpiredAt(now)) {
+                if (SessionCoordinationSupport.isForeignLiveFence(
+                        storedFence, session.deps.instanceId(), now)) {
                     // Durable CancellationIntent is already persisted above; never steal another
                     // node's live lease. Its SegmentLease observes CANCEL_REQUESTED and cleans up.
                     return;
@@ -248,12 +214,7 @@ final class SessionAbortCoordinator {
                         completeFromStoredTerminal(run, stored, safeReason);
                         return;
                     }
-                    if (stored.state() == RunState.OUTCOME_UNKNOWN) {
-                        transitionHandleToOutcomeUnknown(run);
-                        throw JaException.runOutcomeUnknown(
-                                "Cannot abort a run in OUTCOME_UNKNOWN; resolve it via "
-                                        + "resolveUnknownOutcome(TERMINATE_RUN)");
-                    }
+                    throwIfOutcomeUnknown(run, stored.state());
                 }
                 try {
                     String tipEntryId = session.profileSupport.snapshot().tipEntryId();
@@ -365,15 +326,10 @@ final class SessionAbortCoordinator {
                                     "user:abort",
                                     cancelOpKey))));
                     run.onCommittedEvents(finishCommit.appendedEvents());
-                    AgentResult<Object> result = new AgentResult<>(
+                    AgentResult<Object> result = SessionCoordinationSupport.failureResult(
                             runKey,
                             RunState.CANCELLED,
-                            null,
-                            null,
-                            finalAccounting.consumedUsage(),
                             finalAccounting,
-                            finalAccounting.turnCount(),
-                            finalAccounting.activeDuration(),
                             JaException.cancelled(safeReason),
                             safeReason);
                     state.completeAllObservers(runKey, result, run, finishCommit.appendedEvents());
@@ -401,8 +357,7 @@ final class SessionAbortCoordinator {
                                 "Abort exhausted CAS retries for run {} in session {}: {}",
                                 run.runId(),
                                 session.sessionId(),
-                                SensitiveDataSanitizer.sanitizeDiagnostic(
-                                        SessionLifecycleCoordinator.extractMessage(conflict), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                                SessionCoordinationSupport.safeError(conflict));
                     }
                 }
             }
@@ -410,20 +365,26 @@ final class SessionAbortCoordinator {
             if (error.errorCode() == JaErrorCode.RUN_OUTCOME_UNKNOWN) {
                 throw error;
             }
-            LOGGER.warn(
-                    "Failed to durably abort run {} in session {}: {}",
-                    run.runId(),
-                    session.sessionId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+            logAbortWarning("durably abort", run, error);
         } catch (RuntimeException error) {
-            LOGGER.warn(
-                    "Failed to durably abort run {} in session {}: {}",
-                    run.runId(),
-                    session.sessionId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+            logAbortWarning("durably abort", run, error);
         }
+    }
+
+    private void throwIfOutcomeUnknown(DefaultAgentRun<?> run, RunState state) {
+        if (state == RunState.OUTCOME_UNKNOWN) {
+            transitionHandleToOutcomeUnknown(run);
+            throw SessionCoordinationSupport.abortOutcomeUnknownException();
+        }
+    }
+
+    private void logAbortWarning(String action, DefaultAgentRun<?> run, Throwable error) {
+        LOGGER.warn(
+                "Failed to {} run {} in session {}: {}",
+                action,
+                run.runId(),
+                session.sessionId(),
+                SessionCoordinationSupport.safeError(error));
     }
 
     /** Cancels an open (or ready when locally owned) suspension batch prior to abort convergence. */
@@ -464,8 +425,7 @@ final class SessionAbortCoordinator {
             LOGGER.debug(
                     "Failed to resolve tool catalog during durable abort for run {}: {}",
                     stored.runId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(error));
             return null;
         }
     }
@@ -561,7 +521,7 @@ final class SessionAbortCoordinator {
                                             reason)), null));
                     current = intentCommit.run();
                     unknownIntents.add(intent);
-                    Long toolCursor = findEventCursor(
+                    Long toolCursor = SessionCoordinationSupport.findEventCursor(
                             intentCommit.appendedEvents(), "tool.outcome_unknown");
                     pendingToolEvents.add(new PendingToolUnknownEvent(
                             new AgentEvent.ToolOutcomeUnknown(
@@ -610,26 +570,13 @@ final class SessionAbortCoordinator {
             List<String> toolCallIds = unknownIntents.stream()
                     .map(ToolIntent::toolCallId)
                     .toList();
-            Long runUnknownCursor = findEventCursor(
+            Long runUnknownCursor = SessionCoordinationSupport.findEventCursor(
                     runUnknownCommit.appendedEvents(), RunTransitionRules.EVENT_RUN_OUTCOME_UNKNOWN);
             state.publishRunEvent(
                     current.key(),
                     new AgentEvent.RunOutcomeUnknown(current.key(), batchId, toolCallIds),
                     runUnknownCursor);
         }
-    }
-
-    /** Finds the committed journal cursor for the first event matching {@code eventType}. */
-    static Long findEventCursor(List<JournalEvent> appendedEvents, String eventType) {
-        if (appendedEvents == null || appendedEvents.isEmpty()) {
-            return null;
-        }
-        for (JournalEvent appended : appendedEvents) {
-            if (eventType.equals(appended.eventType())) {
-                return appended.cursor();
-            }
-        }
-        return null;
     }
 
     /** Buffers a committed {@code ToolOutcomeUnknown} event until run parking succeeds. */
@@ -763,24 +710,10 @@ final class SessionAbortCoordinator {
         StoredRun committed = commit.run();
         JaException failure = resolveCompensationFailure(committed, error);
         String safeReason = committed.errorMessage() != null
-                ? SensitiveDataSanitizer.sanitizeDiagnostic(
-                        committed.errorMessage(), AgentSession.MAX_DIAGNOSTIC_CHARS)
-                : SensitiveDataSanitizer.sanitizeDiagnostic(
-                        SessionLifecycleCoordinator.extractMessage(failure), AgentSession.MAX_DIAGNOSTIC_CHARS);
-        RunAccounting accounting = committed.accounting() != null
-                ? committed.accounting()
-                : RunAccounting.ZERO;
-        AgentResult<Object> result = new AgentResult<>(
-                committed.key(),
-                committed.state(),
-                null,
-                null,
-                accounting.consumedUsage(),
-                accounting,
-                accounting.turnCount(),
-                accounting.activeDuration(),
-                failure,
-                safeReason);
+                ? SessionCoordinationSupport.safeDiagnostic(committed.errorMessage())
+                : SessionCoordinationSupport.safeError(failure);
+        AgentResult<Object> result = SessionCoordinationSupport.failureResult(
+                committed.key(), committed.state(), committed.accounting(), failure, safeReason);
         state.completeAllObservers(committed.key(), result, run, commit.appendedEvents());
     }
 
@@ -812,19 +745,9 @@ final class SessionAbortCoordinator {
         JaException failure = error instanceof JaException jaError
                 ? jaError
                 : JaException.internalError(SessionLifecycleCoordinator.extractMessage(error), error);
-        String safeReason = SensitiveDataSanitizer.sanitizeDiagnostic(
-                SessionLifecycleCoordinator.extractMessage(failure), AgentSession.MAX_DIAGNOSTIC_CHARS);
-        AgentResult<Object> result = new AgentResult<>(
-                run.runKey(),
-                RunState.FAILED,
-                null,
-                null,
-                Usage.ZERO,
-                RunAccounting.ZERO,
-                0,
-                Duration.ZERO,
-                failure,
-                safeReason);
+        String safeReason = SessionCoordinationSupport.safeError(failure);
+        AgentResult<Object> result = SessionCoordinationSupport.failureResult(
+                run.runKey(), RunState.FAILED, RunAccounting.ZERO, failure, safeReason);
         state.completeAllObservers(run.runKey(), result, run);
     }
 }

@@ -20,7 +20,6 @@ import io.github.kongweiguang.ja.agent.store.RunCommandAck;
 import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -62,9 +61,7 @@ final class SessionCommandCoordinator {
      * @return authoritative cancellation result reported by the store
      */
     public CancelResult cancel(String runId, CancelRequest request) {
-        if (runId == null || runId.isBlank()) {
-            throw JaException.invalidArgument("runId cannot be blank");
-        }
+        SessionCoordinationSupport.requireNonBlank(runId, "runId");
         Objects.requireNonNull(request, "request");
         RunKey expectedKey = RunKey.of(session.key, runId);
         if (!expectedKey.equals(request.runKey())) {
@@ -72,8 +69,8 @@ final class SessionCommandCoordinator {
                     "CancelRequest runKey must match session '" + session.sessionId()
                             + "' and run '" + runId + "'");
         }
-        String safeReason = SensitiveDataSanitizer.sanitizeDiagnostic(
-                SessionAbortCoordinator.normalizeAbortReason(request.reason()), AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String safeReason = SessionCoordinationSupport.safeDiagnostic(
+                SessionAbortCoordinator.normalizeAbortReason(request.reason()));
         CancelRequest sanitized = new CancelRequest(
                 expectedKey, request.operationKey(), request.actor(), safeReason);
         CancelResult result = session.deps.runStore().requestCancel(sanitized);
@@ -96,12 +93,8 @@ final class SessionCommandCoordinator {
      * @return authoritative cancellation result reported by the execution store
      */
     public CancelResult cancelChild(String parentRunId, String childRunId, CancelRequest request) {
-        if (parentRunId == null || parentRunId.isBlank()) {
-            throw JaException.invalidArgument("parentRunId cannot be blank");
-        }
-        if (childRunId == null || childRunId.isBlank()) {
-            throw JaException.invalidArgument("childRunId cannot be blank");
-        }
+        SessionCoordinationSupport.requireNonBlank(parentRunId, "parentRunId");
+        SessionCoordinationSupport.requireNonBlank(childRunId, "childRunId");
         Objects.requireNonNull(request, "request");
         if (!childRunId.equals(request.runKey().runId())) {
             throw JaException.invalidArgument(
@@ -116,27 +109,7 @@ final class SessionCommandCoordinator {
      * thread, and emits {@code AgentEvent.RunPaused}.
      */
     public RunCommandAck pause(String runId, String actor, String reason) {
-        if (runId == null || runId.isBlank()) {
-            throw JaException.invalidArgument("runId cannot be blank");
-        }
-        RunKey runKey = RunKey.of(session.key, runId);
-        String effectiveActor = actor == null || actor.isBlank() ? "session" : actor;
-        String safeReason = reason == null
-                ? ""
-                : SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
-        Instant now = session.deps.clock().instant();
-        String commandId = nextCommandId(now);
-        RunCommand command = new RunCommand(
-                commandId,
-                runKey,
-                RunCommandKind.PAUSE,
-                commandId,
-                null,
-                effectiveActor,
-                safeReason,
-                now,
-                null);
-        return session.deps.runStore().enqueueCommand(command);
+        return enqueueControlCommand(runId, RunCommandKind.PAUSE, actor, reason);
     }
 
     /**
@@ -144,31 +117,24 @@ final class SessionCommandCoordinator {
      * wakes execution if the run is already parked in {@link RunState#PAUSED}.
      */
     public RunCommandAck resume(String runId, String actor, String reason) {
-        if (runId == null || runId.isBlank()) {
-            throw JaException.invalidArgument("runId cannot be blank");
-        }
-        RunKey runKey = RunKey.of(session.key, runId);
-        String effectiveActor = actor == null || actor.isBlank() ? "session" : actor;
-        String safeReason = reason == null
-                ? ""
-                : SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
-        Instant now = session.deps.clock().instant();
-        String commandId = nextCommandId(now);
-        RunCommand command = new RunCommand(
-                commandId,
-                runKey,
-                RunCommandKind.RESUME,
-                commandId,
-                null,
-                effectiveActor,
-                safeReason,
-                now,
-                null);
-        RunCommandAck ack = session.deps.runStore().enqueueCommand(command);
+        RunKey runKey = RunKey.of(session.key, SessionCoordinationSupport.requireNonBlank(runId, "runId"));
+        RunCommandAck ack = enqueueControlCommand(runId, RunCommandKind.RESUME, actor, reason);
         if (ack.currentState() == RunState.PAUSED) {
             session.resumeCoordinator.resumePausedRun(runKey);
         }
         return ack;
+    }
+
+    /** Persists a durable control command ({@code PAUSE} or {@code RESUME}) with sanitized reason. */
+    private RunCommandAck enqueueControlCommand(
+            String runId, RunCommandKind kind, String actor, String reason) {
+        RunKey runKey = RunKey.of(session.key, SessionCoordinationSupport.requireNonBlank(runId, "runId"));
+        String effectiveActor = actor == null || actor.isBlank() ? "session" : actor;
+        String safeReason = reason == null ? "" : SessionCoordinationSupport.safeDiagnostic(reason);
+        Instant now = session.deps.clock().instant();
+        String commandId = nextCommandId(now);
+        return session.deps.runStore().enqueueCommand(new RunCommand(
+                commandId, runKey, kind, commandId, null, effectiveActor, safeReason, now, null));
     }
 
     /** Enqueues one inner-loop steering message; rejected while a suspension owns the session. */
@@ -197,7 +163,7 @@ final class SessionCommandCoordinator {
         UserMessage effectiveMessage = applyInputGuardrails(null, source, message);
         session.runStarter.validateAndDecodeAttachments(
                 List.of(effectiveMessage), session.profileSupport.sessionOperationModel());
-        if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+        if (SessionCoordinationSupport.isSessionClosingOrClosed(session)) {
             throw JaException.invalidArgument("Session is closed: " + session.sessionId());
         }
         RunKey rejectedRunKey = null;
@@ -206,9 +172,7 @@ final class SessionCommandCoordinator {
             session.runStarter.ensureNoOpenSuspension();
             RunKey localActiveRunKey = null;
             synchronized (state.stateLock) {
-                if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                    throw JaException.invalidArgument("Session is closed: " + session.sessionId());
-                }
+                ensureSessionOpenInvalidArgLocked();
                 if (acceptsRunCommandsLocked(state.activeRun)
                         && !state.activeRun.runKey().equals(rejectedRunKey)) {
                     localActiveRunKey = state.activeRun.runKey();
@@ -220,16 +184,11 @@ final class SessionCommandCoordinator {
             }
             if (localActiveRunKey != null) {
                 // Persist outside stateLock so slow store I/O never stalls session state transitions.
-                try {
-                    validateAndPersistCommand(localActiveRunKey, kind, effectiveMessage);
+                if (tryPersistCommand(localActiveRunKey, kind, effectiveMessage)) {
                     return;
-                } catch (SessionConflictException conflict) {
-                    if (!isRunNotAcceptingCommands(conflict)) {
-                        throw conflict;
-                    }
-                    rejectedRunKey = localActiveRunKey;
-                    continue;
                 }
+                rejectedRunKey = localActiveRunKey;
+                continue;
             }
             // Check remote active run BEFORE any local reconcilable observer handle fallback so an
             // observer handle on this node never blocks cross-node command routing.
@@ -246,22 +205,15 @@ final class SessionCommandCoordinator {
                     if (remote.state() == RunState.SUSPENDED) {
                         throw new SessionBusyException(session.sessionId());
                     }
-                    try {
-                        validateAndPersistCommand(remoteKey, kind, effectiveMessage);
+                    if (tryPersistCommand(remoteKey, kind, effectiveMessage)) {
                         return;
-                    } catch (SessionConflictException conflict) {
-                        if (!isRunNotAcceptingCommands(conflict)) {
-                            throw conflict;
-                        }
-                        rejectedRunKey = remoteKey;
-                        continue;
                     }
+                    rejectedRunKey = remoteKey;
+                    continue;
                 }
             }
             synchronized (state.stateLock) {
-                if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                    throw JaException.invalidArgument("Session is closed: " + session.sessionId());
-                }
+                ensureSessionOpenInvalidArgLocked();
                 if (acceptsRunCommandsLocked(state.activeRun)
                         && !state.activeRun.runKey().equals(rejectedRunKey)) {
                     localActiveRunKey = state.activeRun.runKey();
@@ -275,21 +227,32 @@ final class SessionCommandCoordinator {
                     return;
                 }
             }
-            try {
-                validateAndPersistCommand(localActiveRunKey, kind, effectiveMessage);
+            if (tryPersistCommand(localActiveRunKey, kind, effectiveMessage)) {
                 return;
-            } catch (SessionConflictException conflict) {
-                if (!isRunNotAcceptingCommands(conflict)) {
-                    throw conflict;
-                }
-                rejectedRunKey = localActiveRunKey;
             }
+            rejectedRunKey = localActiveRunKey;
         }
         synchronized (state.stateLock) {
-            if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
-                throw JaException.invalidArgument("Session is closed: " + session.sessionId());
-            }
+            ensureSessionOpenInvalidArgLocked();
             enqueueStandaloneLocked(effectiveMessage, steering);
+        }
+    }
+
+    private void ensureSessionOpenInvalidArgLocked() {
+        if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
+            throw JaException.invalidArgument("Session is closed: " + session.sessionId());
+        }
+    }
+
+    private boolean tryPersistCommand(RunKey targetKey, RunCommandKind kind, UserMessage message) {
+        try {
+            validateAndPersistCommand(targetKey, kind, message);
+            return true;
+        } catch (SessionConflictException conflict) {
+            if (!isRunNotAcceptingCommands(conflict)) {
+                throw conflict;
+            }
+            return false;
         }
     }
 
@@ -326,14 +289,14 @@ final class SessionCommandCoordinator {
         UserMessage effectiveMessage = applyInputGuardrails(runId, source, message);
         session.runStarter.validateAndDecodeAttachments(
                 List.of(effectiveMessage), session.profileSupport.sessionOperationModel(runId));
-        if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+        if (SessionCoordinationSupport.isSessionClosingOrClosed(session)) {
             throw new SessionConflictException(session.sessionId(), "Session is closed: " + session.sessionId());
         }
         session.profileSupport.reconcileLocalHandles();
         session.runStarter.ensureNoOpenSuspension();
         RunKey localActiveRunKey = null;
         synchronized (state.stateLock) {
-            if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+            if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                 throw new SessionConflictException(session.sessionId(), "Session is closed: " + session.sessionId());
             }
             if (state.activeRun != null && state.activeRun.runId().equals(runId)) {

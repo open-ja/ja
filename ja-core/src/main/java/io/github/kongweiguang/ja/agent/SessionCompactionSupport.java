@@ -24,7 +24,6 @@ import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonBoolean;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonString;
@@ -70,7 +69,7 @@ final class SessionCompactionSupport {
         if (reason == null || reason.isBlank()) {
             builder.putNull("reason");
         } else {
-            builder.put("reason", SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS));
+            builder.put("reason", SessionCoordinationSupport.safeDiagnostic(reason));
         }
         builder.put("deadlineExceeded", deadlineExceeded);
         return builder.build();
@@ -254,14 +253,14 @@ final class SessionCompactionSupport {
             errorCode = JaErrorCode.INTERNAL_ERROR.code();
             errorMessage = outcome.reason() == null
                     ? "Manual compaction failed"
-                    : SensitiveDataSanitizer.sanitizeDiagnostic(outcome.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS);
+                    : SessionCoordinationSupport.safeDiagnostic(outcome.reason());
             metadataReason = errorMessage;
         } else if (effectiveStatus == CompactionStatus.CANCELLED) {
             terminalState = RunState.CANCELLED;
             errorCode = JaErrorCode.CANCELLED.code();
             errorMessage = outcome.reason() == null
                     ? "Manual compaction cancelled"
-                    : SensitiveDataSanitizer.sanitizeDiagnostic(outcome.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS);
+                    : SessionCoordinationSupport.safeDiagnostic(outcome.reason());
             metadataReason = errorMessage;
         } else {
             terminalState = RunState.COMPLETED;
@@ -291,9 +290,7 @@ final class SessionCompactionSupport {
                 .put("trigger", request.trigger().name())
                 .put("status", effectiveStatus.name());
         if (metadataReason != null && !metadataReason.isBlank()) {
-            eventPayload.put(
-                    "reason",
-                    SensitiveDataSanitizer.sanitizeDiagnostic(metadataReason, AgentSession.MAX_DIAGNOSTIC_CHARS));
+            eventPayload.put("reason", SessionCoordinationSupport.safeDiagnostic(metadataReason));
         }
         if (deadlineExceeded) {
             eventPayload.put("deadlineExceeded", true);
@@ -379,8 +376,7 @@ final class SessionCompactionSupport {
             LOGGER.debug(
                     "Operational metrics compaction hook failed for session {}: {}",
                     session.sessionId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(error));
         }
     }
 }

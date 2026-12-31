@@ -6,7 +6,6 @@ import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
-import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.output.OutputStrategyMode;
 import io.github.kongweiguang.ja.agent.output.ToolFallbackStrategy;
 import io.github.kongweiguang.ja.agent.profile.ProfileCeiling;
@@ -462,12 +461,7 @@ final class RunSupport {
             target.cancel("Run budget deadline exceeded");
             throw JaException.budgetExceeded("Run budget deadline exceeded before outbound call");
         }
-        long delayNanos;
-        try {
-            delayNanos = Math.max(1L, remaining.toNanos());
-        } catch (ArithmeticException overflow) {
-            delayNanos = Long.MAX_VALUE;
-        }
+        long delayNanos = timeoutNanos(remaining);
         ScheduledFuture<?> future = DEADLINE_SCHEDULER.schedule(() -> {
             deadlineExceeded.set(true);
             target.cancel("Run budget deadline exceeded");
@@ -506,13 +500,25 @@ final class RunSupport {
         return parent.onCancel(() -> child.cancel(defaultReason(parent.reason(), "Operation aborted")));
     }
 
-    /** Normalizes arbitrary throwables into a typed {@link JaException}. */
-    static JaException toJaException(Throwable rawError, boolean cancelled) {
+    /** Returns whether the current segment fence is lost or already expired at the runtime clock. */
+    static boolean isFenceLostOrExpired(RunEngine.Dependencies deps, RunSegmentContext segment) {
+        return segment.lease.isFenceLost()
+                || segment.lease.currentFence().isExpiredAt(deps.clock().instant());
+    }
+
+    /** Unwraps asynchronous completion wrappers to expose the root failure cause. */
+    static Throwable unwrap(Throwable rawError) {
         Throwable error = rawError;
         while ((error instanceof CompletionException || error instanceof ExecutionException)
                 && error.getCause() != null) {
             error = error.getCause();
         }
+        return error;
+    }
+
+    /** Normalizes arbitrary throwables into a typed {@link JaException}. */
+    static JaException toJaException(Throwable rawError, boolean cancelled) {
+        Throwable error = unwrap(rawError);
         if (error instanceof JaException jaError) {
             return jaError;
         }
@@ -526,6 +532,15 @@ final class RunSupport {
         return JaException.internalError(safeError(error.getMessage()), error);
     }
 
+    /** Converts a positive timeout to nanoseconds without overflowing for effectively unbounded caps. */
+    static long timeoutNanos(Duration timeout) {
+        try {
+            return Math.max(1L, timeout.toNanos());
+        } catch (ArithmeticException overflow) {
+            return Long.MAX_VALUE;
+        }
+    }
+
     /** Measures elapsed duration on the monotonic clock. */
     static Duration elapsedSince(long startNanos) {
         return Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
@@ -535,6 +550,30 @@ final class RunSupport {
     static String safeError(String message) {
         String raw = message == null || message.isBlank() ? "Unexpected error" : message;
         return SensitiveDataSanitizer.sanitizeDiagnostic(raw, MAX_DIAGNOSTIC_CHARS);
+    }
+
+    /** Redacts and bounds diagnostic text using the caller-specified character cap. */
+    static String safeError(String message, int maxChars) {
+        return SensitiveDataSanitizer.sanitizeDiagnostic(message, maxChars);
+    }
+
+    /** Extracts a bounded sanitized message from an unwrapped throwable. */
+    static String safeMessage(Throwable error, int maxChars) {
+        Throwable unwrapped = unwrap(error);
+        String message = unwrapped.getMessage() == null || unwrapped.getMessage().isBlank()
+                ? unwrapped.getClass().getSimpleName()
+                : unwrapped.getMessage();
+        return safeError(message, maxChars);
+    }
+
+    /** Computes a lowercase hexadecimal SHA-256 digest over UTF-8 text. */
+    static String sha256Hex(String material) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(material.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException error) {
+            throw JaException.internalError("SHA-256 is unavailable", error);
+        }
     }
 
     /** Returns {@code value} when non-blank, otherwise {@code fallback}. */
@@ -611,13 +650,7 @@ final class RunSupport {
         if (candidate.length() <= 128) {
             return candidate;
         }
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return "ext-" + HexFormat.of().formatHex(
-                    digest.digest(batchId.getBytes(StandardCharsets.UTF_8))).substring(0, 32);
-        } catch (NoSuchAlgorithmException error) {
-            throw JaException.internalError("SHA-256 is unavailable", error);
-        }
+        return "ext-" + sha256Hex(batchId).substring(0, 32);
     }
 
     /** Builds a checkpoint advancing phase without mutating conversation entries. */
@@ -625,20 +658,11 @@ final class RunSupport {
             RunSegmentContext segment,
             ExecutionPhase targetPhase,
             String batchId) {
-        RunAccounting accounting = segment.budgetTracker.snapshot(segment.currentActiveDuration());
-        return new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
+        return RunCommitSupport.nextCheckpoint(
+                segment,
                 targetPhase,
-                segment.checkpoint.turnIndex(),
                 segment.session.tipEntryId(),
-                segment.checkpoint.assistantEntryId(),
                 batchId,
-                segment.checkpoint.profile(),
-                segment.checkpoint.turn(),
-                accounting,
-                segment.checkpoint.output(),
-                segment.checkpoint.queues(),
-                segment.checkpoint.discoveredTools());
+                segment.budgetTracker.snapshot(segment.currentActiveDuration()));
     }
 }

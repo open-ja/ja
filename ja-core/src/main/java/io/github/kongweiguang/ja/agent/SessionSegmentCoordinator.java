@@ -6,11 +6,9 @@ import io.github.kongweiguang.ja.agent.internal.SessionLifecycle;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
-import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,34 +60,14 @@ final class SessionSegmentCoordinator {
                 toRelease = state.detachActivePermitLocked(run);
             }
             if (observationFailed) {
-                if (state.suspendedRunsById.get(run.runId()) == run) {
-                    state.suspendedRunsById.remove(run.runId());
-                }
-                if (state.reconcilableRunsById.get(run.runId()) == run) {
-                    state.reconcilableRunsById.remove(run.runId());
-                }
-                List<DefaultAgentRun<?>> registered = state.observersByRunId.get(run.runId());
-                if (registered != null) {
-                    registered.removeIf(observer -> observer == run);
-                    if (registered.isEmpty()) {
-                        state.observersByRunId.remove(run.runId());
-                    }
-                }
+                state.removeRunHandleLocked(run);
                 if (!state.hasTrackedHandleLocked(run.runId())) {
-                    state.pendingSignals.remove(run.runId());
-                    state.pendingAbortReasons.remove(run.runId());
-                    state.initFailureRetryCounts.remove(run.runId());
-                    state.carriedCompactionAccounting.remove(run.runId());
-                    state.latestPublishedSegmentByRunId.remove(run.runId());
+                    state.clearRunTrackingMapsLocked(run.runId());
                 }
             } else if (terminal || deferredTerminal) {
                 state.suspendedRunsById.remove(run.runId());
                 state.reconcilableRunsById.remove(run.runId());
-                state.pendingSignals.remove(run.runId());
-                state.pendingAbortReasons.remove(run.runId());
-                state.initFailureRetryCounts.remove(run.runId());
-                state.carriedCompactionAccounting.remove(run.runId());
-                state.latestPublishedSegmentByRunId.remove(run.runId());
+                state.clearRunTrackingMapsLocked(run.runId());
                 if (terminal && run.terminalResult() != null) {
                     state.cacheTerminalLocked(run);
                 }
@@ -143,13 +121,9 @@ final class SessionSegmentCoordinator {
         } else if (!shuttingDown
                 && !state.closingOrClosed
                 && run.state() == RunState.PAUSED
-                && session.deps.acceptsNewWork().getAsBoolean()) {
-            boolean hasResume = !session.deps.runStore()
-                    .pollPendingCommands(run.runKey(), RunCommandKind.RESUME, 1)
-                    .isEmpty();
-            if (hasResume) {
-                session.resumeCoordinator.resumePausedRun(run.runKey());
-            }
+                && session.deps.acceptsNewWork().getAsBoolean()
+                && SessionCoordinationSupport.hasPendingResume(session, run.runKey())) {
+            session.resumeCoordinator.resumePausedRun(run.runKey());
         }
     }
 
@@ -157,7 +131,7 @@ final class SessionSegmentCoordinator {
     void scheduleLeaseReacquireAfterExit(ExecutionSegment segment, RunKey runKey) {
         int attempt;
         synchronized (state.stateLock) {
-            if (state.closingOrClosed || session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+            if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                 return;
             }
             if (segment.hasDurableProgressCommitted()) {
@@ -174,9 +148,10 @@ final class SessionSegmentCoordinator {
             }
             state.initFailureRetryCounts.put(runKey.runId(), attempt + 1);
         }
-        long delayMillis = Math.min(
+        long delayMillis = SessionCoordinationSupport.backoffDelayMillis(
+                AgentSession.INIT_FAILURE_RETRY_BASE_MILLIS,
                 AgentSession.INIT_FAILURE_RETRY_MAX_MILLIS,
-                AgentSession.INIT_FAILURE_RETRY_BASE_MILLIS << Math.min(attempt, 5));
+                attempt);
         segment.afterExit(() -> {
             if (session.deps.acceptsNewWork().getAsBoolean()) {
                 reconcileAndScheduleLeaseReacquire(runKey, delayMillis);
@@ -188,25 +163,7 @@ final class SessionSegmentCoordinator {
     void reconcileAndScheduleLeaseReacquire(RunKey runKey, long delayMillis) {
         try {
             Optional<StoredRun> storedOpt = session.deps.runStore().findRun(runKey);
-            if (storedOpt.isEmpty()) {
-                synchronized (state.stateLock) {
-                    state.initFailureRetryCounts.remove(runKey.runId());
-                }
-                return;
-            }
-            StoredRun stored = storedOpt.get();
-            if (stored.state().isTerminal()
-                    || stored.state() == RunState.SUSPENDED
-                    || stored.state() == RunState.PAUSED
-                    || stored.state() == RunState.OUTCOME_UNKNOWN) {
-                synchronized (state.stateLock) {
-                    state.initFailureRetryCounts.remove(runKey.runId());
-                }
-                return;
-            }
-            if (stored.fence() != null
-                    && !stored.fence().isExpiredAt(session.deps.clock().instant())
-                    && !session.deps.instanceId().equals(stored.fence().ownerId())) {
+            if (storedOpt.isEmpty() || shouldStopLeaseReacquire(storedOpt.get())) {
                 synchronized (state.stateLock) {
                     state.initFailureRetryCounts.remove(runKey.runId());
                 }
@@ -216,12 +173,21 @@ final class SessionSegmentCoordinator {
             LOGGER.debug(
                     "Unable to inspect durable ownership before lease reacquisition for {}: {}",
                     runKey,
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(readError), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(readError));
         }
         if (session.deps.acceptsNewWork().getAsBoolean()) {
             session.deps.pendingResumeScheduler().scheduleRetry(runKey, delayMillis);
         }
+    }
+
+    private boolean shouldStopLeaseReacquire(StoredRun stored) {
+        RunState runState = stored.state();
+        return runState.isTerminal()
+                || runState == RunState.SUSPENDED
+                || runState == RunState.PAUSED
+                || runState == RunState.OUTCOME_UNKNOWN
+                || SessionCoordinationSupport.isForeignLiveFence(
+                        stored.fence(), session.deps.instanceId(), session.deps.clock().instant());
     }
 
     /**
@@ -259,14 +225,12 @@ final class SessionSegmentCoordinator {
         }
         if (suspended) {
             session.deps.onRunParkedCallback().accept(run.runKey());
-        } else if (paused && !shuttingDown && !state.closingOrClosed) {
+        } else if (paused
+                && !shuttingDown
+                && !state.closingOrClosed
+                && SessionCoordinationSupport.hasPendingResume(session, run.runKey())) {
             // Close the PAUSE-vs-RESUME race where a RESUME command was enqueued before pausing parked.
-            boolean hasResume = !session.deps.runStore()
-                    .pollPendingCommands(run.runKey(), RunCommandKind.RESUME, 1)
-                    .isEmpty();
-            if (hasResume) {
-                session.resumeCoordinator.resumePausedRun(run.runKey());
-            }
+            session.resumeCoordinator.resumePausedRun(run.runKey());
         }
     }
 
@@ -282,28 +246,12 @@ final class SessionSegmentCoordinator {
                     session.commandCoordinator.finishRunCommandQueuesLocked(run.runId());
                 }
                 toRelease = state.detachActivePermitLocked(run);
-                if (state.suspendedRunsById.get(run.runId()) == run) {
-                    state.suspendedRunsById.remove(run.runId());
-                }
-                if (state.reconcilableRunsById.get(run.runId()) == run) {
-                    state.reconcilableRunsById.remove(run.runId());
-                }
-                List<DefaultAgentRun<?>> registered = state.observersByRunId.get(run.runId());
-                if (registered != null) {
-                    registered.removeIf(observer -> observer == run);
-                    if (registered.isEmpty()) {
-                        state.observersByRunId.remove(run.runId());
-                    }
-                }
+                state.removeRunHandleLocked(run);
                 if (!ownsActivePermit && state.noTrackedLiveRunsLocked()) {
                     session.commandCoordinator.transferDeferredCommandsLocked();
                 }
                 if (!state.hasTrackedHandleLocked(run.runId())) {
-                    state.pendingSignals.remove(run.runId());
-                    state.pendingAbortReasons.remove(run.runId());
-                    state.initFailureRetryCounts.remove(run.runId());
-                    state.carriedCompactionAccounting.remove(run.runId());
-                    state.latestPublishedSegmentByRunId.remove(run.runId());
+                    state.clearRunTrackingMapsLocked(run.runId());
                 }
             } else {
                 boolean ownsCommandQueues = session.commandCoordinator.ownsCommandQueuesLocked(run.runId());
@@ -316,11 +264,7 @@ final class SessionSegmentCoordinator {
                 if (!ownsCommandQueues && state.noTrackedLiveRunsLocked()) {
                     session.commandCoordinator.transferDeferredCommandsLocked();
                 }
-                state.pendingSignals.remove(run.runId());
-                state.pendingAbortReasons.remove(run.runId());
-                state.initFailureRetryCounts.remove(run.runId());
-                state.carriedCompactionAccounting.remove(run.runId());
-                state.latestPublishedSegmentByRunId.remove(run.runId());
+                state.clearRunTrackingMapsLocked(run.runId());
                 remainingObservers = state.observersByRunId.remove(run.runId());
                 state.cacheTerminalLocked(run);
             }
@@ -364,9 +308,7 @@ final class SessionSegmentCoordinator {
             abortReason = state.pendingAbortReasons.remove(run.runId());
             if (signals != null
                     && !signals.isEmpty()
-                    && !state.closingOrClosed
-                    && !session.lifecycle.isClosing()
-                    && !session.lifecycle.isClosed()) {
+                    && !SessionCoordinationSupport.isClosingOrClosedLocked(session, state)) {
                 state.evictionPins++;
                 pinned = true;
             }
@@ -374,7 +316,15 @@ final class SessionSegmentCoordinator {
         if (!pinned) {
             return;
         }
-        RunKey runKey = run.runKey();
+        dispatchSignalsPinned(run.runKey(), signals, abortReason, "deferred signals");
+    }
+
+    /** Dispatches one pinned signal replay task, unpinning and re-enqueueing RESUME_READY on fault. */
+    private void dispatchSignalsPinned(
+            RunKey runKey,
+            EnumSet<SessionObserverRegistry.PendingSignal> signals,
+            String abortReason,
+            String logLabel) {
         try {
             session.deps.executor().execute(() -> {
                 try {
@@ -386,23 +336,27 @@ final class SessionSegmentCoordinator {
         } catch (RuntimeException error) {
             session.lifecycleCoordinator.unpinForAdmission();
             LOGGER.debug(
-                    "Unable to dispatch deferred signals for run {}: {}",
-                    run.runId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
-            if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
-                    && !session.lifecycle.isClosing()
-                    && !session.lifecycle.isClosed()
-                    && session.deps.acceptsNewWork().getAsBoolean()) {
-                session.deps.pendingResumeScheduler().enqueue(runKey);
-            }
+                    "Unable to dispatch {} for run {}: {}",
+                    logLabel,
+                    runKey.runId(),
+                    SessionCoordinationSupport.safeError(error));
+            enqueueResumeReadyIfAccepting(runKey, signals);
+        }
+    }
+
+    private void enqueueResumeReadyIfAccepting(
+            RunKey runKey, EnumSet<SessionObserverRegistry.PendingSignal> signals) {
+        if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
+                && !SessionCoordinationSupport.isSessionClosingOrClosed(session)
+                && session.deps.acceptsNewWork().getAsBoolean()) {
+            session.deps.pendingResumeScheduler().enqueue(runKey);
         }
     }
 
     /** Re-reads authoritative store state and executes deferred wakeup or abort signals. */
     void replayPendingSignals(
             RunKey runKey, EnumSet<SessionObserverRegistry.PendingSignal> signals, String abortReason) {
-        if (session.lifecycle.isClosing() || session.lifecycle.isClosed()) {
+        if (SessionCoordinationSupport.isSessionClosingOrClosed(session)) {
             return;
         }
         try {
@@ -429,9 +383,7 @@ final class SessionSegmentCoordinator {
             }
             if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
                     && storedOpt.get().state() == RunState.PAUSED) {
-                if (!session.deps.runStore()
-                        .pollPendingCommands(runKey, RunCommandKind.RESUME, 1)
-                        .isEmpty()) {
+                if (SessionCoordinationSupport.hasPendingResume(session, runKey)) {
                     session.resumeCoordinator.resumePausedRun(runKey);
                 }
                 return;
@@ -447,14 +399,8 @@ final class SessionSegmentCoordinator {
             LOGGER.debug(
                     "Deferred signal replay failed for run {}: {}",
                     runKey.runId(),
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
-            if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
-                    && !session.lifecycle.isClosing()
-                    && !session.lifecycle.isClosed()
-                    && session.deps.acceptsNewWork().getAsBoolean()) {
-                session.deps.pendingResumeScheduler().enqueue(runKey);
-            }
+                    SessionCoordinationSupport.safeError(error));
+            enqueueResumeReadyIfAccepting(runKey, signals);
         }
     }
 
@@ -463,9 +409,7 @@ final class SessionSegmentCoordinator {
         Map<String, EnumSet<SessionObserverRegistry.PendingSignal>> snapshot;
         Map<String, String> abortReasons;
         synchronized (state.stateLock) {
-            if (state.closingOrClosed
-                    || session.lifecycle.isClosing()
-                    || session.lifecycle.isClosed()
+            if (SessionCoordinationSupport.isClosingOrClosedLocked(session, state)
                     || state.pendingSignals.isEmpty()) {
                 return;
             }
@@ -480,31 +424,11 @@ final class SessionSegmentCoordinator {
         }
         for (Map.Entry<String, EnumSet<SessionObserverRegistry.PendingSignal>> entry : snapshot.entrySet()) {
             String runId = entry.getKey();
-            EnumSet<SessionObserverRegistry.PendingSignal> signals = entry.getValue();
-            String abortReason = abortReasons.get(runId);
-            RunKey runKey = RunKey.of(session.key, runId);
-            try {
-                session.deps.executor().execute(() -> {
-                    try {
-                        replayPendingSignals(runKey, signals, abortReason);
-                    } finally {
-                        session.lifecycleCoordinator.unpinForAdmission();
-                    }
-                });
-            } catch (RuntimeException error) {
-                session.lifecycleCoordinator.unpinForAdmission();
-                LOGGER.debug(
-                        "Unable to dispatch deferred signals after permit release for run {}: {}",
-                        runId,
-                        SensitiveDataSanitizer.sanitizeDiagnostic(
-                                SessionLifecycleCoordinator.extractMessage(error), AgentSession.MAX_DIAGNOSTIC_CHARS));
-                if (signals.contains(SessionObserverRegistry.PendingSignal.RESUME_READY)
-                        && !session.lifecycle.isClosing()
-                        && !session.lifecycle.isClosed()
-                        && session.deps.acceptsNewWork().getAsBoolean()) {
-                    session.deps.pendingResumeScheduler().enqueue(runKey);
-                }
-            }
+            dispatchSignalsPinned(
+                    RunKey.of(session.key, runId),
+                    entry.getValue(),
+                    abortReasons.get(runId),
+                    "deferred signals after permit release");
         }
     }
 }

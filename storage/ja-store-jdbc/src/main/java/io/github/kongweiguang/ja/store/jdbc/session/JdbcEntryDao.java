@@ -119,13 +119,10 @@ public final class JdbcEntryDao {
             Connection connection, SessionKey key, String entryId) throws SQLException {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(entryId, "entryId");
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_BY_ID)) {
-            JdbcValues.bindSessionKey(statement, 1, key);
-            statement.setString(4, entryId);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() ? Optional.of(mapRow(rows)) : Optional.empty();
-            }
-        }
+        return JdbcValues.queryOne(connection, SELECT_BY_ID, s -> {
+            JdbcValues.bindSessionKey(s, 1, key);
+            s.setString(4, entryId);
+        }, this::mapRow);
     }
 
     /** Returns {@code true} when an entry id already exists in the given session partition. */
@@ -137,16 +134,8 @@ public final class JdbcEntryDao {
     /** Loads the complete session tree including dead branches in ascending revision order. */
     public List<SessionEntry> readTree(Connection connection, SessionKey key) throws SQLException {
         Objects.requireNonNull(key, "key");
-        List<SessionEntry> entries = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_ALL_BY_SESSION)) {
-            JdbcValues.bindSessionKey(statement, 1, key);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    entries.add(mapRow(rows));
-                }
-            }
-        }
-        return List.copyOf(entries);
+        return JdbcValues.queryList(
+                connection, SELECT_ALL_BY_SESSION, s -> JdbcValues.bindSessionKey(s, 1, key), this::mapRow);
     }
 
     /**
@@ -248,17 +237,10 @@ public final class JdbcEntryDao {
     /** Executes one bounded {@code WITH RECURSIVE} CTE walk from {@code startEntryId} toward root. */
     private List<SessionEntry> selectActivePathChunk(
             Connection connection, SessionKey key, String startEntryId) throws SQLException {
-        List<SessionEntry> chunk = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(SELECT_ACTIVE_PATH_CTE)) {
-            JdbcValues.bindSessionKey(statement, 1, key);
-            statement.setString(4, startEntryId);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    chunk.add(mapRow(rows));
-                }
-            }
-        }
-        return chunk;
+        return JdbcValues.queryList(connection, SELECT_ACTIVE_PATH_CTE, s -> {
+            JdbcValues.bindSessionKey(s, 1, key);
+            s.setString(4, startEntryId);
+        }, this::mapRow);
     }
 
     /** Builds a root-to-tip active slice from {@code inclusiveOldestIdx} down to tip, skipping the boundary node. */

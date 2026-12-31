@@ -61,149 +61,115 @@ public final class RedisOptions {
         this.maxTotalConnections = builder.maxTotalConnections;
     }
 
-    /** Returns a new mutable builder initialized with safe local defaults. */
     public static Builder builder() {
         return new Builder();
     }
 
-    /** Returns the shared default options targeting {@code localhost:6379} with prefix {@code ja}. */
     public static RedisOptions defaults() {
         return DEFAULTS;
     }
 
-    /** Returns the optional Redis connection URI ({@code redis://} or {@code rediss://}). */
     public URI uri() {
         return uri;
     }
 
-    /** Returns the Redis host used when {@link #uri()} is {@code null}. */
     public String host() {
         return host;
     }
 
-    /** Returns the Redis TCP port used when {@link #uri()} is {@code null}. */
     public int port() {
         return port;
     }
 
-    /** Returns the optional Redis password used when {@link #uri()} is {@code null}. */
     public String password() {
         return password;
     }
 
-    /** Returns the Redis logical database index used when {@link #uri()} is {@code null}. */
     public int database() {
         return database;
     }
 
-    /** Returns whether TLS is enabled when {@link #uri()} is {@code null}. */
     public boolean ssl() {
         return ssl;
     }
 
-    /** Returns the normalized namespace prefix with leading and trailing colons removed. */
     public String keyPrefix() {
         return keyPrefix;
     }
 
-    /** Returns the TCP connection establishment timeout. */
     public Duration connectTimeout() {
         return connectTimeout;
     }
 
-    /** Returns the socket read/write timeout. */
     public Duration socketTimeout() {
         return socketTimeout;
     }
 
-    /** Returns the lease TTL applied to distributed admission permits. */
     public Duration permitTtl() {
         return permitTtl;
     }
 
-    /** Returns the background renewal cadence for held admission permits. */
     public Duration permitRenewInterval() {
         return permitRenewInterval;
     }
 
-    /** Returns the maximum number of pooled Jedis connections. */
     public int maxTotalConnections() {
         return maxTotalConnections;
     }
 
     /**
-     * Builds a new {@link JedisPool} from these options.
-     *
-     * <p>Both URI and host/port configurations funnel through {@link DefaultJedisClientConfig} so
-     * timeouts, pool bounds, TLS, credentials, and database precedence behave identically across
-     * all deployment shapes (URI {@code /db} wins when present; otherwise {@link #database()}
-     * applies).
+     * Builds a new {@link JedisPool} funneling both URI and host/port settings through
+     * {@link DefaultJedisClientConfig}; URI {@code /db} wins when present.
      */
     public JedisPool createPool() {
         JedisPoolConfig poolConfig = new JedisPoolConfig();
         poolConfig.setMaxTotal(maxTotalConnections);
-        // Match maxIdle to maxTotal to prevent connection churn under steady concurrency,
-        // and bound pool borrow waits to connectTimeout instead of blocking indefinitely.
         poolConfig.setMaxIdle(maxTotalConnections);
         poolConfig.setMaxWait(connectTimeout);
-        int connectMs = toTimeoutMillis(connectTimeout);
-        int socketMs = toTimeoutMillis(socketTimeout);
-
-        String targetHost;
-        int targetPort;
-        boolean targetSsl;
-        int targetDatabase;
         DefaultJedisClientConfig.Builder clientConfig = DefaultJedisClientConfig.builder()
-                .connectionTimeoutMillis(connectMs)
-                .socketTimeoutMillis(socketMs);
+                .connectionTimeoutMillis(toTimeoutMillis(connectTimeout))
+                .socketTimeoutMillis(toTimeoutMillis(socketTimeout));
+        String targetHost = host;
+        int targetPort = port;
+        boolean targetSsl = ssl;
+        int targetDatabase = database;
         if (uri != null) {
             targetHost = uri.getHost();
             targetPort = uri.getPort() == -1 ? DEFAULT_PORT : uri.getPort();
             targetSsl = "rediss".equalsIgnoreCase(uri.getScheme());
             targetDatabase = parseUriDatabase(uri, database);
             applyUriUserInfo(uri, clientConfig);
-            if (password != null && !password.isEmpty()) {
-                clientConfig.password(password);
-            }
-        } else {
-            targetHost = host;
-            targetPort = port;
-            targetSsl = ssl;
-            targetDatabase = database;
-            if (password != null && !password.isEmpty()) {
-                clientConfig.password(password);
-            }
+        }
+        if (password != null && !password.isEmpty()) {
+            clientConfig.password(password);
         }
         clientConfig.database(targetDatabase).ssl(targetSsl);
         return new JedisPool(poolConfig, new HostAndPort(targetHost, targetPort), clientConfig.build());
     }
 
-    /** Extracts optional ACL username and password from decoded URI userinfo without AIOOBE. */
     private static void applyUriUserInfo(URI target, DefaultJedisClientConfig.Builder clientConfig) {
         String userInfo = target.getUserInfo();
         if (userInfo == null || userInfo.isEmpty()) {
             return;
         }
         int colonIndex = userInfo.indexOf(':');
-        if (colonIndex >= 0) {
-            String uriUser = userInfo.substring(0, colonIndex);
-            String uriPassword = userInfo.substring(colonIndex + 1);
-            if (!uriUser.isEmpty()) {
-                clientConfig.user(uriUser);
-            }
-            if (!uriPassword.isEmpty()) {
-                clientConfig.password(uriPassword);
-            }
-        } else {
+        if (colonIndex < 0) {
             clientConfig.user(userInfo);
+            return;
+        }
+        String uriUser = userInfo.substring(0, colonIndex);
+        String uriPassword = userInfo.substring(colonIndex + 1);
+        if (!uriUser.isEmpty()) {
+            clientConfig.user(uriUser);
+        }
+        if (!uriPassword.isEmpty()) {
+            clientConfig.password(uriPassword);
         }
     }
 
-    /** Returns a diagnostic summary with password and URI userinfo strictly redacted. */
     @Override
     public String toString() {
-        return "RedisOptions{"
-                + "uri=" + redactUri(uri)
+        return "RedisOptions{uri=" + redactUri(uri)
                 + ", host='" + host + '\''
                 + ", port=" + port
                 + ", password=" + (password == null ? "null" : REDACTED)
@@ -214,25 +180,18 @@ public final class RedisOptions {
                 + ", socketTimeout=" + socketTimeout
                 + ", permitTtl=" + permitTtl
                 + ", permitRenewInterval=" + permitRenewInterval
-                + ", maxTotalConnections=" + maxTotalConnections
-                + '}';
+                + ", maxTotalConnections=" + maxTotalConnections + '}';
     }
 
-    /** Converts a positive duration to a bounded Jedis millisecond timeout without overflow. */
     private static int toTimeoutMillis(Duration duration) {
-        long millis;
         try {
-            millis = duration.toMillis();
+            long millis = duration.toMillis();
+            return millis <= 0L ? 1 : (int) Math.min(Integer.MAX_VALUE, millis);
         } catch (ArithmeticException overflow) {
             return Integer.MAX_VALUE;
         }
-        if (millis <= 0L) {
-            return 1;
-        }
-        return (int) Math.min(Integer.MAX_VALUE, millis);
     }
 
-    /** Parses the optional leading {@code /<db>} path segment from a Redis URI. */
     private static int parseUriDatabase(URI target, int fallbackDatabase) {
         String path = target.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
@@ -257,7 +216,6 @@ public final class RedisOptions {
         }
     }
 
-    /** Strips raw userinfo from a URI while preserving scheme, host, port, path, and query shape. */
     private static String redactUri(URI target) {
         if (target == null) {
             return "null";
@@ -267,9 +225,7 @@ public final class RedisOptions {
             return target.toString();
         }
         String rawAuthority = target.getRawAuthority();
-        String hostAndPort = rawAuthority == null
-                ? ""
-                : rawAuthority.substring(rawAuthority.indexOf('@') + 1);
+        String hostAndPort = rawAuthority == null ? "" : rawAuthority.substring(rawAuthority.indexOf('@') + 1);
         StringBuilder sb = new StringBuilder();
         if (target.getScheme() != null) {
             sb.append(target.getScheme()).append("://");
@@ -287,7 +243,6 @@ public final class RedisOptions {
         return sb.toString();
     }
 
-    /** Normalizes {@code keyPrefix} by trimming whitespace and stripping outer colons. */
     private static String normalizeKeyPrefix(String raw) {
         Objects.requireNonNull(raw, "keyPrefix");
         String trimmed = raw.trim();
@@ -314,6 +269,32 @@ public final class RedisOptions {
         return value;
     }
 
+    private static void validateUri(URI uri, int database, String password) {
+        String scheme = uri.getScheme();
+        if (scheme == null) {
+            throw JaException.invalidArgument("uri scheme must be redis or rediss");
+        }
+        String lower = scheme.toLowerCase(Locale.ROOT);
+        if (!"redis".equals(lower) && !"rediss".equals(lower)) {
+            throw JaException.invalidArgument(
+                    "Unsupported Redis URI scheme: " + scheme + " (expected redis or rediss)");
+        }
+        String uriHost = uri.getHost();
+        if (uriHost == null || uriHost.isBlank()) {
+            throw JaException.invalidArgument("Redis URI must include a host");
+        }
+        int uriPort = uri.getPort();
+        if (uriPort != -1 && (uriPort < 1 || uriPort > 65535)) {
+            throw JaException.invalidArgument("Redis URI port must be between 1 and 65535");
+        }
+        // Eagerly validate optional /<db> segment at build time rather than in createPool().
+        parseUriDatabase(uri, database);
+        String rawUserInfo = uri.getRawUserInfo();
+        if (rawUserInfo != null && !rawUserInfo.isEmpty() && password != null && !password.isEmpty()) {
+            throw JaException.invalidArgument("Cannot specify both Redis URI userinfo and separate password");
+        }
+    }
+
     /** Fluent builder for {@link RedisOptions}. */
     public static final class Builder {
         private URI uri;
@@ -332,76 +313,61 @@ public final class RedisOptions {
         private Builder() {
         }
 
-        /** Sets an optional {@code redis://} or {@code rediss://} URI. */
         public Builder uri(URI uri) {
             this.uri = uri;
             return this;
         }
 
-        /** Sets the Redis hostname used when {@code uri} is not supplied. */
         public Builder host(String host) {
             this.host = host;
             return this;
         }
 
-        /** Sets the Redis TCP port ({@code 1..65535}). */
         public Builder port(int port) {
             this.port = port;
             return this;
         }
 
-        /** Sets the optional Redis password. */
         public Builder password(String password) {
             this.password = password;
             return this;
         }
 
-        /** Sets the Redis database index ({@code >= 0}). */
         public Builder database(int database) {
             this.database = database;
             return this;
         }
 
-        /** Sets whether TLS is enabled when {@code uri} is not supplied. */
         public Builder ssl(boolean ssl) {
             this.ssl = ssl;
             return this;
         }
 
-        /** Sets the key namespace prefix (normalized by stripping leading/trailing {@code :}). */
         public Builder keyPrefix(String keyPrefix) {
             this.keyPrefix = keyPrefix;
             return this;
         }
 
-        /** Sets the TCP connect timeout (strictly positive). */
         public Builder connectTimeout(Duration connectTimeout) {
             this.connectTimeout = connectTimeout;
             return this;
         }
 
-        /** Sets the socket read/write timeout (strictly positive). */
         public Builder socketTimeout(Duration socketTimeout) {
             this.socketTimeout = socketTimeout;
             return this;
         }
 
-        /** Sets the distributed admission permit lease TTL (strictly positive). */
         public Builder permitTtl(Duration permitTtl) {
             this.permitTtl = permitTtl;
             return this;
         }
 
-        /**
-         * Sets the permit renewal interval; defaults to {@code max(100ms, permitTtl / 3)} when
-         * {@code permitTtl > 100ms}, or {@code permitTtl / 3} for shorter test TTLs.
-         */
         public Builder permitRenewInterval(Duration permitRenewInterval) {
             this.permitRenewInterval = permitRenewInterval;
             return this;
         }
 
-        /** Sets the maximum number of pooled Jedis connections ({@code >= 1}). */
         public Builder maxTotalConnections(int maxTotalConnections) {
             this.maxTotalConnections = maxTotalConnections;
             return this;
@@ -410,33 +376,7 @@ public final class RedisOptions {
         /** Validates every field and constructs an immutable {@link RedisOptions} snapshot. */
         public RedisOptions build() {
             if (uri != null) {
-                String scheme = uri.getScheme();
-                if (scheme == null) {
-                    throw JaException.invalidArgument("uri scheme must be redis or rediss");
-                }
-                String lower = scheme.toLowerCase(Locale.ROOT);
-                if (!"redis".equals(lower) && !"rediss".equals(lower)) {
-                    throw JaException.invalidArgument(
-                            "Unsupported Redis URI scheme: " + scheme + " (expected redis or rediss)");
-                }
-                String uriHost = uri.getHost();
-                if (uriHost == null || uriHost.isBlank()) {
-                    throw JaException.invalidArgument("Redis URI must include a host");
-                }
-                int uriPort = uri.getPort();
-                if (uriPort != -1 && (uriPort < 1 || uriPort > 65535)) {
-                    throw JaException.invalidArgument("Redis URI port must be between 1 and 65535");
-                }
-                // Eagerly validate optional /<db> segment at build time rather than in createPool().
-                parseUriDatabase(uri, database);
-                String rawUserInfo = uri.getRawUserInfo();
-                if (rawUserInfo != null
-                        && !rawUserInfo.isEmpty()
-                        && password != null
-                        && !password.isEmpty()) {
-                    throw JaException.invalidArgument(
-                            "Cannot specify both Redis URI userinfo and separate password");
-                }
+                validateUri(uri, database, password);
             }
             Objects.requireNonNull(host, "host");
             if (host.isBlank()) {
@@ -454,18 +394,14 @@ public final class RedisOptions {
             this.permitTtl = requirePositive(permitTtl, "permitTtl");
             if (this.permitRenewInterval == null) {
                 Duration third = this.permitTtl.dividedBy(3L);
-                if (MIN_DEFAULT_RENEW_INTERVAL.compareTo(this.permitTtl) < 0) {
-                    this.permitRenewInterval = third.compareTo(MIN_DEFAULT_RENEW_INTERVAL) < 0
-                            ? MIN_DEFAULT_RENEW_INTERVAL
-                            : third;
-                } else {
-                    this.permitRenewInterval = third;
-                }
+                this.permitRenewInterval = MIN_DEFAULT_RENEW_INTERVAL.compareTo(this.permitTtl) < 0
+                        && third.compareTo(MIN_DEFAULT_RENEW_INTERVAL) < 0
+                        ? MIN_DEFAULT_RENEW_INTERVAL
+                        : third;
             }
             requirePositive(this.permitRenewInterval, "permitRenewInterval");
             if (this.permitRenewInterval.compareTo(this.permitTtl) >= 0) {
-                throw JaException.invalidArgument(
-                        "permitRenewInterval must be strictly less than permitTtl");
+                throw JaException.invalidArgument("permitRenewInterval must be strictly less than permitTtl");
             }
             if (maxTotalConnections < 1) {
                 throw JaException.invalidArgument("maxTotalConnections must be at least 1");

@@ -369,10 +369,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
      * during turn planning ({@code null} retains the default five-second ceiling).
      */
     public B contributorTimeout(Duration value) {
-        if (value != null && (value.isZero() || value.isNegative())) {
-            throw JaException.invalidArgument("contributorTimeout must be positive");
-        }
-        contributorTimeout = value;
+        contributorTimeout = SessionCoordinationSupport.requirePositiveIfPresent(value, "contributorTimeout");
         return self();
     }
 
@@ -420,21 +417,13 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
 
     /** Sets the positive journal catch-up poll interval used by {@link EventDeliveryOptions}. */
     public B journalPollInterval(Duration value) {
-        Objects.requireNonNull(value, "journalPollInterval");
-        if (value.isZero() || value.isNegative()) {
-            throw JaException.invalidArgument("journalPollInterval must be positive");
-        }
-        journalPollInterval = value;
+        journalPollInterval = SessionCoordinationSupport.requirePositive(value, "journalPollInterval");
         return self();
     }
 
     /** Sets the positive maximum SSE subscription lifetime used by {@link EventDeliveryOptions}. */
     public B maxSubscriptionLifetime(Duration value) {
-        Objects.requireNonNull(value, "maxSubscriptionLifetime");
-        if (value.isZero() || value.isNegative()) {
-            throw JaException.invalidArgument("maxSubscriptionLifetime must be positive");
-        }
-        maxSubscriptionLifetime = value;
+        maxSubscriptionLifetime = SessionCoordinationSupport.requirePositive(value, "maxSubscriptionLifetime");
         return self();
     }
 
@@ -473,10 +462,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
      * streamed model output (never reset by keepalives or headers).
      */
     public B ttftTimeout(Duration value) {
-        if (value != null && (value.isZero() || value.isNegative())) {
-            throw JaException.invalidArgument("ttftTimeout must be positive");
-        }
-        ttftTimeout = value;
+        ttftTimeout = SessionCoordinationSupport.requirePositiveIfPresent(value, "ttftTimeout");
         return self();
     }
 
@@ -606,11 +592,7 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
 
     /** Sets the positive sweep interval used by the background recovery scanner. */
     public B recoveryInterval(Duration value) {
-        Objects.requireNonNull(value, "recoveryInterval");
-        if (value.isZero() || value.isNegative()) {
-            throw JaException.invalidArgument("recoveryInterval must be positive");
-        }
-        recoveryInterval = value;
+        recoveryInterval = SessionCoordinationSupport.requirePositive(value, "recoveryInterval");
         return self();
     }
 
@@ -625,21 +607,13 @@ public class AgentRuntimeBuilder<B extends AgentRuntimeBuilder<B>> {
 
     /** Sets the finite shutdown deadline applied by runtime closure. */
     public B shutdownTimeout(Duration value) {
-        Objects.requireNonNull(value, "shutdownTimeout");
-        if (value.isNegative()) {
-            throw JaException.invalidArgument("shutdownTimeout cannot be negative");
-        }
-        shutdownTimeout = value;
+        shutdownTimeout = SessionCoordinationSupport.requireNonNegative(value, "shutdownTimeout");
         return self();
     }
 
     /** Sets the positive lease duration for active execution claims. */
     public B executingClaimLease(Duration value) {
-        Objects.requireNonNull(value, "executingClaimLease");
-        if (value.isNegative() || value.isZero()) {
-            throw JaException.invalidArgument("executingClaimLease must be positive");
-        }
-        executingClaimLease = value;
+        executingClaimLease = SessionCoordinationSupport.requirePositive(value, "executingClaimLease");
         return self();
     }
 

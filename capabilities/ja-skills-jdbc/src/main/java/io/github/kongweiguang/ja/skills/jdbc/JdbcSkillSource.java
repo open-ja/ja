@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.skills.jdbc;
 import io.github.kongweiguang.ja.skills.SkillDescriptor;
 import io.github.kongweiguang.ja.skills.SkillDiagnostic;
 import io.github.kongweiguang.ja.skills.SkillDocument;
-import io.github.kongweiguang.ja.skills.markdown.SkillMarkdownParser;
 import io.github.kongweiguang.ja.skills.SkillScope;
 import io.github.kongweiguang.ja.skills.SkillSource;
 import io.github.kongweiguang.ja.skills.SkillSourceException;
@@ -144,14 +143,8 @@ public final class JdbcSkillSource implements SkillSource {
                 String rowName = rows.getString("name");
                 String description = rows.getString("description");
                 String body = rows.getString("body");
-                if (body != null
-                        && body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                                > SkillMarkdownParser.MAX_FILE_BYTES) {
-                    throw new SkillSourceException(
-                            "Stored skill body exceeds maximum allowed size of "
-                                    + SkillMarkdownParser.MAX_FILE_BYTES + " UTF-8 bytes for '"
-                                    + validName + "' in " + sourceId);
-                }
+                JdbcSkillSchema.requireBodyWithinLimit(
+                        body, "Stored skill body", "'" + validName + "' in " + sourceId);
                 boolean disableModelInvocation = rows.getBoolean("disable_model_invocation");
                 try {
                     SkillDescriptor descriptor = new SkillDescriptor(

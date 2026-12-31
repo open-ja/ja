@@ -185,10 +185,7 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
             disconnectQuietly(jedisToClose);
         }
         synchronized (commandLock) {
-            activeJedis = null;
-            activePubSub = null;
-            subscribedChannels.clear();
-            pendingInitial.clear();
+            clearActiveStateLocked();
         }
         if (toJoin != null && toJoin != Thread.currentThread()) {
             toJoin.interrupt();
@@ -247,10 +244,7 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                 } finally {
                     stopActiveWatchdog();
                     synchronized (commandLock) {
-                        activePubSub = null;
-                        activeJedis = null;
-                        subscribedChannels.clear();
-                        pendingInitial.clear();
+                        clearActiveStateLocked();
                     }
                 }
             } catch (RuntimeException failure) {
@@ -345,6 +339,13 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                     pongTimeoutMs);
             disconnectQuietly(jedis);
         }
+    }
+
+    private void clearActiveStateLocked() {
+        activeJedis = null;
+        activePubSub = null;
+        subscribedChannels.clear();
+        pendingInitial.clear();
     }
 
     private void stopActiveWatchdog() {

@@ -74,12 +74,7 @@ final class FinalizeTurnPhase {
 
     /** Executes Phase 5 ({@link ExecutionPhase#FINALIZE_TURN}). */
     void handle(RunSegmentContext segment) {
-        if (segment.isCancelled()) {
-            if (segment.isRuntimeShutdown()) {
-                finalizeRunPhase.exitForRuntimeShutdown(segment);
-                return;
-            }
-            finalizeRunPhase.transitionToFinalizeCancelled(segment);
+        if (finalizeRunPhase.exitIfCancelled(segment)) {
             return;
         }
         segment.rehydrateTurnArtifactsIfMissing();
@@ -435,20 +430,10 @@ final class FinalizeTurnPhase {
                 outputProgress.correctionAttempts(),
                 null,
                 outputProgress.maxCorrectionAttempts());
-        RunCheckpoint nextCheckpoint = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                ExecutionPhase.PREPARE_TURN,
-                nextTurnIndex,
-                segment.session.tipEntryId(),
-                null,
-                null,
-                segment.checkpoint.profile(),
-                TurnSnapshot.initial(nextTurnIndex),
-                accounting,
-                nextTurnOutput,
-                nextQueues,
-                segment.checkpoint.discoveredTools());
+        RunCheckpoint nextCheckpoint = RunCommitSupport.nextCheckpoint(
+                segment, ExecutionPhase.PREPARE_TURN, nextTurnIndex, segment.session.tipEntryId(),
+                null, null, TurnSnapshot.initial(nextTurnIndex), accounting, nextTurnOutput,
+                nextQueues, segment.checkpoint.discoveredTools());
         CommitResult committed = segment.commit(new RunCommit.AdvancePhase(
                 segment.runKey,
                 segment.run.revision(),

@@ -49,7 +49,6 @@ import io.github.kongweiguang.ja.agent.profile.RunProfileResolver;
 import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
-import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.subrun.CancelSubtaskTool;
@@ -80,8 +79,6 @@ import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
-import io.github.kongweiguang.ja.ai.model.DocumentContent;
-import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.PromptCachePolicy;
 import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
@@ -92,7 +89,6 @@ import io.github.kongweiguang.ja.ai.spi.ProviderRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -179,23 +175,17 @@ final class RuntimeAssembler {
         /** Releases all resources created during assembly if post-assemble startup fails. */
         void rollbackStartup() {
             lifecycleManager.unregisterOpenInstance();
-            if (recoveryScanner != null) {
-                RuntimeLifecycleManager.closeQuietly(
-                        "recoveryScanner", () -> recoveryScanner.close(Duration.ZERO));
-            }
-            compactionDeadlineScheduler.shutdownNow();
-            leaseScheduler.shutdownNow();
-            reconcileScheduler.shutdownNow();
-            deadlineScheduler.shutdownNow();
-            toolExecutor.shutdownNow();
-            executor.shutdownNow();
-            RuntimeLifecycleManager.closeQuietly("extensionRegistry", extensionRegistry::closeOwned);
-            if (ownsEventDelivery) {
-                RuntimeLifecycleManager.closeQuietly("eventDelivery", eventDelivery::close);
-            }
-            if (ownsProviderRegistry) {
-                RuntimeLifecycleManager.closeQuietly("providerRegistry", providerRegistry::close);
-            }
+            closeResources(
+                    recoveryScanner,
+                    compactionDeadlineScheduler,
+                    leaseScheduler,
+                    reconcileScheduler,
+                    deadlineScheduler,
+                    toolExecutor,
+                    executor,
+                    extensionRegistry,
+                    ownsEventDelivery ? eventDelivery : null,
+                    ownsProviderRegistry ? providerRegistry : null);
         }
 
         /** Publishes a live envelope through the authoritative {@link EventDelivery} owner. */
@@ -239,29 +229,16 @@ final class RuntimeAssembler {
 
         /** Creates a {@link RequestPlanner} bound to a session context manager and budget reserver. */
         RequestPlanner newRequestPlanner(ContextManager contextManager, BudgetReserver budgetReserver) {
-            Objects.requireNonNull(contextManager, "contextManager");
-            return new RequestPlanner(
+            return createRequestPlanner(
+                    store,
                     providerRegistry,
                     attachmentPolicy,
                     tokenEstimator,
                     contextManager,
                     contextPolicy,
-                    sessionKey -> reference -> {
-                        StoredAttachment stored = store
-                                .findAttachment(sessionKey, reference.attachmentId())
-                                .orElseThrow(() -> JaException.protocolError(
-                                        "Stored attachment is missing: " + reference.attachmentId()));
-                        String base64 = Base64.getEncoder().encodeToString(stored.content());
-                        return switch (reference.modality()) {
-                            case IMAGE -> new ImageContent(base64, reference.mimeType());
-                            case PDF, TEXT_DOCUMENT ->
-                                    new DocumentContent(base64, reference.mimeType(), reference.fileName());
-                            default -> throw JaException.protocolError(
-                                    "Unsupported stored attachment modality: " + reference.modality());
-                        };
-                    },
                     turnPlanner,
-                    () -> extensionRegistry.currentContextContributors(contextContributors),
+                    extensionRegistry,
+                    contextContributors,
                     middlewares,
                     modelRouter,
                     budgetReserver,
@@ -634,28 +611,16 @@ final class RuntimeAssembler {
             deadlineRef.set(deadlineCoordinator);
 
             ContextManager runContextManager = new ContextManager(tokenEstimator);
-            RequestPlanner enginePlanner = new RequestPlanner(
+            RequestPlanner enginePlanner = createRequestPlanner(
+                    store,
                     providerRegistry,
                     attachmentPolicy,
                     tokenEstimator,
                     runContextManager,
                     contextPolicy,
-                    sessionKey -> reference -> {
-                        StoredAttachment stored = store
-                                .findAttachment(sessionKey, reference.attachmentId())
-                                .orElseThrow(() -> JaException.protocolError(
-                                        "Stored attachment is missing: " + reference.attachmentId()));
-                        String base64 = Base64.getEncoder().encodeToString(stored.content());
-                        return switch (reference.modality()) {
-                            case IMAGE -> new ImageContent(base64, reference.mimeType());
-                            case PDF, TEXT_DOCUMENT ->
-                                    new DocumentContent(base64, reference.mimeType(), reference.fileName());
-                            default -> throw JaException.protocolError(
-                                    "Unsupported stored attachment modality: " + reference.modality());
-                        };
-                    },
                     turnPlanner,
-                    () -> extensionRegistry.currentContextContributors(contextContributors),
+                    extensionRegistry,
+                    contextContributors,
                     middlewares,
                     modelRouter,
                     null,
@@ -814,41 +779,89 @@ final class RuntimeAssembler {
             operationalMetrics.bindRecoveryBacklog(recoveryScanner::lastBacklogCount);
             return assembled;
         } catch (Throwable error) {
-            if (createdRecoveryScanner != null) {
-                RunRecoveryScanner scannerToClose = createdRecoveryScanner;
-                RuntimeLifecycleManager.closeQuietly(
-                        "recoveryScanner", () -> scannerToClose.close(Duration.ZERO));
-            }
-            if (createdCompactionDeadlineScheduler != null) {
-                createdCompactionDeadlineScheduler.shutdownNow();
-            }
-            if (createdLeaseScheduler != null) {
-                createdLeaseScheduler.shutdownNow();
-            }
-            if (createdReconcileScheduler != null) {
-                createdReconcileScheduler.shutdownNow();
-            }
-            if (createdDeadlineScheduler != null) {
-                createdDeadlineScheduler.shutdownNow();
-            }
-            if (createdToolExecutor != null) {
-                createdToolExecutor.shutdownNow();
-            }
-            if (createdExecutor != null) {
-                createdExecutor.shutdownNow();
-            }
-            if (createdExtensionRegistry != null) {
-                RuntimeLifecycleManager.closeQuietly(
-                        "extensionRegistry", createdExtensionRegistry::closeOwned);
-            }
-            if (createdEventDelivery != null) {
-                RuntimeLifecycleManager.closeQuietly("eventDelivery", createdEventDelivery::close);
-            }
-            if (createdProviderRegistry != null) {
-                RuntimeLifecycleManager.closeQuietly(
-                        "providerRegistry", createdProviderRegistry::close);
-            }
+            closeResources(
+                    createdRecoveryScanner,
+                    createdCompactionDeadlineScheduler,
+                    createdLeaseScheduler,
+                    createdReconcileScheduler,
+                    createdDeadlineScheduler,
+                    createdToolExecutor,
+                    createdExecutor,
+                    createdExtensionRegistry,
+                    createdEventDelivery,
+                    createdProviderRegistry);
             throw error;
+        }
+    }
+
+    /** Creates a {@link RequestPlanner} backed by shared stored-attachment loading. */
+    private static RequestPlanner createRequestPlanner(
+            AgentStore store,
+            ProviderRegistry providerRegistry,
+            AttachmentPolicy attachmentPolicy,
+            TokenEstimator tokenEstimator,
+            ContextManager contextManager,
+            ContextPolicy contextPolicy,
+            TurnPlanner turnPlanner,
+            ExtensionRegistry extensionRegistry,
+            List<ContextContributor> contextContributors,
+            List<AgentMiddleware> middlewares,
+            ModelRouter modelRouter,
+            BudgetReserver budgetReserver,
+            Duration contributorTimeout) {
+        Objects.requireNonNull(contextManager, "contextManager");
+        return new RequestPlanner(
+                providerRegistry,
+                attachmentPolicy,
+                tokenEstimator,
+                contextManager,
+                contextPolicy,
+                sessionKey -> reference ->
+                        SessionCoordinationSupport.loadStoredAttachment(store, sessionKey, reference, false),
+                turnPlanner,
+                () -> extensionRegistry.currentContextContributors(contextContributors),
+                middlewares,
+                modelRouter,
+                budgetReserver,
+                contributorTimeout);
+    }
+
+    /** Releases any initialized runtime executors and owned registries in reverse dependency order. */
+    private static void closeResources(
+            RunRecoveryScanner recoveryScanner,
+            ExecutorService compactionDeadlineScheduler,
+            ExecutorService leaseScheduler,
+            ExecutorService reconcileScheduler,
+            ExecutorService deadlineScheduler,
+            ExecutorService toolExecutor,
+            ExecutorService executor,
+            ExtensionRegistry extensionRegistry,
+            EventDelivery ownedEventDelivery,
+            ProviderRegistry ownedProviderRegistry) {
+        if (recoveryScanner != null) {
+            RuntimeLifecycleManager.closeQuietly(
+                    "recoveryScanner", () -> recoveryScanner.close(Duration.ZERO));
+        }
+        shutdownNowIfPresent(compactionDeadlineScheduler);
+        shutdownNowIfPresent(leaseScheduler);
+        shutdownNowIfPresent(reconcileScheduler);
+        shutdownNowIfPresent(deadlineScheduler);
+        shutdownNowIfPresent(toolExecutor);
+        shutdownNowIfPresent(executor);
+        if (extensionRegistry != null) {
+            RuntimeLifecycleManager.closeQuietly("extensionRegistry", extensionRegistry::closeOwned);
+        }
+        if (ownedEventDelivery != null) {
+            RuntimeLifecycleManager.closeQuietly("eventDelivery", ownedEventDelivery::close);
+        }
+        if (ownedProviderRegistry != null) {
+            RuntimeLifecycleManager.closeQuietly("providerRegistry", ownedProviderRegistry::close);
+        }
+    }
+
+    private static void shutdownNowIfPresent(ExecutorService service) {
+        if (service != null) {
+            service.shutdownNow();
         }
     }
 

@@ -24,7 +24,6 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -71,7 +70,6 @@ import org.slf4j.LoggerFactory;
  */
 final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     private static final Logger LOGGER = LoggerFactory.getLogger(DefaultAgentRun.class);
-    private static final int MAX_DIAGNOSTIC_CHARS = 256;
     private static final Set<String> JOURNAL_ONLY_MILESTONES =
             Set.of("tool.batch_prepared", "tool.batch_committed");
 
@@ -1176,9 +1174,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             return null;
         }
         Long cursor = cursors.pollFirst();
-        if (cursors.isEmpty()) {
-            pendingCommittedCursors.remove(key);
-        }
+        pruneIfEmpty(key, cursors);
         return cursor;
     }
 
@@ -1189,10 +1185,14 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
             return false;
         }
         boolean removed = cursors.removeFirstOccurrence(explicitJournalCursor);
+        pruneIfEmpty(key, cursors);
+        return removed;
+    }
+
+    private void pruneIfEmpty(String key, Deque<Long> cursors) {
         if (cursors.isEmpty()) {
             pendingCommittedCursors.remove(key);
         }
-        return removed;
     }
 
     /** Computes the pending-cursor bucket key for one committed journal milestone. */
@@ -1234,25 +1234,21 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
         }
         JaException failure = result.failure();
         if (failure == null) {
-            String message = result.terminationReason() == null || result.terminationReason().isBlank()
-                    ? (result.state() == RunState.CANCELLED ? "Run cancelled" : "Run failed")
-                    : result.terminationReason();
-            failure = result.state() == RunState.CANCELLED
-                    ? JaException.cancelled(message)
-                    : JaException.internalError(message, null);
+            failure = failureForState(result.state(), result.terminationReason());
         }
         return new AgentEvent.RunFailed(runKey, failure, result.state());
     }
 
     /** Reconstructs a typed failure for restored non-completed durable runs. */
     private static JaException buildStoredFailure(StoredRun stored) {
-        if (stored.state() == RunState.COMPLETED) {
-            return null;
-        }
-        String message = stored.errorMessage() == null || stored.errorMessage().isBlank()
-                ? (stored.state() == RunState.CANCELLED ? "Run cancelled" : "Run failed")
-                : stored.errorMessage();
-        return stored.state() == RunState.CANCELLED
+        return stored.state() == RunState.COMPLETED
+                ? null
+                : failureForState(stored.state(), stored.errorMessage());
+    }
+
+    private static JaException failureForState(RunState state, String rawMessage) {
+        String message = SessionCoordinationSupport.defaultTerminalMessage(state, rawMessage);
+        return state == RunState.CANCELLED
                 ? JaException.cancelled(message)
                 : JaException.internalError(message, null);
     }
@@ -1264,14 +1260,7 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
 
     /** Logs a sanitized warning without exposing raw arguments or credentials. */
     private void logFailure(String phase, Throwable error) {
-        String raw = error.getMessage() == null || error.getMessage().isBlank()
-                ? error.getClass().getSimpleName()
-                : error.getMessage();
-        LOGGER.warn(
-                "Failed {} for run {}: {}",
-                phase,
-                runKey.runId(),
-                SensitiveDataSanitizer.sanitizeDiagnostic(raw, MAX_DIAGNOSTIC_CHARS));
+        LOGGER.warn("Failed {} for run {}: {}", phase, runKey.runId(), SessionCoordinationSupport.safeError(error));
     }
 
     /**
@@ -1329,28 +1318,15 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
 
         @Override
         public void onError(Throwable error) {
-            if (closed.get() || !completed.compareAndSet(false, true)) {
-                return;
-            }
-            activeCallbacks.incrementAndGet();
-            try {
-                if (closed.get()) {
-                    return;
-                }
-                delegate.onError(error);
-            } catch (Throwable callbackError) {
-                LOGGER.warn("Failed middleware observer error callback", callbackError);
-            } finally {
-                closed.set(true);
-                closeHandleOnce();
-                if (activeCallbacks.decrementAndGet() == 0) {
-                    closeDelegateOnce();
-                }
-            }
+            deliverTerminalCallback(() -> delegate.onError(error), "error");
         }
 
         @Override
         public void onComplete() {
+            deliverTerminalCallback(delegate::onComplete, "completion");
+        }
+
+        private void deliverTerminalCallback(Runnable callback, String kind) {
             if (closed.get() || !completed.compareAndSet(false, true)) {
                 return;
             }
@@ -1359,9 +1335,9 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 if (closed.get()) {
                     return;
                 }
-                delegate.onComplete();
+                callback.run();
             } catch (Throwable callbackError) {
-                LOGGER.warn("Failed middleware observer completion callback", callbackError);
+                LOGGER.warn("Failed middleware observer {} callback", kind, callbackError);
             } finally {
                 closed.set(true);
                 closeHandleOnce();

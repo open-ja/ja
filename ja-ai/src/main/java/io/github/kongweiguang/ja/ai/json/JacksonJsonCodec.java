@@ -12,7 +12,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.io.IOException;
-import java.io.StringWriter;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +28,10 @@ public final class JacksonJsonCodec implements JsonCodec {
     private static final int STRICT_MAX_NESTING_DEPTH = 64;
     private static final int STRICT_MAX_NUMBER_LENGTH = 256;
     private static final int STRICT_MAX_STRING_LENGTH = 16_777_216;
+    private static final int DEFAULT_WRITER_BUFFER_CHARS = 256;
+    private static final int MAX_RETAINED_WRITER_BUFFER_CHARS = 65_536;
+    private static final ThreadLocal<StringBuilderWriter> WRITER_BUFFER =
+            ThreadLocal.withInitial(() -> new StringBuilderWriter(DEFAULT_WRITER_BUFFER_CHARS));
     private static final JsonArray EMPTY_ARRAY = new JsonArray(List.of());
     private static final JacksonJsonCodec SHARED = new JacksonJsonCodec();
 
@@ -60,13 +64,23 @@ public final class JacksonJsonCodec implements JsonCodec {
     @Override
     public String toJson(JsonValue value) {
         Objects.requireNonNull(value, "value");
-        StringWriter writer = new StringWriter(128);
-        try (JsonGenerator generator = objectMapper.getFactory().createGenerator(writer)) {
-            writeValue(generator, value);
-        } catch (IOException error) {
-            throw JaException.internalError("Failed to serialize JSON value", error);
+        StringBuilderWriter writer = WRITER_BUFFER.get();
+        StringBuilder buffer = writer.buffer;
+        buffer.setLength(0);
+        try {
+            try (JsonGenerator generator = objectMapper.getFactory().createGenerator(writer)) {
+                writeValue(generator, value);
+            } catch (IOException error) {
+                throw JaException.internalError("Failed to serialize JSON value", error);
+            }
+            return buffer.toString();
+        } finally {
+            if (buffer.capacity() > MAX_RETAINED_WRITER_BUFFER_CHARS) {
+                WRITER_BUFFER.remove();
+            } else {
+                buffer.setLength(0);
+            }
         }
-        return writer.toString();
     }
 
     /** Parses malformed input as a third-party protocol failure without allocating a JsonNode tree. */
@@ -248,14 +262,14 @@ public final class JacksonJsonCodec implements JsonCodec {
 
     /** Reads an object starting at {@link JsonToken#START_OBJECT} and hands ownership directly to {@link JsonObject}. */
     private JsonObject readObject(JsonParser parser) throws IOException {
-        LinkedHashMap<String, JsonValue> fields = new LinkedHashMap<>();
+        LinkedHashMap<String, JsonValue> fields = null;
         while (true) {
             JsonToken token = parser.nextToken();
             if (token == null) {
                 throw JaException.protocolError("Unexpected end of JSON input");
             }
             if (token == JsonToken.END_OBJECT) {
-                return JsonObject.ofTrusted(fields);
+                return fields == null ? JsonObject.empty() : JsonObject.ofTrusted(fields);
             }
             if (token != JsonToken.FIELD_NAME) {
                 throw JaException.protocolError("Expected JSON field name");
@@ -264,22 +278,67 @@ public final class JacksonJsonCodec implements JsonCodec {
             if (parser.nextToken() == null) {
                 throw JaException.protocolError("Unexpected end of JSON input");
             }
+            if (fields == null) {
+                fields = LinkedHashMap.newLinkedHashMap(4);
+            }
             fields.put(key, readValue(parser));
         }
     }
 
     /** Reads an array starting at {@link JsonToken#START_ARRAY} into an immutable domain array. */
     private JsonArray readArray(JsonParser parser) throws IOException {
-        List<JsonValue> items = new ArrayList<>();
+        List<JsonValue> items = null;
         while (true) {
             JsonToken token = parser.nextToken();
             if (token == null) {
                 throw JaException.protocolError("Unexpected end of JSON input");
             }
             if (token == JsonToken.END_ARRAY) {
-                return items.isEmpty() ? EMPTY_ARRAY : new JsonArray(items);
+                return items == null ? EMPTY_ARRAY : new JsonArray(items);
+            }
+            if (items == null) {
+                items = new ArrayList<>(4);
             }
             items.add(readValue(parser));
+        }
+    }
+
+    /** Unsynchronized reusable {@link Writer} backed by a {@link StringBuilder} to avoid {@code StringWriter} locking. */
+    private static final class StringBuilderWriter extends Writer {
+        private final StringBuilder buffer;
+
+        private StringBuilderWriter(int initialCapacity) {
+            this.buffer = new StringBuilder(initialCapacity);
+        }
+
+        @Override
+        public void write(int c) {
+            buffer.append((char) c);
+        }
+
+        @Override
+        public void write(char[] cbuf, int off, int len) {
+            buffer.append(cbuf, off, len);
+        }
+
+        @Override
+        public void write(String str) {
+            buffer.append(str);
+        }
+
+        @Override
+        public void write(String str, int off, int len) {
+            buffer.append(str, off, off + len);
+        }
+
+        @Override
+        public void flush() {
+            return;
+        }
+
+        @Override
+        public void close() {
+            return;
         }
     }
 }

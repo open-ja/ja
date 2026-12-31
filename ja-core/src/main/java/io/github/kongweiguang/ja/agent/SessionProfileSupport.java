@@ -15,18 +15,13 @@ import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.session.SessionNotFoundException;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
-import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.model.DocumentContent;
-import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -118,24 +113,11 @@ final class SessionProfileSupport {
             return Optional.empty();
         }
         synchronized (state.stateLock) {
-            if (matchesPinnedContract(state.activeRun, runKey, contractId, expectedFingerprint)) {
-                return Optional.of(state.activeRun.outputContract());
-            }
-            DefaultAgentRun<?> suspended = state.suspendedRunsById.get(runKey.runId());
-            if (matchesPinnedContract(suspended, runKey, contractId, expectedFingerprint)) {
-                return Optional.of(suspended.outputContract());
-            }
-            DefaultAgentRun<?> reconcilable = state.reconcilableRunsById.get(runKey.runId());
-            if (matchesPinnedContract(reconcilable, runKey, contractId, expectedFingerprint)) {
-                return Optional.of(reconcilable.outputContract());
-            }
-            for (DefaultAgentRun<?> observer : state.observersByRunId.getOrDefault(runKey.runId(), List.of())) {
-                if (matchesPinnedContract(observer, runKey, contractId, expectedFingerprint)) {
-                    return Optional.of(observer.outputContract());
-                }
-            }
+            DefaultAgentRun<?> matched = state.findHandleMatchingLocked(
+                    runKey.runId(),
+                    observer -> matchesPinnedContract(observer, runKey, contractId, expectedFingerprint));
+            return matched == null ? Optional.empty() : Optional.of(matched.outputContract());
         }
-        return Optional.empty();
     }
 
     /** Matches a pinned contract with optional fingerprint enforcement. */
@@ -164,7 +146,7 @@ final class SessionProfileSupport {
             StoredRun validatedRun,
             RecoveryValidationResult.Rejected rejected,
             String action) {
-        String reason = SensitiveDataSanitizer.sanitizeDiagnostic(rejected.reason(), AgentSession.MAX_DIAGNOSTIC_CHARS);
+        String reason = SessionCoordinationSupport.safeDiagnostic(rejected.reason());
         if (!rejected.terminal()) {
             LOGGER.debug("Skipping {} for {}: code={}, reason={}", action, runKey, rejected.code(), reason);
             return;
@@ -177,7 +159,7 @@ final class SessionProfileSupport {
                     rejected.code());
             return;
         }
-        String registrationHint = isOutputContractRejection(rejected)
+        String registrationHint = SessionCoordinationSupport.isOutputContractRejection(rejected)
                 ? "; recoverable structured runs require a matching contract registered with AgentRuntime.Builder.outputContract(...)"
                 : "";
         LOGGER.warn(
@@ -211,8 +193,7 @@ final class SessionProfileSupport {
             LOGGER.debug(
                     "Deferring terminal recovery rejection for {} because supersession check failed: {}",
                     runKey,
-                    SensitiveDataSanitizer.sanitizeDiagnostic(
-                            SessionLifecycleCoordinator.extractMessage(readError), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                    SessionCoordinationSupport.safeError(readError));
             if (session.deps.acceptsNewWork().getAsBoolean()) {
                 session.deps.pendingResumeScheduler().scheduleRetry(runKey, AgentSession.INIT_FAILURE_RETRY_BASE_MILLIS);
             }
@@ -230,15 +211,14 @@ final class SessionProfileSupport {
             return;
         }
         StoredRun freshRun = null;
-        if (isOutputContractRejection(rejected)) {
+        if (SessionCoordinationSupport.isOutputContractRejection(rejected)) {
             try {
                 freshRun = session.deps.runStore().findRun(runKey).orElse(null);
             } catch (RuntimeException readError) {
                 LOGGER.debug(
                         "Deferring output-contract recovery rejection for {} because run lookup failed: {}",
                         runKey,
-                        SensitiveDataSanitizer.sanitizeDiagnostic(
-                                SessionLifecycleCoordinator.extractMessage(readError), AgentSession.MAX_DIAGNOSTIC_CHARS));
+                        SessionCoordinationSupport.safeError(readError));
                 if (session.deps.acceptsNewWork().getAsBoolean()) {
                     session.deps.pendingResumeScheduler().scheduleRetry(runKey, AgentSession.INIT_FAILURE_RETRY_BASE_MILLIS);
                 }
@@ -246,13 +226,13 @@ final class SessionProfileSupport {
             }
         }
         JaException failure = recoveryRejectionException(runKey, rejected);
-        List<DefaultAgentRun<?>> observers = new ArrayList<>();
+        List<DefaultAgentRun<?>> observers;
         boolean releaseAdmissionRun;
         synchronized (state.stateLock) {
             if (state.activeRun != null && state.activeRun.runId().equals(runKey.runId())) {
                 return;
             }
-            if (isOutputContractRejection(rejected)
+            if (SessionCoordinationSupport.isOutputContractRejection(rejected)
                     && freshRun != null
                     && freshRun.outputContractId() != null
                     && hasMatchingContractLocked(
@@ -261,31 +241,9 @@ final class SessionProfileSupport {
                             freshRun.outputContractFingerprint())) {
                 return;
             }
-            List<DefaultAgentRun<?>> registered = state.observersByRunId.get(runKey.runId());
-            if (registered != null) {
-                for (DefaultAgentRun<?> observer : registered) {
-                    if (observer.runKey().equals(runKey) && !SessionObserverRegistry.containsIdentity(observers, observer)) {
-                        observers.add(observer);
-                    }
-                }
-                registered.removeIf(observer -> observer.runKey().equals(runKey));
-                if (registered.isEmpty()) {
-                    state.observersByRunId.remove(runKey.runId());
-                }
-            }
-            DefaultAgentRun<?> reconcilable = state.reconcilableRunsById.get(runKey.runId());
-            if (reconcilable != null && reconcilable.runKey().equals(runKey)) {
-                state.reconcilableRunsById.remove(runKey.runId());
-                if (!SessionObserverRegistry.containsIdentity(observers, reconcilable)) {
-                    observers.add(reconcilable);
-                }
-            }
-            DefaultAgentRun<?> suspended = state.suspendedRunsById.get(runKey.runId());
-            if (suspended != null && suspended.runKey().equals(runKey)) {
-                state.suspendedRunsById.remove(runKey.runId());
-                if (!SessionObserverRegistry.containsIdentity(observers, suspended)) {
-                    observers.add(suspended);
-                }
+            observers = state.collectHandlesForRunLocked(runKey.runId(), runKey);
+            for (DefaultAgentRun<?> observer : observers) {
+                state.removeRunHandleLocked(observer);
             }
             releaseAdmissionRun = !state.hasTrackedHandleLocked(runKey.runId());
             if (releaseAdmissionRun) {
@@ -310,20 +268,10 @@ final class SessionProfileSupport {
                 && Objects.equals(registered.get().fingerprint(), expectedFingerprint)) {
             return true;
         }
-        DefaultAgentRun<?> reconcilable = state.reconcilableRunsById.get(runKey.runId());
-        if (matchesPinnedContractWithFingerprint(reconcilable, runKey, contractId, expectedFingerprint)) {
-            return true;
-        }
-        DefaultAgentRun<?> suspended = state.suspendedRunsById.get(runKey.runId());
-        if (matchesPinnedContractWithFingerprint(suspended, runKey, contractId, expectedFingerprint)) {
-            return true;
-        }
-        for (DefaultAgentRun<?> observer : state.observersByRunId.getOrDefault(runKey.runId(), List.of())) {
-            if (matchesPinnedContractWithFingerprint(observer, runKey, contractId, expectedFingerprint)) {
-                return true;
-            }
-        }
-        return false;
+        return state.findHandleMatchingLocked(
+                runKey.runId(),
+                observer -> matchesPinnedContractWithFingerprint(
+                        observer, runKey, contractId, expectedFingerprint)) != null;
     }
 
     /** Matches a pinned observer contract by run key, contract id, and fingerprint. */
@@ -342,12 +290,6 @@ final class SessionProfileSupport {
         return JaException.suspensionConflict(
                 "Recovery rejected for run '" + runKey.runId() + "' [" + rejected.code() + "]: "
                         + rejected.reason());
-    }
-
-    /** Identifies rejections whose recovery depends on a registered structured-output contract. */
-    static boolean isOutputContractRejection(RecoveryValidationResult.Rejected rejected) {
-        return "OUTPUT_CONTRACT_MISSING".equals(rejected.code())
-                || "OUTPUT_CONTRACT_MISMATCH".equals(rejected.code());
     }
 
     /**
@@ -435,25 +377,7 @@ final class SessionProfileSupport {
 
     /** Checks local handles for an owner callback already queued to publish this run's terminal event. */
     boolean hasPendingTerminalPublicationLocked(String runId) {
-        if (state.activeRun != null
-                && state.activeRun.runId().equals(runId)
-                && state.activeRun.isTerminalPublicationPending()) {
-            return true;
-        }
-        DefaultAgentRun<?> suspended = state.suspendedRunsById.get(runId);
-        if (suspended != null && suspended.isTerminalPublicationPending()) {
-            return true;
-        }
-        DefaultAgentRun<?> reconcilable = state.reconcilableRunsById.get(runId);
-        if (reconcilable != null && reconcilable.isTerminalPublicationPending()) {
-            return true;
-        }
-        for (DefaultAgentRun<?> observer : state.observersByRunId.getOrDefault(runId, List.of())) {
-            if (observer.isTerminalPublicationPending()) {
-                return true;
-            }
-        }
-        return false;
+        return state.findHandleMatchingLocked(runId, DefaultAgentRun::isTerminalPublicationPending) != null;
     }
 
     /** Propagates an externally persisted {@code CancellationIntent} to a locally held handle. */
@@ -478,25 +402,8 @@ final class SessionProfileSupport {
 
     /** Builds an attachment resolver materializing durable references scoped to this session. */
     AttachmentResolver attachmentResolver() {
-        return reference -> {
-            StoredAttachment stored = session.deps.sessionStore().findAttachment(session.key, reference.attachmentId())
-                    .orElseThrow(() -> JaException.protocolError(
-                            "Stored attachment is missing: " + reference.attachmentId()));
-            if (!stored.reference().equals(reference)) {
-                throw JaException.protocolError(
-                        "Stored attachment metadata mismatch: " + reference.attachmentId());
-            }
-            String base64 = Base64.getEncoder().encodeToString(stored.content());
-            return switch (reference.modality()) {
-                case IMAGE -> new ImageContent(base64, reference.mimeType());
-                case PDF, TEXT_DOCUMENT ->
-                        new DocumentContent(base64, reference.mimeType(), reference.fileName());
-                case TEXT -> throw JaException.protocolError(
-                        "Unsupported persisted attachment modality: " + reference.modality());
-                default -> throw JaException.protocolError(
-                        "Unsupported persisted attachment modality: " + reference.modality());
-            };
-        };
+        return reference -> SessionCoordinationSupport.loadStoredAttachment(
+                session.deps.sessionStore(), session.key, reference, true);
     }
 
     /** Resolves the registered contract first, then an exact runtime-local contract pinned to a handle. */

@@ -125,17 +125,7 @@ final class RuntimeDiagnostics {
     RuntimeDescription describe() {
         ExtensionRegistry.CatalogView view = extensionRegistry.currentView();
         List<RuntimeDescription.ProfileSummary> profileSummaries = profiles.values().stream()
-                .map(profile -> new RuntimeDescription.ProfileSummary(
-                        profile.id(),
-                        profile.displayName(),
-                        profile.defaultModel().provider(),
-                        profile.defaultModel().model(),
-                        profile.candidateModels().stream()
-                                .map(ref -> ref.provider() + ":" + ref.model())
-                                .toList(),
-                        profile.allowedTools(),
-                        profile.mcpServerIds(),
-                        profile.defaultOutputContractId() != null))
+                .map(RuntimeDiagnostics::summarizeProfile)
                 .toList();
 
         List<RuntimeDescription.ToolSummary> toolSummaries = new ArrayList<>();

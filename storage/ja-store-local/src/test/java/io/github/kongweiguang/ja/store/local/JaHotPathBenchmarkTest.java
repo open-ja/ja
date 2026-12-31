@@ -99,6 +99,9 @@ final class JaHotPathBenchmarkTest {
                 this::benchInMemorySummarizeAndJournalReplay);
         record(report, "AgentEventWireCodec (10k TextDelta encodes)", 10_000,
                 this::benchAgentEventWireCodecDeltas);
+        record(report, "JsonlAgentStore [BUFFERED_FLUSH] (50 commits + 50 renews + 50 reads + 20-session list)", 151,
+                () -> benchJsonlAgentStoreSessionLifecycle(
+                        tempDir.resolve("jsonl-buffered"), JsonlAgentStore.DurabilityMode.BUFFERED_FLUSH));
 
         System.out.println(report);
     }
@@ -166,8 +169,15 @@ final class JaHotPathBenchmarkTest {
     }
 
     private long benchJsonlAgentStoreSessionLifecycle(Path root) {
+        return benchJsonlAgentStoreSessionLifecycle(root, JsonlAgentStore.DurabilityMode.STRICT_FSYNC);
+    }
+
+    private long benchJsonlAgentStoreSessionLifecycle(
+            Path root, JsonlAgentStore.DurabilityMode durabilityMode) {
         Clock clock = Clock.fixed(T0, ZoneOffset.UTC);
-        JsonlAgentStore store = new JsonlAgentStore(root, clock);
+        JsonlAgentStore store = durabilityMode == JsonlAgentStore.DurabilityMode.STRICT_FSYNC
+                ? new JsonlAgentStore(root, clock)
+                : new JsonlAgentStore(root, clock, durabilityMode);
         for (int s = 0; s < 19; s++) {
             SessionKey sk = new SessionKey("t1", "u1", "bg-" + s);
             store.create(sk, "bg-" + s, Map.of());

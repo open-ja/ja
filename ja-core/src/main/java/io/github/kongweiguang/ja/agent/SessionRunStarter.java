@@ -49,7 +49,6 @@ import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.media.ValidatedAttachment;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
@@ -222,8 +221,7 @@ final class SessionRunStarter {
         session.deps.beginAdmission().run();
         try {
             if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                throw JaException.executionRejected(
-                        "Agent runtime is not accepting new runs (draining or closing)");
+                throw SessionCoordinationSupport.notAcceptingWork("new runs");
             }
 
             String runId = UUID.randomUUID().toString();
@@ -257,8 +255,7 @@ final class SessionRunStarter {
                 // Re-check runtime acceptance AFTER acquiring the blocking permit and BEFORE
                 // persisting any new work so drain() can never race past an admission waiter.
                 if (!session.deps.acceptsNewWork().getAsBoolean()) {
-                    throw JaException.executionRejected(
-                            "Agent runtime is not accepting new runs (draining or closing)");
+                    throw SessionCoordinationSupport.notAcceptingWork("new runs");
                 }
                 permit = session.lifecycle.acquire(SessionLifecycle.Operation.RUN);
                 ensureNoOpenSuspension();
@@ -341,8 +338,7 @@ final class SessionRunStarter {
                 if (!session.deps.acceptsNewWork().getAsBoolean()) {
                     restorePreRunQueuesIfNeeded(preRunRestored, drainedSteering, drainedFollowUp);
                     preRunRestored = true;
-                    throw JaException.executionRejected(
-                            "Agent runtime is not accepting new runs (draining or closing)");
+                    throw SessionCoordinationSupport.notAcceptingWork("new runs");
                 }
                 TraceContext traceContext = session.deps.runDispatcher().captureTraceContext();
                 CommitResult committed;
@@ -369,25 +365,16 @@ final class SessionRunStarter {
                         profileSnapshot.maxTokens(),
                         profileSnapshot.temperature());
                 createdRun.resolvedProfile(resolvedProfile);
-                createdRun.fence(committed.run().fence());
                 createdRun.onCommittedEvents(committed.appendedEvents());
-                createdRun.registerObservers();
                 for (AgentEvent.GuardrailTriggered guardEvent : deferredGuardEvents) {
                     createdRun.emit(guardEvent);
                 }
                 ExecutionFence effectiveFence = committed.run().fence();
-                ExecutionSegment segment = new ExecutionSegment(
-                        createdRun, effectiveFence, permit, runPermit, traceContext);
-                boolean published;
-                synchronized (state.stateLock) {
-                    published = state.tryPublishRunSegmentLocked(createdRun, segment, permit, true);
-                }
-                if (!published) {
-                    SessionLifecycleCoordinator.settleUnpublishedRunForShutdown(createdRun);
+                if (!SessionCoordinationSupport.publishAndDispatchSegment(
+                        session, state, createdRun, effectiveFence, permit, runPermit, traceContext, true)) {
                     throw SessionLifecycleCoordinator.shutdownObservationError();
                 }
                 transferred = true;
-                session.resumeCoordinator.dispatchSegment(createdRun, segment);
                 return createdRun;
             } finally {
                 if (!transferred) {
@@ -411,19 +398,19 @@ final class SessionRunStarter {
             return;
         }
         synchronized (state.stateLock) {
-            for (UserMessage message : steering) {
-                try {
-                    session.steeringQueue.enqueue(message);
-                } catch (JaException ignored) {
-                    // Best-effort restore when queue bounds are saturated by concurrent callers.
-                }
-            }
-            for (UserMessage message : followUp) {
-                try {
-                    session.followUpQueue.enqueue(message);
-                } catch (JaException ignored) {
-                    // Best-effort restore when queue bounds are saturated by concurrent callers.
-                }
+            restoreQueueBestEffort(steering, session.steeringQueue::enqueue);
+            restoreQueueBestEffort(followUp, session.followUpQueue::enqueue);
+        }
+    }
+
+    /** Re-enqueues drained messages best-effort when queue bounds permit. */
+    private static void restoreQueueBestEffort(
+            List<UserMessage> messages, Consumer<UserMessage> enqueuer) {
+        for (UserMessage message : messages) {
+            try {
+                enqueuer.accept(message);
+            } catch (JaException ignored) {
+                // Best-effort restore when queue bounds are saturated by concurrent callers.
             }
         }
     }
@@ -457,33 +444,7 @@ final class SessionRunStarter {
         }
         // Register non-terminal replay handles with the reconciler so callers awaiting result()
         // converge automatically once the owning worker completes or cancels the durable run.
-        DefaultAgentRun<T> snapshot;
-        boolean settleForShutdown = false;
-        synchronized (state.stateLock) {
-            DefaultAgentRun<?> existing = state.liveOrSuspendedLocked(stored.runId());
-            if (existing != null) {
-                return (AgentRun<T>) existing;
-            }
-            snapshot = DefaultAgentRun.restoredSnapshot(
-                    stored,
-                    contract,
-                    session.deps.liveEventChannel(),
-                    session.deps.streamEpoch(),
-                    session.deps.clock(),
-                    session.abortCoordinator::abortHandle);
-            snapshot.commandHandler(session.commandHandler);
-            state.wireLiveSequence(snapshot);
-            if (state.closingOrClosed || session.lifecycle.isClosed()) {
-                settleForShutdown = true;
-            } else {
-                state.reconcilableRunsById.put(stored.runId(), snapshot);
-                state.registerObserverLocked(snapshot);
-            }
-        }
-        if (settleForShutdown) {
-            snapshot.failObservation(SessionLifecycleCoordinator.shutdownObservationError());
-        }
-        return snapshot;
+        return state.resolveOrRegisterNonTerminal(stored, contract, false);
     }
 
     /** Rejects new runs, steering, follow-ups, or compaction while an open suspension owns the session. */
@@ -735,32 +696,14 @@ final class SessionRunStarter {
                         JaException error = JaException.executionRejected(
                                 "Input guardrail '" + guardrail.name()
                                         + "' transformed prompt to non-user message");
-                        emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
-                                runKey,
-                                "input",
-                                guardrail.name(),
-                                "REJECT",
-                                sanitizeGuardReason(error.getMessage()),
-                                now));
+                        emitGuardEvent(eventSink, runKey, guardrail.name(), "REJECT", error.getMessage(), now);
                         throw error;
                     }
                     current = replacement;
-                    emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
-                            runKey,
-                            "input",
-                            guardrail.name(),
-                            "TRANSFORM",
-                            sanitizeGuardReason(transform.reason()),
-                            now));
+                    emitGuardEvent(eventSink, runKey, guardrail.name(), "TRANSFORM", transform.reason(), now);
                 }
                 case ContentGuardDecision.Reject reject -> {
-                    emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
-                            runKey,
-                            "input",
-                            guardrail.name(),
-                            "REJECT",
-                            sanitizeGuardReason(reject.reason()),
-                            now));
+                    emitGuardEvent(eventSink, runKey, guardrail.name(), "REJECT", reject.reason(), now);
                     throw JaException.of(
                             reject.errorCode(),
                             false,
@@ -775,13 +718,7 @@ final class SessionRunStarter {
                     LOGGER.warn(
                             "Input guardrail '{}' returned unsupported Retry decision; rejecting safely",
                             guardrail.name());
-                    emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
-                            runKey,
-                            "input",
-                            guardrail.name(),
-                            "REJECT",
-                            safeReason,
-                            now));
+                    emitGuardEvent(eventSink, runKey, guardrail.name(), "REJECT", safeReason, now);
                     throw JaException.executionRejected(safeReason);
                 }
                 default -> throw JaException.internalError(
@@ -789,6 +726,18 @@ final class SessionRunStarter {
             }
         }
         return current;
+    }
+
+    /** Emits one sanitized input-guardrail audit event onto the optional sink. */
+    private static void emitGuardEvent(
+            Consumer<AgentEvent.GuardrailTriggered> eventSink,
+            RunKey runKey,
+            String guardrailName,
+            String action,
+            String reason,
+            Instant timestamp) {
+        emitSafely(eventSink, new AgentEvent.GuardrailTriggered(
+                runKey, "input", guardrailName, action, sanitizeGuardReason(reason), timestamp));
     }
 
     /** Publishes pre-start guardrail audit events onto the live channel when a prompt is rejected. */
@@ -832,10 +781,7 @@ final class SessionRunStarter {
 
     /** Redacts and bounds guardrail reason text before publishing audit events or logs. */
     private static String sanitizeGuardReason(String reason) {
-        if (reason == null || reason.isBlank()) {
-            return "";
-        }
-        return SensitiveDataSanitizer.sanitizeDiagnostic(reason, AgentSession.MAX_DIAGNOSTIC_CHARS);
+        return reason == null || reason.isBlank() ? "" : SessionCoordinationSupport.safeDiagnostic(reason);
     }
 
     /** Computes a lowercase hexadecimal SHA-256 digest. */

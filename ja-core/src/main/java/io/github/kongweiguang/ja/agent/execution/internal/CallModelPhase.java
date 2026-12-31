@@ -96,12 +96,7 @@ final class CallModelPhase {
 
     /** Executes Phase 2 ({@link ExecutionPhase#CALL_MODEL}). */
     void handle(RunSegmentContext segment) {
-        if (segment.isCancelled()) {
-            if (segment.isRuntimeShutdown()) {
-                finalizeRunPhase.exitForRuntimeShutdown(segment);
-                return;
-            }
-            finalizeRunPhase.transitionToFinalizeCancelled(segment);
+        if (finalizeRunPhase.exitIfCancelled(segment)) {
             return;
         }
         segment.budgetTracker.checkDeadline(segment.currentActiveDuration());
@@ -121,24 +116,15 @@ final class CallModelPhase {
             boolean retrySameCandidate = true;
             while (retrySameCandidate) {
                 retrySameCandidate = false;
-                if (segment.isCancelled()) {
-                    if (segment.isRuntimeShutdown()) {
-                        finalizeRunPhase.exitForRuntimeShutdown(segment);
-                        return;
-                    }
-                    finalizeRunPhase.transitionToFinalizeCancelled(segment);
+                if (finalizeRunPhase.exitIfCancelled(segment)) {
                     return;
                 }
                 int currentAttemptIndex = attemptIndex++;
                 String attemptId = "att-" + UUID.randomUUID();
                 if (previousAttemptId != null) {
                     segment.handle.emit(new AgentEvent.DraftReset(
-                            segment.runKey,
-                            previousAttemptId,
-                            attemptId,
-                            lastError == null
-                                    ? "Retrying model call"
-                                    : RunSupport.safeError(lastError.getMessage())));
+                            segment.runKey, previousAttemptId, attemptId,
+                            lastError == null ? "Retrying model call" : RunSupport.safeError(lastError.getMessage())));
                 }
                 // Re-check live authorization before resolving or invoking each routed provider.
                 RunSupport.verifyModelAuthorization(deps, segment, candidate);
@@ -148,10 +134,8 @@ final class CallModelPhase {
                 segment.budgetTracker.checkDeadline(segment.currentActiveDuration());
                 CompletionRequest outbound = buildOutboundRequest(
                         segment, planned, candidate, candidateCaps, contract, retryFeedbackMessages);
-                if (segment.lease.isFenceLost()
-                        || segment.lease.currentFence().isExpiredAt(deps.clock().instant())) {
-                    LOGGER.warn(
-                            "Stopping model invocation for run {} because execution fence is lost or expired",
+                if (RunSupport.isFenceLostOrExpired(deps, segment)) {
+                    LOGGER.warn("Stopping model invocation for run {} because execution fence is lost or expired",
                             segment.runKey.runId());
                     segment.markLeaseExpiredAndAbort("Execution fence lost or expired");
                     return;
@@ -171,18 +155,12 @@ final class CallModelPhase {
                     segment.turnStartedEmitted = true;
                 }
                 segment.handle.emit(new AgentEvent.ModelCallStarted(
-                        segment.runKey,
-                        segment.checkpoint.turnIndex(),
-                        attemptId,
-                        candidate,
-                        MODEL_PURPOSE_TURN));
+                        segment.runKey, segment.checkpoint.turnIndex(), attemptId, candidate, MODEL_PURPOSE_TURN));
 
-                if (segment.lease.isFenceLost()
-                        || segment.lease.currentFence().isExpiredAt(deps.clock().instant())) {
+                if (RunSupport.isFenceLostOrExpired(deps, segment)) {
                     segment.budgetTracker.release(reservation);
                     segment.markLeaseExpiredAndAbort("Execution fence lost or expired");
-                    LOGGER.warn(
-                            "Stopping model invocation for run {} before streaming because execution fence is lost or expired",
+                    LOGGER.warn("Stopping model invocation for run {} before streaming because execution fence is lost or expired",
                             segment.runKey.runId());
                     return;
                 }
@@ -197,15 +175,8 @@ final class CallModelPhase {
                     // Close the race between candidate selection and the actual provider call.
                     RunSupport.verifyModelAuthorization(deps, segment, candidate);
                     assistant = executeModelStream(
-                            segment,
-                            provider,
-                            outbound,
-                            attemptId,
-                            attemptCancel,
-                            visibleOutputEmitted,
-                            firstOutputSeen,
-                            doneMessage,
-                            sinkError);
+                            segment, provider, outbound, attemptId, attemptCancel,
+                            visibleOutputEmitted, firstOutputSeen, doneMessage, sinkError);
                 } catch (Throwable rawError) {
                     if (rawError instanceof SessionConflictException conflict) {
                         segment.budgetTracker.release(reservation);
@@ -213,58 +184,27 @@ final class CallModelPhase {
                         throw conflict;
                     }
                     if (rawError instanceof RunSegmentContext.TransientProfileResolutionException transientFailure) {
-                        // Authorization refresh is a pause boundary, not a provider failure.
                         segment.budgetTracker.release(reservation);
                         throw transientFailure;
                     }
                     Duration duration = RunSupport.elapsedSince(callStartNanos);
-                    JaException error;
-                    if (deadlineExceeded.get()) {
-                        error = JaException.of(
-                                JaErrorCode.BUDGET_EXCEEDED,
-                                false,
-                                null,
-                                null,
-                                "Run budget deadline exceeded during model call",
-                                rawError);
-                    } else if (ttftExceeded.get()) {
-                        error = JaException.networkTimeout(
-                                "Model call exceeded TTFT timeout of " + ttftTimeout, rawError);
-                    } else {
-                        error = RunSupport.toJaException(rawError, segment.isCancelled());
-                    }
+                    JaException error = classifyCallError(rawError, deadlineExceeded.get(), ttftExceeded.get(), segment);
                     reconcileFailedReservation(segment, reservation, error, visibleOutputEmitted.get());
-                    segment.handle.emit(new AgentEvent.ModelCallEnded(
-                            segment.runKey,
-                            segment.checkpoint.turnIndex(),
-                            attemptId,
-                            candidate,
-                            MODEL_PURPOSE_TURN,
-                            null,
-                            duration,
-                            null,
-                            error));
-                    if (deadlineExceeded.get()) {
+                    emitModelCallEnded(segment, attemptId, candidate, null, duration, null, error);
+                    if (deadlineExceeded.get() || segment.isCancelled() || error.errorCode() == JaErrorCode.CANCELLED) {
                         throw error;
                     }
-                    if (segment.isCancelled() || error.errorCode() == JaErrorCode.CANCELLED) {
-                        throw error;
-                    }
-                    if (contract != null
-                            && !segment.nativeFallbackUsed
-                            && !visibleOutputEmitted.get()
-                            && deps.structuredOutputCoordinator()
-                                    .canFallbackFromNative(contract, candidateCaps, error)) {
+                    if (contract != null && !segment.nativeFallbackUsed && !visibleOutputEmitted.get()
+                            && deps.structuredOutputCoordinator().canFallbackFromNative(contract, candidateCaps, error)) {
                         segment.nativeFallbackUsed = true;
                         previousAttemptId = attemptId;
                         lastError = error;
                         retrySameCandidate = true;
                         continue;
                     }
-                    if (!visibleOutputEmitted.get() && isContextOverflow(error)) {
-                        if (tryReactiveOverflowCompaction(segment, planned, attemptId)) {
-                            return;
-                        }
+                    if (!visibleOutputEmitted.get() && isContextOverflow(error)
+                            && tryReactiveOverflowCompaction(segment, planned, attemptId)) {
+                        return;
                     }
                     lastError = error;
                     previousAttemptId = attemptId;
@@ -284,71 +224,53 @@ final class CallModelPhase {
                     outputGuardRetries++;
                     retryFeedbackMessages.add(UserMessage.text(
                             "[Guardrail feedback] " + retryOutcome.correctiveFeedback()));
-                    segment.handle.emit(new AgentEvent.ModelCallEnded(
-                            segment.runKey,
-                            segment.checkpoint.turnIndex(),
-                            attemptId,
-                            candidate,
-                            MODEL_PURPOSE_TURN,
-                            assistant.usage(),
-                            duration,
-                            assistant.stopReason().name(),
-                            null));
-                    segment.handle.emit(new AgentEvent.BudgetUpdated(
-                            segment.runKey, accounting, profile.budget()));
+                    emitModelCallEnded(segment, attemptId, candidate, assistant.usage(),
+                            duration, assistant.stopReason().name(), null);
+                    emitBudgetUpdated(segment, accounting, profile);
                     previousAttemptId = attemptId;
-                    lastError = JaException.executionRejected(
-                            RunSupport.safeError(retryOutcome.reason()));
+                    lastError = JaException.executionRejected(RunSupport.safeError(retryOutcome.reason()));
                     retrySameCandidate = true;
                     continue;
                 }
                 if (guardOutcome instanceof OutputGuardOutcome.Rejected rejectedOutcome) {
                     JaException rejectedError = rejectedOutcome.toException();
-                    segment.handle.emit(new AgentEvent.ModelCallEnded(
-                            segment.runKey,
-                            segment.checkpoint.turnIndex(),
-                            attemptId,
-                            candidate,
-                            MODEL_PURPOSE_TURN,
-                            assistant.usage(),
-                            duration,
-                            assistant.stopReason().name(),
-                            rejectedError));
-                    segment.handle.emit(new AgentEvent.BudgetUpdated(
-                            segment.runKey, accounting, profile.budget()));
+                    emitModelCallEnded(segment, attemptId, candidate, assistant.usage(),
+                            duration, assistant.stopReason().name(), rejectedError);
+                    emitBudgetUpdated(segment, accounting, profile);
                     throw rejectedError;
                 }
                 assistant = ((OutputGuardOutcome.Accepted) guardOutcome).message();
                 ModelResponseCommit responseCommit =
                         commitSuccessfulModelResponse(segment, assistant, candidate, attemptId, accounting);
-                // Emit MessageEnd before synthetic ToolExecutionEnd closes so live listeners receive
-                // events in exact committed journal-cursor order without backfill discarding the
-                // full assistant message.
-                segment.handle.emit(
-                        new AgentEvent.MessageEnd(segment.runKey, attemptId, assistant),
+                // Emit MessageEnd before synthetic ToolExecutionEnd closes so live listeners observe
+                // committed journal-cursor order without backfill discarding the assistant message.
+                segment.handle.emit(new AgentEvent.MessageEnd(segment.runKey, attemptId, assistant),
                         RunCommitSupport.cursorForEvent(responseCommit.committed(), "message.end"));
                 RunCommitSupport.emitUnexecutedToolClosesAfterCommit(
                         segment, responseCommit.committed(), responseCommit.unexecutedClosedIntents());
-                segment.handle.emit(new AgentEvent.ModelCallEnded(
-                        segment.runKey,
-                        segment.checkpoint.turnIndex(),
-                        attemptId,
-                        candidate,
-                        MODEL_PURPOSE_TURN,
-                        assistant.usage(),
-                        duration,
-                        assistant.stopReason().name(),
-                        null));
-                segment.handle.emit(new AgentEvent.BudgetUpdated(
-                        segment.runKey, accounting, profile.budget()));
+                emitModelCallEnded(segment, attemptId, candidate, assistant.usage(),
+                        duration, assistant.stopReason().name(), null);
+                emitBudgetUpdated(segment, accounting, profile);
                 return;
             }
         }
         if (lastError != null) {
             throw lastError;
         }
-        throw JaException.executionRejected(
-                "No candidate model succeeded for run " + segment.runKey.runId());
+        throw JaException.executionRejected("No candidate model succeeded for run " + segment.runKey.runId());
+    }
+
+    /** Maps a stream failure onto budget, TTFT timeout, cancellation, or provider exception types. */
+    private JaException classifyCallError(
+            Throwable rawError, boolean deadlineExceeded, boolean ttftExceeded, RunSegmentContext segment) {
+        if (deadlineExceeded) {
+            return JaException.of(JaErrorCode.BUDGET_EXCEEDED, false, null, null,
+                    "Run budget deadline exceeded during model call", rawError);
+        }
+        if (ttftExceeded) {
+            return JaException.networkTimeout("Model call exceeded TTFT timeout of " + ttftTimeout, rawError);
+        }
+        return RunSupport.toJaException(rawError, segment.isCancelled());
     }
 
     /** Attempts bounded reactive compaction when the provider rejects a prompt as overflowing. */
@@ -358,14 +280,11 @@ final class CallModelPhase {
             return false;
         }
         int attempts = segment.checkpoint.turn().overflowRecoveryAttempts();
-        if (attempts >= segment.resolvedProfile.effectiveContextPolicy()
-                .maxOverflowRecoveryAttempts()) {
+        if (attempts >= segment.resolvedProfile.effectiveContextPolicy().maxOverflowRecoveryAttempts()) {
             return false;
         }
         segment.handle.emit(new AgentEvent.DraftReset(
-                segment.runKey,
-                attemptId,
-                "overflow-compact-" + (attempts + 1),
+                segment.runKey, attemptId, "overflow-compact-" + (attempts + 1),
                 "Context length exceeded; running reactive compaction"));
         CompactionOutcome outcome = prepareTurnPhase.runCompaction(
                 segment, CompactionTrigger.OVERFLOW, CompactionRequest.overflow(), planned);
@@ -377,29 +296,16 @@ final class CallModelPhase {
         }
         prepareTurnPhase.commitCompaction(segment, outcome, CompactionTrigger.OVERFLOW, true);
         segment.contextManager().invalidateAnchor();
-        RunCheckpoint backToPrepare = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                ExecutionPhase.PREPARE_TURN,
-                segment.checkpoint.turnIndex(),
-                segment.session.tipEntryId(),
-                null,
-                null,
-                segment.checkpoint.profile(),
-                segment.checkpoint.turn(),
+        RunCheckpoint backToPrepare = RunCommitSupport.nextCheckpoint(
+                segment, ExecutionPhase.PREPARE_TURN, segment.checkpoint.turnIndex(),
+                segment.session.tipEntryId(), null, null, segment.checkpoint.turn(),
                 segment.budgetTracker.snapshot(segment.currentActiveDuration()),
-                segment.checkpoint.output(),
-                segment.checkpoint.queues(),
+                segment.checkpoint.output(), segment.checkpoint.queues(),
                 segment.checkpoint.discoveredTools());
         segment.commit(new RunCommit.AdvancePhase(
-                segment.runKey,
-                segment.run.revision(),
-                segment.session.tipEntryId(),
-                segment.lease.currentFence(),
-                ExecutionPhase.PREPARE_TURN,
-                segment.run.state(),
-                backToPrepare,
-                List.of(), List.of()));
+                segment.runKey, segment.run.revision(), segment.session.tipEntryId(),
+                segment.lease.currentFence(), ExecutionPhase.PREPARE_TURN, segment.run.state(),
+                backToPrepare, List.of(), List.of()));
         segment.currentPlannedRequest = null;
         return true;
     }
@@ -417,7 +323,6 @@ final class CallModelPhase {
                 : RunSupport.refreshActiveAuthorization(deps, segment);
         List<ModelRef> allowed = new ArrayList<>(routed.size());
         for (ModelRef model : routed) {
-            // Filter rather than accidentally falling back to a revoked router candidate.
             if (profile.isModelAllowed(model)
                     && deps.profileCeiling().permitsModel(model)
                     && (active == null || active.isModelAllowed(model))
@@ -434,23 +339,18 @@ final class CallModelPhase {
 
     /**
      * Adapts the planned request for the selected candidate and captures its exact output strategy
-     * before streaming, so later provider changes cannot reinterpret the response.
+     * before streaming so later provider changes cannot reinterpret the response.
      */
     private CompletionRequest buildOutboundRequest(
-            RunSegmentContext segment,
-            PlannedRequest planned,
-            ModelRef candidate,
-            ModelCapabilities candidateCaps,
-            OutputContract<?> contract,
+            RunSegmentContext segment, PlannedRequest planned, ModelRef candidate,
+            ModelCapabilities candidateCaps, OutputContract<?> contract,
             List<Message> retryFeedbackMessages) {
         CompletionRequest base = planned.request().model().equals(candidate)
                 ? planned.request()
                 : CompletionRequest.Builder.from(planned.request()).model(candidate).build();
         if (!retryFeedbackMessages.isEmpty()) {
             CompletionRequest.Builder retryBuilder = CompletionRequest.Builder.from(base);
-            for (Message feedback : retryFeedbackMessages) {
-                retryBuilder.addMessage(feedback);
-            }
+            retryFeedbackMessages.forEach(retryBuilder::addMessage);
             base = retryBuilder.build();
         }
         segment.plannedOutputStrategy = null;
@@ -459,9 +359,7 @@ final class CallModelPhase {
                     ? contract.withStrategy(OutputStrategyMode.TOOL_FALLBACK)
                     : contract;
             OutputAttempt attempt = new OutputAttempt(
-                    segment.checkpoint.output().correctionAttempts(),
-                    false,
-                    segment.pendingOutputViolations);
+                    segment.checkpoint.output().correctionAttempts(), false, segment.pendingOutputViolations);
             StructuredOutputStrategy strategy = deps.structuredOutputCoordinator()
                     .selectStrategy(effectiveContract, candidateCaps, !base.tools().isEmpty());
             segment.plannedOutputStrategy = strategy.mode();
@@ -470,10 +368,9 @@ final class CallModelPhase {
                     : strategy.prepare(base, effectiveContract, attempt);
         }
         Instant deadlineInstant = segment.effectiveDeadlineInstant();
-        if (deadlineInstant != null) {
-            return CompletionRequest.Builder.from(base).deadline(deadlineInstant).build();
-        }
-        return base;
+        return deadlineInstant == null
+                ? base
+                : CompletionRequest.Builder.from(base).deadline(deadlineInstant).build();
     }
 
     /** Reserves budget capacity using the concrete routed model when the planner did not attach one. */
@@ -486,32 +383,20 @@ final class CallModelPhase {
                 ? request.maxTokens()
                 : segment.resolvedProfile.effectiveContextPolicy().budget().outputReserveTokens();
         return segment.budgetTracker.reserveModel(
-                request.model(),
-                planned.estimatedUsage().effectiveInputTokens(),
-                outputReserve);
+                request.model(), planned.estimatedUsage().effectiveInputTokens(), outputReserve);
     }
 
-    /**
-     * Consumes a streaming completion synchronously via {@link ModelEventSink} so every ordered
-     * delta, visible-output marker, and terminal event arrives before {@code result()} completes,
-     * with zero drops on fast streams and immediate abort when deadline or TTFT fires.
-     */
+    /** Consumes a streaming completion synchronously via {@link ModelEventSink}. */
     private AssistantMessage executeModelStream(
-            RunSegmentContext segment,
-            ModelProvider provider,
-            CompletionRequest request,
-            String attemptId,
-            CancellationToken attemptCancellation,
-            AtomicBoolean visibleOutputEmitted,
-            AtomicBoolean firstOutputSeen,
-            AtomicReference<AssistantMessage> doneMessage,
-            AtomicReference<Throwable> sinkError) {
+            RunSegmentContext segment, ModelProvider provider, CompletionRequest request,
+            String attemptId, CancellationToken attemptCancellation,
+            AtomicBoolean visibleOutputEmitted, AtomicBoolean firstOutputSeen,
+            AtomicReference<AssistantMessage> doneMessage, AtomicReference<Throwable> sinkError) {
         AtomicBoolean messageStarted = new AtomicBoolean(false);
         ModelEventSink sink = event -> {
             if (event instanceof AssistantMessageEvent.Start start) {
                 if (messageStarted.compareAndSet(false, true)) {
-                    segment.handle.emit(new AgentEvent.MessageStart(
-                            segment.runKey, attemptId, start.partial()));
+                    segment.handle.emit(new AgentEvent.MessageStart(segment.runKey, attemptId, start.partial()));
                 }
                 return;
             }
@@ -523,7 +408,7 @@ final class CallModelPhase {
             if (EffectiveModelOutput.isEffectiveOutput(event)) {
                 firstOutputSeen.set(true);
                 // Keep Done/Error from marking visible output so pre-content failures still qualify
-                // for retry, overflow compaction recovery, failover, and pre-bill reservation release.
+                // for retry, overflow compaction recovery, failover, and pre-bill release.
                 if (!(event instanceof AssistantMessageEvent.Done)
                         && !(event instanceof AssistantMessageEvent.Error)) {
                     visibleOutputEmitted.set(true);
@@ -531,13 +416,10 @@ final class CallModelPhase {
             }
             segment.handle.emit(new AgentEvent.MessageDelta(segment.runKey, attemptId, event));
         };
-        if (segment.lease.isFenceLost()
-                || segment.lease.currentFence().isExpiredAt(deps.clock().instant())) {
+        if (RunSupport.isFenceLostOrExpired(deps, segment)) {
             segment.markLeaseExpiredAndAbort("Execution fence lost or expired");
-            throw new SessionConflictException(
-                    segment.runKey.sessionId(),
-                    "Execution fence lost or expired before provider invocation for run "
-                            + segment.runKey.runId());
+            throw new SessionConflictException(segment.runKey.sessionId(),
+                    "Execution fence lost or expired before provider invocation for run " + segment.runKey.runId());
         }
         EventStream<AssistantMessageEvent, AssistantMessage> stream =
                 provider.stream(request, attemptCancellation, sink);
@@ -545,13 +427,11 @@ final class CallModelPhase {
             CompletableFuture<AssistantMessage> resultFuture = stream.result().toCompletableFuture();
             CompletableFuture<AssistantMessage> cancelGate = new CompletableFuture<>();
             AutoCloseable cancelReg = attemptCancellation.onCancel(() -> cancelGate.completeExceptionally(
-                    JaException.cancelled(
-                            RunSupport.defaultReason(attemptCancellation.reason(), "Operation aborted"))));
+                    JaException.cancelled(RunSupport.defaultReason(attemptCancellation.reason(), "Operation aborted"))));
             AssistantMessage result;
             try {
                 result = CompletableFuture.anyOf(resultFuture, cancelGate)
-                        .thenApply(AssistantMessage.class::cast)
-                        .join();
+                        .thenApply(AssistantMessage.class::cast).join();
             } finally {
                 RunSupport.closeQuietly(cancelReg, "model attempt cancellation registration");
                 if (attemptCancellation.isCancelled() && !resultFuture.isDone()) {
@@ -574,26 +454,16 @@ final class CallModelPhase {
 
     /** Releases pre-send rejections and marks ambiguous in-flight failures as unknown usage. */
     private static void reconcileFailedReservation(
-            RunSegmentContext segment,
-            BudgetReservation reservation,
-            JaException error,
-            boolean visibleOutputEmitted) {
+            RunSegmentContext segment, BudgetReservation reservation,
+            JaException error, boolean visibleOutputEmitted) {
         if (reservation == null) {
             return;
         }
         boolean definitivePreBillFailure = !visibleOutputEmitted && switch (error.errorCode()) {
-            case INVALID_ARGUMENT,
-                    UNAUTHORIZED,
-                    EXECUTION_REJECTED,
-                    RATE_LIMITED,
-                    PROVIDER_NOT_FOUND,
-                    UNSUPPORTED_MEDIA,
-                    INVALID_ATTACHMENT,
-                    ATTACHMENT_TOO_LARGE,
-                    REQUEST_TOO_LARGE,
-                    UNSUPPORTED_RESPONSE_FORMAT,
-                    CONTEXT_LENGTH_EXCEEDED,
-                    CLIENT_ERROR -> true;
+            case INVALID_ARGUMENT, UNAUTHORIZED, EXECUTION_REJECTED, RATE_LIMITED,
+                    PROVIDER_NOT_FOUND, UNSUPPORTED_MEDIA, INVALID_ATTACHMENT,
+                    ATTACHMENT_TOO_LARGE, REQUEST_TOO_LARGE, UNSUPPORTED_RESPONSE_FORMAT,
+                    CONTEXT_LENGTH_EXCEEDED, CLIENT_ERROR -> true;
             default -> false;
         };
         if (definitivePreBillFailure) {
@@ -605,34 +475,20 @@ final class CallModelPhase {
 
     /** Records provider prompt token count to calibrate future context estimates. */
     private void recordProviderAnchor(
-            RunSegmentContext segment,
-            PlannedRequest planned,
-            ModelRef model,
-            AssistantMessage assistant) {
+            RunSegmentContext segment, PlannedRequest planned, ModelRef model, AssistantMessage assistant) {
         if (assistant.usage() == null || Usage.ZERO.equals(assistant.usage())) {
             return;
         }
         segment.contextManager().recordProviderUsage(
-                model,
-                model.api(),
-                planned.requestFingerprint(),
-                segment.session.tipEntryId(),
-                segment.session.version(),
-                planned.estimatedUsage().latestCompactionEntryId(),
-                planned.estimatedUsage().estimatedInputTokens(),
-                assistant.usage());
+                model, model.api(), planned.requestFingerprint(), segment.session.tipEntryId(),
+                segment.session.version(), planned.estimatedUsage().latestCompactionEntryId(),
+                planned.estimatedUsage().estimatedInputTokens(), assistant.usage());
     }
 
-    /**
-     * Atomically commits the response and pins strategy/correction policy so recovery does not
-     * reinterpret a valid response using mutable runtime capabilities or contract configuration.
-     */
+    /** Atomically commits the response and pins strategy/correction policy for recovery. */
     private ModelResponseCommit commitSuccessfulModelResponse(
-            RunSegmentContext segment,
-            AssistantMessage assistant,
-            ModelRef candidate,
-            String attemptId,
-            RunAccounting accounting) {
+            RunSegmentContext segment, AssistantMessage assistant, ModelRef candidate,
+            String attemptId, RunAccounting accounting) {
         List<Message> toAppend = new ArrayList<>(segment.pendingTurnMessages);
         int assistantOffset = toAppend.size();
         toAppend.add(assistant);
@@ -646,12 +502,10 @@ final class CallModelPhase {
         if (effectiveStrategy != null) {
             segment.selectedOutputStrategy = effectiveStrategy;
         }
-        boolean syntheticOutputOnly = contract != null
-                && assistant.hasToolCalls()
+        boolean syntheticOutputOnly = contract != null && assistant.hasToolCalls()
                 && RunSupport.allSyntheticStructuredOutputCalls(assistant)
                 && effectiveStrategy == OutputStrategyMode.TOOL_FALLBACK;
-        boolean unexecutedToolCalls = !syntheticOutputOnly
-                && assistant.hasToolCalls()
+        boolean unexecutedToolCalls = !syntheticOutputOnly && assistant.hasToolCalls()
                 && (assistant.stopReason() == StopReason.LENGTH
                         || assistant.stopReason() == StopReason.ABORTED
                         || assistant.stopReason() == StopReason.ERROR);
@@ -663,13 +517,9 @@ final class CallModelPhase {
             Instant ackTime = deps.clock().instant();
             List<ToolResultMessage> acks = new ArrayList<>(assistant.toolCalls().size());
             for (ToolCall call : assistant.toolCalls()) {
-                acks.add(new ToolResultMessage(
-                        call.id(),
-                        call.name(),
+                acks.add(new ToolResultMessage(call.id(), call.name(),
                         List.of(TextContent.of("Structured output received for validation")),
-                        false,
-                        ackTime,
-                        Duration.ZERO));
+                        false, ackTime, Duration.ZERO));
             }
             closedResults = List.copyOf(acks);
             toAppend.addAll(closedResults);
@@ -677,8 +527,8 @@ final class CallModelPhase {
         } else if (unexecutedToolCalls) {
             String reason = "Model stopped with " + assistant.stopReason().name()
                     + "; tool call was not executed";
-            ToolBatchExecutor.BatchOutcome closed = deps.toolBatchExecutor().failNotExecuted(
-                    segment.runKey, assistant, reason);
+            ToolBatchExecutor.BatchOutcome closed =
+                    deps.toolBatchExecutor().failNotExecuted(segment.runKey, assistant, reason);
             unexecutedClosedIntents = closed.intents();
             closedResults = closed.messages();
             toAppend.addAll(closedResults);
@@ -687,7 +537,6 @@ final class CallModelPhase {
                     nextPhase = ExecutionPhase.FINALIZE_TURN;
                 } else {
                     nextPhase = ExecutionPhase.FINALIZE_RUN;
-                    // Record CANCEL_REQUESTED on the response commit when RUNNING cannot jump straight to CANCELLED.
                     targetState = segment.run.state().canTransitionTo(RunState.CANCELLED)
                             ? segment.run.state()
                             : RunState.CANCEL_REQUESTED;
@@ -696,16 +545,12 @@ final class CallModelPhase {
             } else {
                 nextPhase = ExecutionPhase.FINALIZE_TURN;
             }
-        } else if (assistant.hasToolCalls()) {
-            nextPhase = ExecutionPhase.PREPARE_TOOLS;
         } else {
-            nextPhase = ExecutionPhase.FINALIZE_TURN;
+            nextPhase = assistant.hasToolCalls() ? ExecutionPhase.PREPARE_TOOLS : ExecutionPhase.FINALIZE_TURN;
         }
 
         List<SessionEntry> entries = RunCommitSupport.buildMessageEntries(deps, segment, toAppend);
         String assistantEntryId = entries.get(assistantOffset).id();
-        String newTip = entries.getLast().id();
-
         PendingQueues remainingQueues = segment.consumingFollowUp
                 ? new PendingQueues(segment.checkpoint.queues().steering(), List.of())
                 : new PendingQueues(List.of(), segment.checkpoint.queues().followUp());
@@ -717,59 +562,32 @@ final class CallModelPhase {
                         segment.currentPlannedRequest.deferredCandidates())
                 : segment.checkpoint.turn().deferredCandidateTools();
         TurnSnapshot updatedTurn = new TurnSnapshot(
-                segment.checkpoint.turnIndex(),
-                attemptId,
-                candidate,
-                segment.checkpoint.turn().requestFingerprint(),
-                true,
-                segment.checkpoint.turn().overflowRecoveryAttempts(),
-                executableTools,
-                false,
-                deferredCandidateTools);
+                segment.checkpoint.turnIndex(), attemptId, candidate,
+                segment.checkpoint.turn().requestFingerprint(), true,
+                segment.checkpoint.turn().overflowRecoveryAttempts(), executableTools,
+                false, deferredCandidateTools);
         OutputProgress currentOutput = segment.checkpoint.output();
         Integer maxCorrectionAttempts = currentOutput.maxCorrectionAttempts() != null
                 ? currentOutput.maxCorrectionAttempts()
                 : contract == null ? null : contract.maxCorrectionAttempts();
         OutputProgress committedOutput = new OutputProgress(
-                currentOutput.contractId(),
-                currentOutput.contractFingerprint(),
-                currentOutput.correctionAttempts(),
-                effectiveStrategy,
-                maxCorrectionAttempts);
-        RunCheckpoint nextCheckpoint = new RunCheckpoint(
-                segment.runKey,
-                segment.run.revision() + 1L,
-                nextPhase,
-                segment.checkpoint.turnIndex(),
-                newTip,
-                assistantEntryId,
-                null,
-                segment.checkpoint.profile(),
-                updatedTurn,
-                accounting,
-                committedOutput,
-                remainingQueues,
-                segment.checkpoint.discoveredTools());
+                currentOutput.contractId(), currentOutput.contractFingerprint(),
+                currentOutput.correctionAttempts(), effectiveStrategy, maxCorrectionAttempts);
+        RunCheckpoint nextCheckpoint = RunCommitSupport.nextCheckpoint(
+                segment, nextPhase, segment.checkpoint.turnIndex(), entries.getLast().id(),
+                assistantEntryId, null, updatedTurn, accounting, committedOutput,
+                remainingQueues, segment.checkpoint.discoveredTools());
         List<JournalEventDraft> responseEvents = new ArrayList<>();
-        responseEvents.add(RunCommitSupport.milestoneDraft(
-                "message.end",
-                assistantEntryId,
+        responseEvents.add(RunCommitSupport.milestoneDraft("message.end", assistantEntryId,
                 JsonObject.builder()
                         .put("attemptId", attemptId)
                         .put("stopReason", assistant.stopReason().name())
                         .build()));
         responseEvents.addAll(RunCommitSupport.buildUnexecutedToolCloseDrafts(unexecutedClosedIntents));
         CommitResult committed = segment.commit(new RunCommit.CommitModelResponse(
-                segment.runKey,
-                segment.run.revision(),
-                segment.session.tipEntryId(),
-                segment.lease.currentFence(),
-                EntryBatch.of(entries),
-                targetState,
-                nextPhase,
-                nextCheckpoint,
-                accounting,
-                responseEvents));
+                segment.runKey, segment.run.revision(), segment.session.tipEntryId(),
+                segment.lease.currentFence(), EntryBatch.of(entries), targetState,
+                nextPhase, nextCheckpoint, accounting, responseEvents));
         segment.pendingTurnMessages = List.of();
         segment.consumingFollowUp = false;
         segment.lastAssistantMessage = assistant;
@@ -791,20 +609,15 @@ final class CallModelPhase {
 
     /** Evaluates ordered output guardrails before an assistant response commits or emits {@code MessageEnd}. */
     private OutputGuardOutcome evaluateOutputGuardrails(
-            RunSegmentContext segment,
-            AssistantMessage assistant,
-            int attemptIndex,
-            int outputGuardRetries) {
+            RunSegmentContext segment, AssistantMessage assistant, int attemptIndex, int outputGuardRetries) {
         List<OutputGuardrail> guardrails = deps.outputGuardrails();
         if (guardrails.isEmpty()) {
             return new OutputGuardOutcome.Accepted(assistant);
         }
         AssistantMessage current = assistant;
         OutputGuardContext context = new OutputGuardContext(
-                segment.runKey.sessionKey(),
-                segment.runKey.runId(),
-                segment.checkpoint.turnIndex(),
-                attemptIndex);
+                segment.runKey.sessionKey(), segment.runKey.runId(),
+                segment.checkpoint.turnIndex(), attemptIndex);
         Instant now = deps.clock().instant();
         for (OutputGuardrail guardrail : guardrails) {
             ContentGuardDecision decision = guardrail.evaluate(context, current);
@@ -814,72 +627,56 @@ final class CallModelPhase {
             switch (decision) {
                 case ContentGuardDecision.Transform transform -> {
                     if (!(transform.transformed() instanceof AssistantMessage replacement)) {
-                        JaException error = JaException.internalError(
-                                "Output guardrail '" + guardrail.name()
-                                        + "' transformed response to non-assistant message",
-                                null);
-                        segment.handle.emit(new AgentEvent.GuardrailTriggered(
-                                segment.runKey,
-                                "output",
-                                guardrail.name(),
-                                "REJECT",
-                                RunSupport.safeError(error.getMessage()),
-                                now));
-                        return new OutputGuardOutcome.Rejected(
-                                JaErrorCode.INTERNAL_ERROR,
-                                "Output guardrail '" + guardrail.name()
-                                        + "' transformed response to non-assistant message");
+                        String msg = "Output guardrail '" + guardrail.name()
+                                + "' transformed response to non-assistant message";
+                        emitGuardrail(segment, guardrail.name(), "REJECT", msg, now);
+                        return new OutputGuardOutcome.Rejected(JaErrorCode.INTERNAL_ERROR, msg);
                     }
                     current = replacement;
-                    segment.handle.emit(new AgentEvent.GuardrailTriggered(
-                            segment.runKey,
-                            "output",
-                            guardrail.name(),
-                            "TRANSFORM",
-                            RunSupport.safeError(transform.reason()),
-                            now));
+                    emitGuardrail(segment, guardrail.name(), "TRANSFORM", transform.reason(), now);
                 }
                 case ContentGuardDecision.Reject reject -> {
-                    segment.handle.emit(new AgentEvent.GuardrailTriggered(
-                            segment.runKey,
-                            "output",
-                            guardrail.name(),
-                            "REJECT",
-                            RunSupport.safeError(reject.reason()),
-                            now));
-                    return new OutputGuardOutcome.Rejected(
-                            reject.errorCode(), reject.safeMessage());
+                    emitGuardrail(segment, guardrail.name(), "REJECT", reject.reason(), now);
+                    return new OutputGuardOutcome.Rejected(reject.errorCode(), reject.safeMessage());
                 }
                 case ContentGuardDecision.Retry retry -> {
                     if (outputGuardRetries < deps.maxOutputGuardRetries()) {
-                        segment.handle.emit(new AgentEvent.GuardrailTriggered(
-                                segment.runKey,
-                                "output",
-                                guardrail.name(),
-                                "RETRY",
-                                RunSupport.safeError(retry.reason()),
-                                now));
-                        return new OutputGuardOutcome.Retry(
-                                retry.correctiveFeedback(), retry.reason());
+                        emitGuardrail(segment, guardrail.name(), "RETRY", retry.reason(), now);
+                        return new OutputGuardOutcome.Retry(retry.correctiveFeedback(), retry.reason());
                     }
                     String exhaustedReason = RunSupport.safeError(
                             "Output guardrail retry budget exhausted ("
                                     + deps.maxOutputGuardRetries() + "): " + retry.reason());
-                    segment.handle.emit(new AgentEvent.GuardrailTriggered(
-                            segment.runKey,
-                            "output",
-                            guardrail.name(),
-                            "REJECT",
-                            exhaustedReason,
-                            now));
-                    return new OutputGuardOutcome.Rejected(
-                            JaErrorCode.EXECUTION_REJECTED, exhaustedReason);
+                    emitGuardrail(segment, guardrail.name(), "REJECT", exhaustedReason, now);
+                    return new OutputGuardOutcome.Rejected(JaErrorCode.EXECUTION_REJECTED, exhaustedReason);
                 }
                 default -> throw JaException.internalError(
                         "Unsupported ContentGuardDecision: " + decision.getClass().getName(), null);
             }
         }
         return new OutputGuardOutcome.Accepted(current);
+    }
+
+    /** Emits a {@code ModelCallEnded} event with the segment's active turn metadata. */
+    private static void emitModelCallEnded(
+            RunSegmentContext segment, String attemptId, ModelRef candidate,
+            Usage usage, Duration duration, String stopReason, JaException error) {
+        segment.handle.emit(new AgentEvent.ModelCallEnded(
+                segment.runKey, segment.checkpoint.turnIndex(), attemptId, candidate,
+                MODEL_PURPOSE_TURN, usage, duration, stopReason, error));
+    }
+
+    /** Emits a {@code BudgetUpdated} event reflecting settled turn accounting. */
+    private static void emitBudgetUpdated(
+            RunSegmentContext segment, RunAccounting accounting, RunProfileSnapshot profile) {
+        segment.handle.emit(new AgentEvent.BudgetUpdated(segment.runKey, accounting, profile.budget()));
+    }
+
+    /** Emits a sanitized {@code GuardrailTriggered} event for an output guardrail decision. */
+    private static void emitGuardrail(
+            RunSegmentContext segment, String guardrailName, String action, String reason, Instant now) {
+        segment.handle.emit(new AgentEvent.GuardrailTriggered(
+                segment.runKey, "output", guardrailName, action, RunSupport.safeError(reason), now));
     }
 
     /** Result of running the ordered output guardrail chain on one model response. */
