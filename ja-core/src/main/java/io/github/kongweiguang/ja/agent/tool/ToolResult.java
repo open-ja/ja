@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.tool;
 
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -20,7 +21,7 @@ import java.util.Objects;
  */
 public record ToolResult(
         List<ContentBlock> content,
-        JsonValue details,
+        Map<String, Object> details,
         boolean isError,
         boolean terminate,
         Duration duration) {
@@ -29,6 +30,7 @@ public record ToolResult(
         Objects.requireNonNull(content, "content");
         Objects.requireNonNull(duration, "duration");
         content = List.copyOf(content);
+        details = details == null ? null : JsonMaps.copyObject(details);
         if (duration.isNegative()) {
             throw new IllegalArgumentException("duration cannot be negative");
         }
@@ -45,14 +47,14 @@ public record ToolResult(
     }
 
     /** Creates a result with zero duration and no termination hint. */
-    public static ToolResult of(List<ContentBlock> content, JsonValue details, boolean isError) {
+    public static ToolResult of(List<ContentBlock> content, Map<String, Object> details, boolean isError) {
         return new ToolResult(content, details, isError, false, Duration.ZERO);
     }
 
     /** Creates a fully described result. */
     public static ToolResult of(
             List<ContentBlock> content,
-            JsonValue details,
+            Map<String, Object> details,
             boolean isError,
             boolean terminate,
             Duration duration) {

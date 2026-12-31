@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.tool;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -128,7 +129,7 @@ public final class ToolResultProjections {
         String jsonText = "{\"executionKey\":\"" + escapeJson(safeKey)
                 + "\",\"businessOutcome\":\"" + businessOutcome
                 + "\",\"processingError\":\"" + PROCESSING_ERROR_MESSAGE + "\"}";
-        JsonObject diagnostic = JsonObject.builder()
+        Map<String, Object> diagnostic = JsonMaps.builder()
                 .put("executionKey", safeKey)
                 .put("businessOutcome", businessOutcome)
                 .put("processingError", PROCESSING_ERROR_MESSAGE)

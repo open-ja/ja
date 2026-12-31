@@ -164,7 +164,7 @@ public final class AssistantMessageAccumulator {
         content.add(ToolCall.of(
                 internalId,
                 internalName,
-                io.github.kongweiguang.ja.ai.json.JsonObject.empty()));
+                java.util.Map.of()));
         textBuffers.add(null);
         int index = content.size() - 1;
         // P1-05C: Never emit placeholder sentinels in the event — pass empty strings for
@@ -263,7 +263,7 @@ public final class AssistantMessageAccumulator {
         content.set(index, new ToolCall(
                 call.id(),
                 call.name(),
-                io.github.kongweiguang.ja.ai.json.JsonObject.empty(),
+                java.util.Map.of(),
                 error,
                 call.thoughtSignature()));
     }

@@ -31,7 +31,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -135,7 +135,7 @@ final class ExternalSuspensionStoreContract {
         SuspensionBatch replacement = new SuspensionBatch(
                 "b-cons-next", consumedRun, 0L, SuspensionState.OPEN,
                 List.of(pendingItem("approval-next", 0, consumedIntent.intentId(),
-                        new ApprovalRequest("tc-cons", "ext_c", JsonObject.empty(), "follow-up"), future)), now, null);
+                        new ApprovalRequest("tc-cons", "ext_c", JsonMaps.empty(), "follow-up"), future)), now, null);
         store.commit(new RunCommit.ReplaceSuspension(
                 consumedRun, consumedSusp.run().revision(), consumedSusp.session().tipEntryId(),
                 resumedConsumed, "b-cons", replacement,
@@ -146,7 +146,7 @@ final class ExternalSuspensionStoreContract {
         // Unrelated APPROVAL and USER_INPUT batches must not leak into CHILD_WAIT or EXTERNAL_CALL.
         RunKey inputRun = new RunKey(new SessionKey("ext-t-a", "u-1", "s-input"), "r-input");
         openSuspension(store, inputRun, "b-input", List.of(),
-                List.of(pendingItem("input-1", 0, null, new InputRequest("name", null, JsonObject.empty()), future)),
+                List.of(pendingItem("input-1", 0, null, new InputRequest("name", null, JsonMaps.empty()), future)),
                 live, "op-input");
 
         Assertions.assertTrue(store.findOpenByKind(SuspensionKind.CHILD_WAIT, 0, null).isEmpty());

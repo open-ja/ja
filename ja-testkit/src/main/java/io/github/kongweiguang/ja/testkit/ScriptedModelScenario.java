@@ -2,13 +2,7 @@
 package io.github.kongweiguang.ja.testkit;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -103,7 +97,7 @@ public final class ScriptedModelScenario implements ModelProvider {
     }
 
     /** Enqueues a single {@link StopReason#TOOL_USE} turn calling one tool. */
-    public ScriptedModelScenario respondToolCall(String id, String name, JsonObject arguments) {
+    public ScriptedModelScenario respondToolCall(String id, String name, Map<String, Object> arguments) {
         return respondToolCalls(List.of(ToolCall.of(id, name, arguments)));
     }
 
@@ -450,7 +444,7 @@ public final class ScriptedModelScenario implements ModelProvider {
             cancellation.throwIfCancelled();
             int index = accumulator.beginToolCall(call.id(), call.name());
             if (!call.hasArgumentsError()) {
-                accumulator.appendToolCall(index, writeJson(call.arguments()));
+                accumulator.appendToolCall(index, JsonMaps.canonical(call.arguments()));
             }
             accumulator.endToolCall(index, call);
         }
@@ -481,7 +475,7 @@ public final class ScriptedModelScenario implements ModelProvider {
             } else if (block instanceof ToolCall call) {
                 int index = accumulator.beginToolCall(call.id(), call.name());
                 if (!call.hasArgumentsError()) {
-                    accumulator.appendToolCall(index, writeJson(call.arguments()));
+                    accumulator.appendToolCall(index, JsonMaps.canonical(call.arguments()));
                 }
                 accumulator.endToolCall(index, call);
             }
@@ -528,72 +522,8 @@ public final class ScriptedModelScenario implements ModelProvider {
     }
 
     /** Minimal JSON serializer avoiding any Jackson infrastructure import inside testkit. */
-    private static String writeJson(JsonValue value) {
-        StringBuilder buffer = new StringBuilder();
-        appendJson(buffer, value);
-        return buffer.toString();
-    }
-
-    /** Recursively encodes the closed {@link JsonValue} union as RFC 8259 JSON. */
-    private static void appendJson(StringBuilder buffer, JsonValue value) {
-        switch (value) {
-            case JsonNull ignored -> buffer.append("null");
-            case JsonBoolean bool -> buffer.append(bool.value());
-            case JsonNumber number -> buffer.append(number.value().toPlainString());
-            case JsonString string -> appendJsonString(buffer, string.value());
-            case JsonArray array -> {
-                buffer.append('[');
-                List<JsonValue> values = array.values();
-                for (int index = 0; index < values.size(); index++) {
-                    if (index > 0) {
-                        buffer.append(',');
-                    }
-                    appendJson(buffer, values.get(index));
-                }
-                buffer.append(']');
-            }
-            case JsonObject object -> {
-                buffer.append('{');
-                int index = 0;
-                for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
-                    if (index > 0) {
-                        buffer.append(',');
-                    }
-                    appendJsonString(buffer, entry.getKey());
-                    buffer.append(':');
-                    appendJson(buffer, entry.getValue());
-                    index++;
-                }
-                buffer.append('}');
-            }
-            default -> throw new IllegalArgumentException(
-                    "Unsupported JsonValue type: " + value.getClass().getName());
-        }
-    }
-
-    /** Escapes control characters, quotes, and backslashes per RFC 8259 string rules. */
-    private static void appendJsonString(StringBuilder buffer, String text) {
-        buffer.append('"');
-        for (int index = 0; index < text.length(); index++) {
-            char ch = text.charAt(index);
-            switch (ch) {
-                case '"' -> buffer.append("\\\"");
-                case '\\' -> buffer.append("\\\\");
-                case '\b' -> buffer.append("\\b");
-                case '\f' -> buffer.append("\\f");
-                case '\n' -> buffer.append("\\n");
-                case '\r' -> buffer.append("\\r");
-                case '\t' -> buffer.append("\\t");
-                default -> {
-                    if (ch < 0x20) {
-                        buffer.append(String.format("\\u%04x", (int) ch));
-                    } else {
-                        buffer.append(ch);
-                    }
-                }
-            }
-        }
-        buffer.append('"');
+    private static String writeJson(Object value) {
+        return JsonMaps.canonical(value);
     }
 
     /** Internal callback emitting events into a newly opened stream. */

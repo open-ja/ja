@@ -10,13 +10,12 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.sandbox.SandboxProvider;
 import io.github.kongweiguang.ja.sandbox.file.FileContent;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
@@ -75,7 +74,7 @@ public final class ReadFileTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -85,7 +84,7 @@ public final class ReadFileTool implements AgentTool {
             SandboxToolSupport.requireOnlyKeys(arguments, ALLOWED_KEYS);
             String path = SandboxToolSupport.requireString(arguments, "path");
             FileContent content = workspace.files().read(path, combined);
-            JsonObject details = JsonObject.builder()
+            Map<String, Object> details = JsonMaps.builder()
                     .put("path", path)
                     .put("mimeType", content.mimeType())
                     .put("sizeBytes", content.sizeBytes())
@@ -94,17 +93,17 @@ public final class ReadFileTool implements AgentTool {
         });
     }
 
-    private static JsonObject schema() {
-        return JsonObject.builder()
+    private static Map<String, Object> schema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("path", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("path", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("minLength", 1)
                                 .put("description", "Logical workspace path of the file to read")
                                 .build())
                         .build())
-                .put("required", JsonArray.of(JsonValue.of("path")))
+                .put("required", List.of("path"))
                 .put("additionalProperties", false)
                 .build();
     }

@@ -38,7 +38,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
@@ -251,7 +251,7 @@ final class StoreContractFixtures {
 
     static ToolIntent preparedIntent(
             RunKey runKey, String batchId, int callIndex, String toolCallId, String toolName,
-            JsonObject args, String fingerprint, ReplayPolicy replayPolicy, String executionKey,
+            Map<String, Object> args, String fingerprint, ReplayPolicy replayPolicy, String executionKey,
             long generation, ToolOrigin origin) {
         return new ToolIntent(
                 runKey, batchId, callIndex, toolCallId, toolName, args, fingerprint, replayPolicy,
@@ -262,7 +262,7 @@ final class StoreContractFixtures {
             RunKey runKey, String batchId, int callIndex, String toolCallId, String toolName,
             String fingerprint, ReplayPolicy replayPolicy, String executionKey, long generation) {
         return preparedIntent(
-                runKey, batchId, callIndex, toolCallId, toolName, JsonObject.empty(),
+                runKey, batchId, callIndex, toolCallId, toolName, JsonMaps.empty(),
                 fingerprint, replayPolicy, executionKey, generation, ToolOrigin.local());
     }
 
@@ -291,14 +291,14 @@ final class StoreContractFixtures {
     static ExternalCallRequest externalRequest(
             String toolCallId, String toolName, String executionKey, Instant expiresAt) {
         return new ExternalCallRequest(
-                toolCallId, toolName, JsonObject.empty(), "remote", executionKey, expiresAt);
+                toolCallId, toolName, JsonMaps.empty(), "remote", executionKey, expiresAt);
     }
 
     static SuspensionItem approvalItem(
             String itemId, int ordinal, String intentId, String toolCallId, Instant expiresAt) {
         return pendingItem(
                 itemId, ordinal, intentId,
-                new ApprovalRequest(toolCallId, "refund_order", JsonObject.empty(), "needs approval"),
+                new ApprovalRequest(toolCallId, "refund_order", JsonMaps.empty(), "needs approval"),
                 expiresAt);
     }
 
@@ -313,7 +313,7 @@ final class StoreContractFixtures {
     }
 
     static JournalEventDraft draft(String eventType, String entryId) {
-        return new JournalEventDraft(eventType, entryId, JsonObject.empty());
+        return new JournalEventDraft(eventType, entryId, JsonMaps.empty());
     }
 
     static <T, C> List<T> scanPages(

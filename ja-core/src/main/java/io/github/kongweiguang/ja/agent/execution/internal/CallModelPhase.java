@@ -36,7 +36,7 @@ import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.ContextOverflowClassifier;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -579,7 +579,7 @@ final class CallModelPhase {
                 remainingQueues, segment.checkpoint.discoveredTools());
         List<JournalEventDraft> responseEvents = new ArrayList<>();
         responseEvents.add(RunCommitSupport.milestoneDraft("message.end", assistantEntryId,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("attemptId", attemptId)
                         .put("stopReason", assistant.stopReason().name())
                         .build()));

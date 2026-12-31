@@ -6,7 +6,6 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.middleware.AgentMiddleware;
 import io.github.kongweiguang.ja.agent.middleware.GuardrailDecision;
 import io.github.kongweiguang.ja.agent.middleware.ToolGuardrail;
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalPolicy;
@@ -28,7 +27,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
@@ -37,6 +36,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -250,7 +250,7 @@ public final class ToolBatchPreflight {
         ToolDefinition definition = Objects.requireNonNull(tool.definition(), "tool.definition");
         ToolFlags flags = Objects.requireNonNull(tool.flags(), "tool.flags");
         ToolOrigin origin = Objects.requireNonNull(tool.origin(), "tool.origin");
-        String schemaJson = StructuredOutputJson.canonical(definition.parameters());
+        String schemaJson = JsonMaps.canonical(definition.parameters());
         String envFingerprint = tool.environmentFingerprint();
         String normalizedEnv = envFingerprint == null ? "" : envFingerprint;
         String normalizedPolicy = policyRevision == null ? "" : policyRevision;
@@ -431,7 +431,7 @@ public final class ToolBatchPreflight {
                     ? state.askApproval.reason()
                     : "Tool '" + tool.definition().name() + "' requires explicit approval";
             // Always use the safe argument projection as a mandatory redaction floor.
-            JsonObject summary = approvalPolicy.argumentProjector().project(callContext, tool, state.arguments);
+            Map<String, Object> summary = approvalPolicy.argumentProjector().project(callContext, tool, state.arguments);
             ApprovalRequest approvalRequest = new ApprovalRequest(call.id(), call.name(), summary, reason);
             Instant expiresAt = ctx.now().plus(approvalPolicy.timeoutFor(tool.definition().name()));
             return ctx.suspended(state.arguments, fingerprint, replayPolicy, origin,
@@ -442,7 +442,7 @@ public final class ToolBatchPreflight {
 
     /** Attempts child-wait suspension delegation for {@code wait_subtasks}. */
     private PreparedCall tryDelegateChildWait(
-            CallCtx ctx, JsonObject arguments, String fingerprint, ReplayPolicy replayPolicy,
+            CallCtx ctx, Map<String, Object> arguments, String fingerprint, ReplayPolicy replayPolicy,
             int nextSuspensionOrdinal, ToolOrigin origin, ToolCall effectiveCall) {
         Optional<ChildWaitRequest> delegated = childWaitResolver.apply(ctx.runKey(), effectiveCall);
         if (delegated.isEmpty()) {
@@ -455,7 +455,7 @@ public final class ToolBatchPreflight {
 
     /** Validates arguments against the tool's schema and returns a failed outcome on error. */
     private PreparedCall validateArgs(
-            CallCtx ctx, AgentTool tool, JsonObject arguments,
+            CallCtx ctx, AgentTool tool, Map<String, Object> arguments,
             String fingerprint, ReplayPolicy replayPolicy, ToolOrigin origin) {
         List<String> errors = validate(tool, arguments);
         if (errors.isEmpty()) {
@@ -515,7 +515,7 @@ public final class ToolBatchPreflight {
     }
 
     /** Validates arguments against a tool's parameter schema using the configured port. */
-    private List<String> validate(AgentTool tool, JsonObject arguments) {
+    private List<String> validate(AgentTool tool, Map<String, Object> arguments) {
         List<String> errors = schemaValidator.validate(tool.definition().parameters(), arguments);
         return errors == null ? List.of("Schema validator returned no validation result") : errors;
     }
@@ -541,14 +541,14 @@ public final class ToolBatchPreflight {
             RunKey runKey, String batchId, int callIndex, ToolCall call,
             String executionKey, Instant now) {
         private ToolIntent prepared(
-                JsonObject arguments, String fingerprint, ReplayPolicy replayPolicy, ToolOrigin origin) {
+                Map<String, Object> arguments, String fingerprint, ReplayPolicy replayPolicy, ToolOrigin origin) {
             return RunCommitSupport.newIntent(
                     runKey, batchId, callIndex, call.id(), call.name(), arguments, fingerprint,
                     replayPolicy, executionKey, ToolIntentState.PREPARED, null, null, null, now, origin);
         }
 
         private PreparedCall suspended(
-                JsonObject arguments, String fingerprint, ReplayPolicy replayPolicy, ToolOrigin origin,
+                Map<String, Object> arguments, String fingerprint, ReplayPolicy replayPolicy, ToolOrigin origin,
                 int ordinal, SuspensionRequest request, Instant expiresAt) {
             ToolIntent intent = prepared(arguments, fingerprint, replayPolicy, origin);
             return new PreparedCall(intent, RunCommitSupport.pendingSuspensionItem(
@@ -556,7 +556,7 @@ public final class ToolBatchPreflight {
         }
 
         private PreparedCall resolved(
-                JsonObject arguments, String fingerprint, ReplayPolicy replayPolicy,
+                Map<String, Object> arguments, String fingerprint, ReplayPolicy replayPolicy,
                 ToolIntentState state, String message, ToolOrigin origin) {
             ToolIntent intent = RunCommitSupport.newIntent(
                     runKey, batchId, callIndex, call.id(), call.name(), arguments, fingerprint,
@@ -568,13 +568,13 @@ public final class ToolBatchPreflight {
 
     /** Mutable per-call preflight accumulator confined to the single preflight pass. */
     private static final class CallState {
-        private JsonObject arguments;
+        private Map<String, Object> arguments;
         private ToolIntentState terminalState;
         private String terminalMessage;
         private GuardrailDecision.AskApproval askApproval;
         private GuardrailDecision.AskInput askInput;
 
-        private CallState(JsonObject arguments) {
+        private CallState(Map<String, Object> arguments) {
             this.arguments = arguments;
         }
     }

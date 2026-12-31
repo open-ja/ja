@@ -7,28 +7,11 @@
       resource leaks, concurrency defects, and security findings are intentionally not excluded.
     -->
 
-    <!-- JsonObject documents nullable boxed access; callers compare Boolean objects, not unboxing. -->
+    <!-- JsonMaps.getBoolean documents nullable boxed access; callers compare Boolean objects. -->
     <Match>
-        <Class name="io.github.kongweiguang.ja.ai.json.JsonObject"/>
+        <Class name="io.github.kongweiguang.ja.ai.json.JsonMaps"/>
         <Method name="getBoolean"/>
         <Bug pattern="NP_BOOLEAN_RETURN_NULL"/>
-    </Match>
-    <!-- EMPTY is a shared immutable optimization, not a singleton restricting other instances. -->
-    <Match>
-        <Class name="io.github.kongweiguang.ja.ai.json.JsonObject"/>
-        <Method name="&lt;init&gt;"/>
-        <Bug pattern="SING_SINGLETON_HAS_NONPRIVATE_CONSTRUCTOR"/>
-    </Match>
-    <!-- JsonObject wraps every field map in Collections.unmodifiableMap; TrustedFieldsMap skips double copying. -->
-    <Match>
-        <Class name="io.github.kongweiguang.ja.ai.json.JsonObject"/>
-        <Method name="fields"/>
-        <Bug pattern="EI_EXPOSE_REP"/>
-    </Match>
-    <Match>
-        <Class name="io.github.kongweiguang.ja.ai.json.JsonObject"/>
-        <Method name="values"/>
-        <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <!-- JacksonJsonCodec.shared() returns a thread-safe immutable-after-construction default codec. -->
     <Match>
@@ -694,6 +677,26 @@
 
     <!-- Immutable Java 21 domain records freeze every collection in their compact constructors. -->
     <Match>
+        <Class name="io.github.kongweiguang.ja.ai.model.CompatibilityProfile"/>
+        <Field name="extraBodyParams"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.model.ResponseFormat"/>
+        <Field name="schema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.model.ToolCall"/>
+        <Field name="arguments"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.model.ToolDefinition"/>
+        <Field name="parameters"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
         <Class name="io.github.kongweiguang.ja.agent.execution.PendingQueues"/>
         <Field name="followUp"/>
         <Bug pattern="EI_EXPOSE_REP"/>
@@ -756,6 +759,161 @@
     <Match>
         <Class name="io.github.kongweiguang.ja.agent.tool.ToolResult"/>
         <Field name="content"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.tool.ToolResult"/>
+        <Field name="details"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate"/>
+        <Field name="parametersSchema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.output.OutputContract"/>
+        <Field name="schema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.output.ValidationOutcome$Valid"/>
+        <Field name="jsonObject"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.store.JournalEvent"/>
+        <Field name="payload"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.store.JournalEventDraft"/>
+        <Field name="payload"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.store.StoredRun"/>
+        <Field name="terminalResultJson"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.store.command.RunCommit$FinishRun"/>
+        <Field name="terminalResultJson"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.event.AgentEvent$ToolExecutionStart"/>
+        <Field name="arguments"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.event.AgentEvent$SubRunEventForwarded"/>
+        <Field name="summaryPayload"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.intent.ToolIntent"/>
+        <Field name="arguments"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.ApprovalRequest"/>
+        <Field name="argumentSummary"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.ChildOutcomeSummary"/>
+        <Field name="structuredValue"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest"/>
+        <Field name="arguments"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.InputRequest"/>
+        <Field name="schema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.InputSubmission"/>
+        <Field name="values"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.middleware.GuardrailDecision$Transform"/>
+        <Field name="arguments"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.middleware.GuardrailDecision$AskApproval"/>
+        <Field name="argumentSummary"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.middleware.GuardrailDecision$AskInput"/>
+        <Field name="schema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.mcp.McpToolDescriptor"/>
+        <Field name="inputSchema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.agui.AgUiRunInput"/>
+        <Field name="tools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.agui.AgUiRunInput"/>
+        <Field name="forwardedProps"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.agui.AgUiRunInput$AgUiMessage"/>
+        <Field name="toolCalls"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.aisdk.AiSdkChatRequest"/>
+        <Field name="metadata"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.aisdk.AiSdkChatRequest$UiPart"/>
+        <Field name="raw"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.anthropic.AnthropicMessagesRequest$ToolUsePart"/>
+        <Field name="input"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.gemini.GeminiGenerateRequest$FunctionCallPart"/>
+        <Field name="args"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.gemini.GeminiGenerateRequest$FunctionResponsePart"/>
+        <Field name="response"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.gemini.GeminiGenerateRequest$GenerationConfig"/>
+        <Field name="responseSchema"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.protocol.openai.OpenAiChatRequest"/>
+        <Field name="responseFormat"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.testkit.RecordingTool$Invocation"/>
+        <Field name="arguments"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
 </FindBugsFilter>

@@ -56,7 +56,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -156,7 +156,7 @@ class ExternalJdbcDatabaseIT {
         StoredAttachment attachment = JdbcV1TestFixtures.imageAttachment("binary-image", bytes);
         ImageContent image = new ImageContent(Base64.getEncoder().encodeToString(bytes), "image/png");
         UserMessage msg = new UserMessage(List.of(TextContent.of("binary payload"), image), BASE_TIME);
-        JsonObject payload = MessageCodec.toJson(msg, ignored -> attachment.reference());
+        Map<String, Object> payload = MessageCodec.toJson(msg, ignored -> attachment.reference());
         SessionEntry attachmentEntry = new SessionEntry(
                 "binary-entry", primary.sessionId(), null, 1L, EntryType.MESSAGE, payload, BASE_TIME);
         RunKey runKey = new RunKey(primary, "run-bin");
@@ -343,7 +343,7 @@ class ExternalJdbcDatabaseIT {
                 ToolIntentState.OUTCOME_UNKNOWN, 1, 1L, null, BASE_TIME);
         SuspensionItem item = new SuspensionItem(
                 "item-unk", 0, intent.intentId(),
-                new ApprovalRequest("tc-unk", "refund_order", JsonObject.empty(), "review"),
+                new ApprovalRequest("tc-unk", "refund_order", JsonMaps.empty(), "review"),
                 Instant.now().plusSeconds(300), ItemState.PENDING, null, null, null, null);
         SuspensionBatch batch = new SuspensionBatch(
                 "b-unk", runKey, 0L, SuspensionState.OPEN, List.of(item), BASE_TIME, null);
@@ -380,7 +380,7 @@ class ExternalJdbcDatabaseIT {
         var confirmed = JdbcV1TestFixtures.toolResult("confirmed", false);
         ToolIntent resolvedIntent = new ToolIntent(
                 runKey, "b-unk", 0, "tc-unk", "refund_order",
-                JsonObject.builder().put("orderId", "ord-0").build(),
+                JsonMaps.builder().put("orderId", "ord-0").build(),
                 "fp-refund_order", intent.replayPolicy(), "exec-unk-1",
                 ToolIntentState.SUCCEEDED, 1, 2L, confirmed, "operator", "reconciled", Instant.now(), ToolOrigin.local(), null);
         OutcomeResolutionRequest request = new OutcomeResolutionRequest(
@@ -397,7 +397,7 @@ class ExternalJdbcDatabaseIT {
                 RunState.RUNNING,
                 ExecutionPhase.EXECUTE_TOOLS,
                 cp,
-                List.of(new JournalEventDraft("tool.outcome_resolved", null, JsonObject.empty()))));
+                List.of(new JournalEventDraft("tool.outcome_resolved", null, JsonMaps.empty()))));
         assertEquals(RunState.RUNNING, resolved.run().state());
         assertEquals(
                 ToolIntentState.SUCCEEDED,
@@ -423,7 +423,7 @@ class ExternalJdbcDatabaseIT {
                     ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpRunning, List.of(), List.of()));
             SuspensionItem item = new SuspensionItem(
                     "item-" + suffix, 0, null,
-                    new InputRequest("Prompt " + suffix, null, JsonObject.empty()),
+                    new InputRequest("Prompt " + suffix, null, JsonMaps.empty()),
                     t0.minusSeconds(1), ItemState.PENDING, null, null, null, null);
             SuspensionBatch batch = new SuspensionBatch(
                     "batch-" + suffix, runKey, 0L, SuspensionState.OPEN, List.of(item), t0, null);
@@ -446,7 +446,7 @@ class ExternalJdbcDatabaseIT {
                 first.batchId(),
                 new SuspensionSubmission(
                         first.itemId(), 0L, "op-exp-a", "system:expiry",
-                        new io.github.kongweiguang.ja.agent.suspension.InputSubmission(JsonObject.empty())),
+                        new io.github.kongweiguang.ja.agent.suspension.InputSubmission(JsonMaps.empty())),
                 t0);
         assertTrue(expired.becameReady());
         assertEquals(ItemState.EXPIRED, expired.item().state());
@@ -508,8 +508,8 @@ class ExternalJdbcDatabaseIT {
                 RunState.RUNNING,
                 cp,
                 List.of(
-                        new JournalEventDraft("turn.started", started.session().tipEntryId(), JsonObject.empty()),
-                        new JournalEventDraft("model.called", started.session().tipEntryId(), JsonObject.empty())),
+                        new JournalEventDraft("turn.started", started.session().tipEntryId(), JsonMaps.empty()),
+                        new JournalEventDraft("model.called", started.session().tipEntryId(), JsonMaps.empty())),
                 List.of()));
         assertEquals(3L, committed.journalHighWatermark());
         assertEquals(3L, store.highWatermark(runKey));
@@ -527,7 +527,7 @@ class ExternalJdbcDatabaseIT {
                         ExecutionPhase.CALL_MODEL,
                         RunState.RUNNING,
                         cp,
-                        List.of(new JournalEventDraft("assistant.token_delta", null, JsonObject.empty())),
+                        List.of(new JournalEventDraft("assistant.token_delta", null, JsonMaps.empty())),
                         List.of())));
     }
 

@@ -15,14 +15,12 @@ import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,25 +39,24 @@ class ReflectiveToolAndSchemaTest {
         CalculatorTools bean = new CalculatorTools();
         ToolCatalog catalog = new ToolCatalog().registerObject(bean);
         AgentTool tool = catalog.get("sum");
-        JsonObject rootProperties = tool.definition().parameters().getObject("properties");
+        Map<String, Object> rootProperties = JsonMaps.getObject(tool.definition().parameters(), "properties");
 
         assertEquals(1, rootProperties.size());
         assertTrue(rootProperties.containsKey("request"));
-        JsonObject requestSchema = rootProperties.getObject("request");
-        assertEquals("object", requestSchema.getString("type"));
-        assertTrue(requestSchema.getObject("properties").containsKey("left"));
-        assertTrue(requestSchema.getObject("properties").containsKey("right"));
-        assertTrue(requestSchema.getObject("properties").containsKey("note"));
-        List<String> required = requestSchema.getArray("required").values().stream()
-                .map(JsonString.class::cast)
-                .map(JsonString::value)
+        Map<String, Object> requestSchema = JsonMaps.getObject(rootProperties, "request");
+        assertEquals("object", JsonMaps.getString(requestSchema, "type"));
+        assertTrue(JsonMaps.getObject(requestSchema, "properties").containsKey("left"));
+        assertTrue(JsonMaps.getObject(requestSchema, "properties").containsKey("right"));
+        assertTrue(JsonMaps.getObject(requestSchema, "properties").containsKey("note"));
+        List<String> required = JsonMaps.getList(requestSchema, "required").stream()
+                .map(String.class::cast)
                 .toList();
         assertEquals(List.of("left", "right"), required);
         assertTrue(tool.flags().readOnly());
         assertFalse(tool.flags().concurrencySafe());
 
         NetworkntJsonSchemaValidator validator = new NetworkntJsonSchemaValidator();
-        JsonObject arguments = sumArguments("2", "3");
+        Map<String, Object> arguments = sumArguments("2", "3");
         assertTrue(validator.isValid(tool.definition().parameters(), arguments));
 
         SessionKey sessionKey = new SessionKey("tenant-a", "user-1", "session-tool");
@@ -123,9 +120,7 @@ class ReflectiveToolAndSchemaTest {
 
         ToolResult missing = tool.execute(
                 ctx,
-                JsonObject.builder()
-                        .put("request", JsonObject.builder().put("name", "item").build())
-                        .build(),
+                JsonMaps.of("request", JsonMaps.of("name", "item")),
                 cancellation,
                 update -> {
                 }).toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -133,12 +128,12 @@ class ReflectiveToolAndSchemaTest {
 
         ToolResult explicitNull = tool.execute(
                 ctx,
-                JsonObject.builder()
-                        .put("request", JsonObject.builder()
+                JsonMaps.builder()
+                        .put("request", JsonMaps.builder()
                                 .put("name", "item")
-                                .put("note", JsonNull.INSTANCE)
+                                .put("note", null)
                                 .build())
-                        .put("tag", JsonNull.INSTANCE)
+                        .put("tag", null)
                         .build(),
                 cancellation,
                 update -> {
@@ -147,11 +142,8 @@ class ReflectiveToolAndSchemaTest {
 
         ToolResult present = tool.execute(
                 ctx,
-                JsonObject.builder()
-                        .put("request", JsonObject.builder()
-                                .put("name", "item")
-                                .put("note", "hello")
-                                .build())
+                JsonMaps.builder()
+                        .put("request", JsonMaps.of("name", "item", "note", "hello"))
                         .put("tag", "v1")
                         .build(),
                 cancellation,
@@ -161,17 +153,17 @@ class ReflectiveToolAndSchemaTest {
     }
 
     /** Builds nested Record arguments with numeric values represented as JSON strings only when requested. */
-    private static JsonObject sumArguments(String left, String right) {
-        JsonObject request = JsonObject.builder()
+    private static Map<String, Object> sumArguments(String left, String right) {
+        Map<String, Object> request = JsonMaps.builder()
                 .put("left", scalar(left))
                 .put("right", scalar(right))
                 .build();
-        return JsonObject.builder().put("request", request).build();
+        return JsonMaps.of("request", request);
     }
 
     /** Keeps numeric fixtures numeric and deliberately malformed fixtures textual. */
-    private static JsonValue scalar(String value) {
-        return value.matches("[0-9]+") ? JsonValue.of(Long.parseLong(value)) : new JsonString(value);
+    private static Object scalar(String value) {
+        return value.matches("[0-9]+") ? Long.parseLong(value) : value;
     }
 
     /** Record parameter used to verify nested schema and required markers. */

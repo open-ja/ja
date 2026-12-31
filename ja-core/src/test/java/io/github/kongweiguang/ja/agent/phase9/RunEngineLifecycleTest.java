@@ -25,7 +25,6 @@ import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -33,6 +32,7 @@ import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -126,7 +126,7 @@ class RunEngineLifecycleTest {
         AgentMiddleware preflightRecorder = new AgentMiddleware() {
             @Override
             public GuardrailDecision beforeToolCall(
-                    ToolCallContext context, AgentTool tool, JsonObject arguments) {
+                    ToolCallContext context, AgentTool tool, Map<String, Object> arguments) {
                 preflightSeen.add(tool.definition().name() + ":" + sideEffects.get());
                 return new GuardrailDecision.Allow();
             }
@@ -135,8 +135,8 @@ class RunEngineLifecycleTest {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
                 .enqueueToolCalls(
                         StopReason.TOOL_USE,
-                        ToolCall.of("call-1", "slow_first", JsonObject.empty()),
-                        ToolCall.of("call-2", "fast_second", JsonObject.empty()))
+                        ToolCall.of("call-1", "slow_first", Map.of()),
+                        ToolCall.of("call-2", "fast_second", Map.of()))
                 .enqueueText("done");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -169,7 +169,7 @@ class RunEngineLifecycleTest {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
                 .enqueueToolCalls(
                         StopReason.LENGTH,
-                        ToolCall.of("trunc-1", "danger", JsonObject.empty()));
+                        ToolCall.of("trunc-1", "danger", Map.of()));
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .tool(guardedTool)
@@ -208,7 +208,7 @@ class RunEngineLifecycleTest {
         };
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c1", "direct_lookup", JsonObject.empty());
+                .enqueueToolCall("c1", "direct_lookup", Map.of());
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .tool(directTool)
@@ -258,7 +258,7 @@ class RunEngineLifecycleTest {
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text("step-ok")));
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("s1", "step", JsonObject.empty())
+                .enqueueToolCall("s1", "step", Map.of())
                 .enqueueText("after-steer")
                 .enqueueText("after-followup");
 

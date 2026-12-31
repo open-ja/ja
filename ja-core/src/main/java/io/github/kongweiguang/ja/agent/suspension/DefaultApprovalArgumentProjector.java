@@ -3,14 +3,9 @@ package io.github.kongweiguang.ja.agent.suspension;
 
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
+import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -90,18 +85,19 @@ public final class DefaultApprovalArgumentProjector implements ApprovalArgumentP
 
     /** Projects arguments preserving field order while enforcing redaction and disclosure rules. */
     @Override
-    public JsonObject project(ToolCallContext context, AgentTool tool, JsonObject arguments) {
+    public Map<String, Object> project(
+            ToolCallContext context, AgentTool tool, Map<String, Object> arguments) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(tool, "tool");
         Objects.requireNonNull(arguments, "arguments");
         String toolName = Objects.requireNonNull(tool.definition(), "tool.definition").name();
         Set<String> allowedFields = allowedFields(toolName);
-        JsonObject.Builder projected = JsonObject.builder();
-        for (Map.Entry<String, JsonValue> field : arguments.fields().entrySet()) {
+        JsonMaps.Builder projected = JsonMaps.builder();
+        for (Map.Entry<String, Object> field : arguments.entrySet()) {
             String name = field.getKey();
-            JsonValue value = field.getValue();
+            Object value = field.getValue();
             if (isSensitiveKey(name)) {
-                projected.put(name, JsonString.of(REDACTED));
+                projected.put(name, REDACTED);
             } else if (allowedFields.contains(name)) {
                 projected.put(name, projectAllowed(value));
             } else {
@@ -121,50 +117,72 @@ public final class DefaultApprovalArgumentProjector implements ApprovalArgumentP
     }
 
     /** Sanitizes and bounds allowlisted scalar strings; nested values never expose raw payloads. */
-    private static JsonValue projectAllowed(JsonValue value) {
-        if (value instanceof JsonString string) {
-            String sanitized = SensitiveDataSanitizer.sanitize(string.value());
+    private static Object projectAllowed(Object value) {
+        if (value instanceof String string) {
+            String sanitized = SensitiveDataSanitizer.sanitize(string);
             if (sanitized.length() > MAX_ALLOWLISTED_STRING_LENGTH) {
                 sanitized = sanitized.substring(0, MAX_ALLOWLISTED_STRING_LENGTH);
             }
-            return JsonString.of(sanitized);
+            return sanitized;
         }
-        if (value instanceof JsonObject || value instanceof JsonArray) {
+        if (value instanceof Map<?, ?> || value instanceof List<?>) {
             return metadata(value);
         }
         return value;
     }
 
     /** Builds a metadata-only placeholder carrying JSON type and a safe structural length. */
-    private static JsonObject metadata(JsonValue value) {
-        return JsonObject.builder()
+    private static Map<String, Object> metadata(Object value) {
+        return JsonMaps.builder()
                 .put("type", typeName(value))
                 .put("length", valueLength(value))
                 .build();
     }
 
     /** Returns the JSON type name without inspecting nested values. */
-    private static String typeName(JsonValue value) {
-        return switch (value) {
-            case JsonString ignored -> "string";
-            case JsonNumber ignored -> "number";
-            case JsonBoolean ignored -> "boolean";
-            case JsonNull ignored -> "null";
-            case JsonArray ignored -> "array";
-            case JsonObject ignored -> "object";
-        };
+    private static String typeName(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof String) {
+            return "string";
+        }
+        if (value instanceof Number) {
+            return "number";
+        }
+        if (value instanceof Boolean) {
+            return "boolean";
+        }
+        if (value instanceof List<?>) {
+            return "array";
+        }
+        if (value instanceof Map<?, ?>) {
+            return "object";
+        }
+        throw JaException.invalidArgument("Unsupported JSON value type: " + value.getClass().getName());
     }
 
     /** Returns a safe length: character count, textual number length, element count, or field count. */
-    private static long valueLength(JsonValue value) {
-        return switch (value) {
-            case JsonString string -> string.value().length();
-            case JsonNumber number -> number.value().toString().length();
-            case JsonBoolean bool -> bool.value() ? 4L : 5L;
-            case JsonNull ignored -> 0L;
-            case JsonArray array -> array.size();
-            case JsonObject object -> object.size();
-        };
+    private static long valueLength(Object value) {
+        if (value == null) {
+            return 0L;
+        }
+        if (value instanceof String string) {
+            return string.length();
+        }
+        if (value instanceof Number number) {
+            return JsonMaps.toBigDecimal(number).toString().length();
+        }
+        if (value instanceof Boolean bool) {
+            return bool ? 4L : 5L;
+        }
+        if (value instanceof List<?> array) {
+            return array.size();
+        }
+        if (value instanceof Map<?, ?> object) {
+            return object.size();
+        }
+        throw JaException.invalidArgument("Unsupported JSON value type: " + value.getClass().getName());
     }
 
     /**

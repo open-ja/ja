@@ -38,7 +38,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -91,7 +91,7 @@ class CrossNodeRunCommandTest {
 
         CopyOnWriteArrayList<CompletionRequest> requests = new CopyOnWriteArrayList<>();
         ScriptedMockProvider scripted = new ScriptedMockProvider()
-                .enqueueToolCall("tc-1", "step_once", JsonObject.empty())
+                .enqueueToolCall("tc-1", "step_once", Map.of())
                 .enqueueText("after-remote-steer")
                 .enqueueText("after-remote-session-steer")
                 .enqueueText("after-remote-followup");
@@ -163,7 +163,7 @@ class CrossNodeRunCommandTest {
         CountDownLatch releaseTool = new CountDownLatch(1);
         AgentTool stepTool = blockingStepTool(toolEntered, releaseTool);
         ScriptedMockProvider scripted = new ScriptedMockProvider()
-                .enqueueToolCall("tc-cap", "step_once", JsonObject.empty())
+                .enqueueToolCall("tc-cap", "step_once", Map.of())
                 .enqueueText("after-only-steer");
         ModelRef model = ModelRef.mock("m-cross-node-cap");
 
@@ -244,7 +244,7 @@ class CrossNodeRunCommandTest {
         AgentTool stepTool = blockingStepTool(toolEntered, releaseTool);
         CopyOnWriteArrayList<CompletionRequest> allRequests = new CopyOnWriteArrayList<>();
         ScriptedMockProvider nodeAScript = new ScriptedMockProvider()
-                .enqueueToolCall("tc-fo", "step_once", JsonObject.empty())
+                .enqueueToolCall("tc-fo", "step_once", Map.of())
                 .enqueueText("node-a-must-not-run");
         ScriptedMockProvider nodeBScript = new ScriptedMockProvider()
                 .enqueueText("recovered-on-node-b");
@@ -418,7 +418,7 @@ class CrossNodeRunCommandTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "step_once", "Blocks until released", JsonObject.builder().put("type", "object").build());
+                        "step_once", "Blocks until released", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -429,7 +429,7 @@ class CrossNodeRunCommandTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 entered.countDown();

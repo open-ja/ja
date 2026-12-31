@@ -2,9 +2,9 @@
 package io.github.kongweiguang.ja.agent.tool;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.ServiceLoader;
 
@@ -20,7 +20,7 @@ public final class Tools {
 
     /** Defines a functional tool with default flags. */
     public static AgentTool define(
-            String name, String description, JsonObject parameters, ToolFunction function) {
+            String name, String description, Map<String, Object> parameters, ToolFunction function) {
         return define(name, description, parameters, ToolFlags.defaults(), function);
     }
 
@@ -28,7 +28,7 @@ public final class Tools {
     public static AgentTool define(
             String name,
             String description,
-            JsonObject parameters,
+            Map<String, Object> parameters,
             ToolFlags flags,
             ToolFunction function) {
         return define(new ToolDefinition(name, description, parameters), flags, function);
@@ -53,7 +53,7 @@ public final class Tools {
             @Override
             public java.util.concurrent.CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     io.github.kongweiguang.ja.ai.stream.CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return function.execute(context, arguments, cancellation, updates);
@@ -96,7 +96,7 @@ public final class Tools {
             @Override
             public java.util.concurrent.CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     io.github.kongweiguang.ja.ai.stream.CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 throw JaException.internalError(

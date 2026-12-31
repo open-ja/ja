@@ -11,9 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.List;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -67,7 +67,7 @@ class AnthropicStructuredOutputTest {
     @Test
     void sendsNativeOutputConfigFormatWhenCapabilityEnabled() throws Exception {
         enqueueMinimalSse();
-        JsonObject schema = objectSchema();
+        Map<String, Object> schema = objectSchema();
         CompletionRequest request = CompletionRequest.builder()
                 .model(anthropic(server).withCapabilities(nativeSchemaCapabilities()))
                 .addMessage(UserMessage.text("Generate a report"))
@@ -81,10 +81,11 @@ class AnthropicStructuredOutputTest {
         collector.awaitTerminal();
 
         RecordedRequest recorded = takeRequest(server);
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        JsonObject format = body.getObject("output_config").getObject("format");
-        assertEquals("json_schema", format.getString("type"));
-        assertEquals(schema, format.getObject("schema"));
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        Map<String, Object> format = JsonMaps.getObject(
+                JsonMaps.getObject(body, "output_config"), "format");
+        assertEquals("json_schema", JsonMaps.getString(format, "type"));
+        assertEquals(schema, JsonMaps.getObject(format, "schema"));
         collector.close();
     }
 
@@ -138,14 +139,11 @@ class AnthropicStructuredOutputTest {
     }
 
     /** Provides a representative strict object schema for structured-output request tests. */
-    private static JsonObject objectSchema() {
-        return JsonObject.builder()
-                .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("required", JsonArray.of(new JsonString("title")))
-                .put("additionalProperties", false)
-                .build();
+    private static Map<String, Object> objectSchema() {
+        return JsonMaps.of(
+                "type", "object",
+                "properties", JsonMaps.of("title", JsonMaps.of("type", "string")),
+                "required", List.of("title"),
+                "additionalProperties", false);
     }
 }

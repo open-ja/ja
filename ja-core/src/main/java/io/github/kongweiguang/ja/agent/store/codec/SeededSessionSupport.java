@@ -9,7 +9,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -109,25 +110,22 @@ public final class SeededSessionSupport {
             }
         }
         revision++;
-        JsonObject.Builder source = JsonObject.builder()
+        Map<String, Object> source = JsonMaps.builder()
                 .put("kind", "initial_context_seed")
                 .put("parentSessionId", seed.sourceSessionKey().sessionId())
                 .put("parentRunId", seed.parentRunId())
                 .put("sourceSessionVersion", seed.sourceSessionVersion())
                 .put("depth", (long) seed.depth())
-                .put("capturedAt", entryTime.toString());
-        if (seed.sourceTipEntryId() == null) {
-            source.putNull("sourceTipEntryId");
-        } else {
-            source.put("sourceTipEntryId", seed.sourceTipEntryId());
-        }
+                .put("capturedAt", entryTime.toString())
+                .put("sourceTipEntryId", seed.sourceTipEntryId())
+                .build();
         entries.add(new SessionEntry(
                 "seed-" + UUID.randomUUID(),
                 childKey.sessionId(),
                 parentId,
                 revision,
                 EntryType.CUSTOM,
-                source.build(),
+                source,
                 entryTime));
         List<StoredAttachment> allAttachments = new ArrayList<>(explicit.size() + derived.size());
         allAttachments.addAll(explicit);

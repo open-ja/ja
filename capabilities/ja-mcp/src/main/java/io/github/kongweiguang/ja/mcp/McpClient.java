@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.mcp;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Domain port for an MCP client, allowing transports and test doubles to be substituted safely.
@@ -18,7 +18,8 @@ public interface McpClient extends AutoCloseable {
     List<McpToolDescriptor> listTools(CancellationToken cancellation);
 
     /** Invokes one remote tool with its original MCP name and JSON arguments. */
-    McpCallResult callTool(String toolName, JsonObject arguments, CancellationToken cancellation);
+    McpCallResult callTool(
+            String toolName, Map<String, Object> arguments, CancellationToken cancellation);
 
     /**
      * Invokes one remote tool with explicit session and trace correlation context.
@@ -34,7 +35,7 @@ public interface McpClient extends AutoCloseable {
      */
     default McpCallResult callTool(
             String toolName,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             McpRequestContext context,
             CancellationToken cancellation) {
         return callTool(toolName, arguments, cancellation);

@@ -3,7 +3,8 @@ package io.github.kongweiguang.ja.agent.output;
 
 import io.github.kongweiguang.ja.agent.tool.internal.JavaTypeSchemaGenerator;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 
 /**
  * Factory for validated structured-output contracts with stable default policy values.
@@ -17,10 +18,13 @@ public final class OutputContracts {
     public static final OutputStrategyMode DEFAULT_STRATEGY = OutputStrategyMode.AUTO;
     /** Stable sentinel contract identifier representing plain-text {@code AgentRun<String>} output. */
     public static final String TEXT_CONTRACT_ID = "text";
-    private static final JsonObject TEXT_SCHEMA = JsonObject.builder()
+    @SuppressWarnings("unchecked")
+    private static final Class<Map<String, Object>> JSON_OBJECT_TYPE =
+            (Class<Map<String, Object>>) (Class<?>) Map.class;
+    private static final Map<String, Object> TEXT_SCHEMA = JsonMaps.builder()
             .put("$schema", "https://json-schema.org/draft/2020-12/schema")
             .put("type", "object")
-            .put("properties", JsonObject.empty())
+            .put("properties", Map.of())
             .put("additionalProperties", false)
             .put("description", "Sentinel contract representing plain-text AgentRun<String> output.")
             .build();
@@ -76,12 +80,12 @@ public final class OutputContracts {
             throw JaException.invalidArgument(
                     "forRecord requires a Record resultType: " + resultType.getName());
         }
-        JsonObject schema = SCHEMA_GENERATOR.generateForStructuredOutput(resultType);
+        Map<String, Object> schema = SCHEMA_GENERATOR.generateForStructuredOutput(resultType);
         return new OutputContract<>(id, resultType, schema, strategy, maxCorrectionAttempts);
     }
 
     /** Builds a contract from an explicit schema using default policy values. */
-    public static <T> OutputContract<T> of(String id, Class<T> resultType, JsonObject schema) {
+    public static <T> OutputContract<T> of(String id, Class<T> resultType, Map<String, Object> schema) {
         return of(id, resultType, schema, DEFAULT_STRATEGY, DEFAULT_MAX_CORRECTION_ATTEMPTS);
     }
 
@@ -89,23 +93,23 @@ public final class OutputContracts {
     public static <T> OutputContract<T> of(
             String id,
             Class<T> resultType,
-            JsonObject schema,
+            Map<String, Object> schema,
             OutputStrategyMode strategy,
             int maxCorrectionAttempts) {
         return new OutputContract<>(id, resultType, schema, strategy, maxCorrectionAttempts);
     }
 
-    /** Builds a JsonObject contract from an explicit schema using default policy values. */
-    public static OutputContract<JsonObject> json(String id, JsonObject schema) {
+    /** Builds a JSON-object map contract from an explicit schema using default policy values. */
+    public static OutputContract<Map<String, Object>> json(String id, Map<String, Object> schema) {
         return json(id, schema, DEFAULT_STRATEGY, DEFAULT_MAX_CORRECTION_ATTEMPTS);
     }
 
-    /** Builds a JsonObject contract from an explicit schema and explicit policy values. */
-    public static OutputContract<JsonObject> json(
+    /** Builds a JSON-object map contract from an explicit schema and explicit policy values. */
+    public static OutputContract<Map<String, Object>> json(
             String id,
-            JsonObject schema,
+            Map<String, Object> schema,
             OutputStrategyMode strategy,
             int maxCorrectionAttempts) {
-        return new OutputContract<>(id, JsonObject.class, schema, strategy, maxCorrectionAttempts);
+        return new OutputContract<>(id, JSON_OBJECT_TYPE, schema, strategy, maxCorrectionAttempts);
     }
 }

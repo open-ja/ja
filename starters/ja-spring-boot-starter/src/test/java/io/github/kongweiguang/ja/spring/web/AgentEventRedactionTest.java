@@ -26,7 +26,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -70,7 +70,7 @@ class AgentEventRedactionTest {
         ApprovalRequest request = new ApprovalRequest(
                 "call-1",
                 "refund_order",
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("orderId", "ORD-123")
                         .put("apiKey", "raw-api-key-secret")
                         .put("x-auth-token", "raw-auth-token")
@@ -136,9 +136,9 @@ class AgentEventRedactionTest {
 
         ToolResult result = ToolResult.of(
                 List.of(TextContent.of("ok")),
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("orderId", "ORD-789")
-                        .put("nested", JsonObject.builder()
+                        .put("nested", JsonMaps.builder()
                                 .put("secret", "nested-secret-value")
                                 .put("safe", "visible-value")
                                 .build())

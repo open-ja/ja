@@ -29,11 +29,11 @@ import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -403,7 +403,7 @@ public final class RunDispatcher {
                     ? JaErrorCode.EXECUTION_REJECTED.code()
                     : JaErrorCode.INTERNAL_ERROR.code();
             String safeReason = safeMessage(error);
-            JsonObject terminalResultJson = RunTransitionRules.terminalizeManualCompactionMetadata(
+            Map<String, Object> terminalResultJson = RunTransitionRules.terminalizeManualCompactionMetadata(
                     stored.terminalResultJson(), RunState.FAILED, safeReason, false);
             RunAccounting terminalAccounting =
                     ExecutionSegment.mergeCarriedAccounting(stored.accounting(), carriedAccounting);

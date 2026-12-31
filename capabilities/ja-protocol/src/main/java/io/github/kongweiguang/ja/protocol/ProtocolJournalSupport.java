@@ -13,17 +13,15 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -126,11 +124,11 @@ public final class ProtocolJournalSupport {
             JournalEvent journalEvent, WireHistoryLookup historyLookup) {
         Objects.requireNonNull(journalEvent, "journalEvent");
         boolean cancelled = "run.cancelled".equals(journalEvent.eventType());
-        JsonObject payload = journalEvent.payload();
+        Map<String, Object> payload = journalEvent.payload();
 
-        String errorCode = payload.getString("errorCode");
-        String errorMessage = payload.getString("errorMessage");
-        String reason = payload.getString("reason");
+        String errorCode = JsonMaps.getString(payload, "errorCode");
+        String errorMessage = JsonMaps.getString(payload, "errorMessage");
+        String reason = JsonMaps.getString(payload, "reason");
 
         if ((isBlank(errorCode) || isBlank(errorMessage)) && historyLookup != null) {
             Optional<StoredRun> storedRun = historyLookup.findRun();
@@ -191,7 +189,7 @@ public final class ProtocolJournalSupport {
      * @return typed {@link JaErrorCode#RUN_OUTCOME_UNKNOWN} exception
      */
     public static JaException reconstructOutcomeUnknown(JournalEvent journalEvent) {
-        String batchId = journalEvent == null ? null : journalEvent.payload().getString("batchId");
+        String batchId = journalEvent == null ? null : JsonMaps.getString(journalEvent.payload(), "batchId");
         if (!isBlank(batchId)) {
             return JaException.runOutcomeUnknown("Run outcome unknown for batch " + batchId);
         }
@@ -265,7 +263,7 @@ public final class ProtocolJournalSupport {
         }
         String expectedBatchId = journalEvent == null
                 ? null
-                : journalEvent.payload().getString("batchId");
+                : JsonMaps.getString(journalEvent.payload(), "batchId");
         Optional<SuspensionBatch> open = historyLookup.findOpenSuspension();
         if (open.isPresent()
                 && (isBlank(expectedBatchId) || expectedBatchId.equals(open.get().batchId()))) {
@@ -309,7 +307,7 @@ public final class ProtocolJournalSupport {
     }
 
     /** Parses a journal-encoded {@link Usage} object when present. */
-    public static Usage parseUsageObject(JsonObject usage) {
+    public static Usage parseUsageObject(Map<String, Object> usage) {
         if (usage == null) {
             return null;
         }
@@ -352,19 +350,8 @@ public final class ProtocolJournalSupport {
      * @param raw source JSON object, possibly {@code null}
      * @return sanitized JSON object
      */
-    public static JsonObject sanitizeJsonObject(JsonObject raw) {
-        if (raw == null) {
-            return JsonObject.empty();
-        }
-        JsonObject.Builder builder = JsonObject.builder();
-        for (Map.Entry<String, JsonValue> entry : raw.fields().entrySet()) {
-            if (SensitiveDataSanitizer.isSensitiveKeyName(entry.getKey())) {
-                builder.put(entry.getKey(), REDACTED);
-            } else {
-                builder.put(entry.getKey(), sanitizeJsonValue(entry.getValue()));
-            }
-        }
-        return builder.build();
+    public static Map<String, Object> sanitizeJsonObject(Map<String, Object> raw) {
+        return sanitizeMap(raw);
     }
 
     /**
@@ -373,24 +360,43 @@ public final class ProtocolJournalSupport {
      * @param value source JSON value, possibly {@code null}
      * @return sanitized JSON value
      */
-    public static JsonValue sanitizeJsonValue(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
-            return JsonNull.INSTANCE;
+    public static Object sanitizeJsonValue(Object value) {
+        if (value == null) {
+            return null;
         }
-        if (value instanceof JsonString str) {
-            return new JsonString(SensitiveDataSanitizer.sanitize(str.value()));
+        if (value instanceof String str) {
+            return SensitiveDataSanitizer.sanitize(str);
         }
-        if (value instanceof JsonObject obj) {
-            return sanitizeJsonObject(obj);
+        if (value instanceof Map<?, ?> obj) {
+            return sanitizeMap(obj);
         }
-        if (value instanceof JsonArray arr) {
-            List<JsonValue> sanitized = new ArrayList<>(arr.size());
-            for (int i = 0; i < arr.size(); i++) {
-                sanitized.add(sanitizeJsonValue(arr.get(i)));
+        if (value instanceof Collection<?> arr) {
+            if (arr.isEmpty()) {
+                return List.of();
             }
-            return JsonArray.of(sanitized);
+            List<Object> sanitized = new ArrayList<>(arr.size());
+            for (Object item : arr) {
+                sanitized.add(sanitizeJsonValue(item));
+            }
+            return Collections.unmodifiableList(sanitized);
         }
         return value;
+    }
+
+    private static Map<String, Object> sanitizeMap(Map<?, ?> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return JsonMaps.empty();
+        }
+        LinkedHashMap<String, Object> sanitized = LinkedHashMap.newLinkedHashMap(raw.size());
+        for (Map.Entry<?, ?> entry : raw.entrySet()) {
+            String key = String.valueOf(Objects.requireNonNull(entry.getKey(), "JSON object key"));
+            if (SensitiveDataSanitizer.isSensitiveKeyName(key)) {
+                sanitized.put(key, REDACTED);
+            } else {
+                sanitized.put(key, sanitizeJsonValue(entry.getValue()));
+            }
+        }
+        return Collections.unmodifiableMap(sanitized);
     }
 
     /**
@@ -407,10 +413,10 @@ public final class ProtocolJournalSupport {
     }
 
     /** Reads a non-negative numeric field from a JSON object, defaulting to zero. */
-    private static long nonNegativeLong(JsonObject object, String field) {
-        JsonValue value = object.get(field);
-        if (value instanceof JsonNumber number) {
-            long parsed = number.value().longValue();
+    private static long nonNegativeLong(Map<String, Object> object, String field) {
+        Object value = object.get(field);
+        if (value instanceof Number number) {
+            long parsed = number.longValue();
             return Math.max(0L, parsed);
         }
         return 0L;

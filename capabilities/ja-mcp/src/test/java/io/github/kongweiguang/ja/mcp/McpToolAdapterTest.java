@@ -43,8 +43,7 @@ import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -136,7 +135,7 @@ class McpToolAdapterTest {
                     ToolUpdateSink.noop());
             ToolResult result = adapter.execute(
                             callContext,
-                            JsonObject.builder().put("text", "hello").build(),
+                            JsonMaps.builder().put("text", "hello").build(),
                             CancellationToken.none(),
                             ToolUpdateSink.noop())
                     .toCompletableFuture()
@@ -189,18 +188,18 @@ class McpToolAdapterTest {
 
             @Override
             public McpCallResult callTool(
-                    String toolName, JsonObject arguments, CancellationToken cancellation) {
+                    String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
                 throw new AssertionError("Expected context-aware callTool overload");
             }
 
             @Override
             public McpCallResult callTool(
                     String toolName,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     McpRequestContext context,
                     CancellationToken cancellation) {
                 capturedContext.set(context);
-                return new McpCallResult(List.of(TextContent.of("traced")), false, JsonObject.empty());
+                return new McpCallResult(List.of(TextContent.of("traced")), false, JsonMaps.empty());
             }
 
             @Override
@@ -221,7 +220,7 @@ class McpToolAdapterTest {
         McpToolAdapter adapter = new McpToolAdapter(
                 config,
                 new McpToolDescriptor(
-                        "trace", "Trace", JsonObject.empty(), McpToolAnnotations.empty()),
+                        "trace", "Trace", JsonMaps.empty(), McpToolAnnotations.empty()),
                 client,
                 bridge);
         SessionKey sessionKey = new SessionKey("tenant-z", "alice", "sess-9");
@@ -235,7 +234,7 @@ class McpToolAdapterTest {
                 ToolUpdateSink.noop());
 
         ToolResult result = adapter.execute(
-                        callContext, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                        callContext, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .get(5L, TimeUnit.SECONDS);
 
@@ -251,7 +250,7 @@ class McpToolAdapterTest {
     void adapterProjectsBoundedDetailsWithoutBase64() throws Exception {
         String base64 = Base64.getEncoder().encodeToString(
                 "adapter-image-payload".repeat(64).getBytes(StandardCharsets.UTF_8));
-        JsonValue raw = JsonObject.builder().put("data", base64).build();
+        Object raw = JsonMaps.builder().put("data", base64).build();
         McpClient client = new McpClient() {
             @Override
             public void initialize(CancellationToken cancellation) {
@@ -264,7 +263,7 @@ class McpToolAdapterTest {
 
             @Override
             public McpCallResult callTool(
-                    String toolName, JsonObject arguments, CancellationToken cancellation) {
+                    String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
                 return new McpCallResult(
                         List.of(TextContent.of("ok"), new ImageContent(base64, "image/png")),
                         false,
@@ -287,7 +286,7 @@ class McpToolAdapterTest {
                 .requiresApproval(false)
                 .build();
         McpToolDescriptor descriptor = new McpToolDescriptor(
-                "capture", "Capture", JsonObject.empty(), McpToolAnnotations.empty());
+                "capture", "Capture", JsonMaps.empty(), McpToolAnnotations.empty());
         McpToolAdapter adapter = new McpToolAdapter(config, descriptor, client);
         SessionKey sessionKey = SessionKey.of("session");
         ToolCallContext callContext = new ToolCallContext(
@@ -301,18 +300,19 @@ class McpToolAdapterTest {
 
         ToolResult result = adapter.execute(
                         callContext,
-                        JsonObject.empty(),
+                        JsonMaps.empty(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .get(5L, TimeUnit.SECONDS);
 
-        JsonObject details = (JsonObject) result.details();
-        assertEquals("server", details.getString("mcpServerId"));
-        assertEquals("capture", details.getString("mcpToolName"));
-        assertEquals(2, details.getInt("contentCount"));
-        assertEquals(1, details.getInt("attachmentCount"));
-        String serialized = details.toString();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> details = assertInstanceOf(Map.class, result.details());
+        assertEquals("server", JsonMaps.getString(details, "mcpServerId"));
+        assertEquals("capture", JsonMaps.getString(details, "mcpToolName"));
+        assertEquals(Integer.valueOf(2), JsonMaps.getInt(details, "contentCount"));
+        assertEquals(Integer.valueOf(1), JsonMaps.getInt(details, "attachmentCount"));
+        String serialized = McpTestSupport.CODEC.toJson(details);
         assertFalse(serialized.contains(base64));
     }
 
@@ -339,7 +339,7 @@ class McpToolAdapterTest {
                     .enqueueToolCall(
                             "call-1",
                             discovered.getFirst().definition().name(),
-                            JsonObject.builder().put("text", "hello").build());
+                            JsonMaps.builder().put("text", "hello").build());
             try (AgentRuntime runtime = AgentRuntime.builder()
                     .model(ModelRef.mock("test-model"))
                     .providerRegistry(new ProviderRegistry(List.of(provider)))
@@ -365,16 +365,21 @@ class McpToolAdapterTest {
             }
         }
 
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("tools/list", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals(
+                "notifications/initialized",
+                JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("tools/list", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals(
+                "notifications/initialized",
+                JsonMaps.getString(requestJson(takeRequest(server)), "method"));
         RecordedRequest call = takeRequest(server);
-        JsonObject callBody = requestJson(call);
-        assertEquals("tools/call", callBody.getString("method"));
-        assertEquals("echo", callBody.getObject("params").getString("name"));
-        assertEquals("hello", callBody.getObject("params").getObject("arguments").getString("text"));
+        Map<String, Object> callBody = requestJson(call);
+        assertEquals("tools/call", JsonMaps.getString(callBody, "method"));
+        Map<String, Object> params = JsonMaps.getObject(callBody, "params");
+        assertEquals("echo", JsonMaps.getString(params, "name"));
+        assertEquals("hello", JsonMaps.getString(JsonMaps.getObject(params, "arguments"), "text"));
     }
 
     /** Verifies {@link ToolOrigin.Mcp} ignores custom {@code toolPrefix} and fingerprint detects drift without headers. */
@@ -382,7 +387,7 @@ class McpToolAdapterTest {
     void originAndEnvironmentFingerprintTrackServerIdentityWithoutSecrets() {
         McpClient noopClient = noopClient();
         McpToolDescriptor descriptor = new McpToolDescriptor(
-                "charge", "Charge card", JsonObject.empty(), McpToolAnnotations.empty());
+                "charge", "Charge card", JsonMaps.empty(), McpToolAnnotations.empty());
         McpServerConfig base = McpServerConfig.builder(
                         "payments", URI.create("https://pay-a.example.com/mcp"))
                 .headers(Map.of("Authorization", "Bearer secret-v1"))
@@ -435,7 +440,7 @@ class McpToolAdapterTest {
                 .requiresApproval(true)
                 .build();
         McpToolDescriptor descriptor = new McpToolDescriptor(
-                "charge", "Charge card", JsonObject.empty(), McpToolAnnotations.empty());
+                "charge", "Charge card", JsonMaps.empty(), McpToolAnnotations.empty());
 
         McpToolAdapter legacy = new McpToolAdapter(config, descriptor, noopClient());
         McpToolAdapter explicitNull =
@@ -461,7 +466,7 @@ class McpToolAdapterTest {
                 .requiresApproval(true)
                 .build();
         McpToolDescriptor descriptor = new McpToolDescriptor(
-                "charge", "Charge card", JsonObject.empty(), McpToolAnnotations.empty());
+                "charge", "Charge card", JsonMaps.empty(), McpToolAnnotations.empty());
         List<StdioMcpClient> clients = new ArrayList<>();
         try {
             McpToolAdapter baseline = stdioAdapter(
@@ -556,7 +561,7 @@ class McpToolAdapterTest {
 
             ExecutionException gatewayError = assertThrows(
                     ExecutionException.class,
-                    () -> adapter.execute(context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                    () -> adapter.execute(context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                             .toCompletableFuture()
                             .get(5L, TimeUnit.SECONDS));
             ToolOutcomeUnknownException unknown =
@@ -567,7 +572,7 @@ class McpToolAdapterTest {
 
             ExecutionException rpcFailure = assertThrows(
                     ExecutionException.class,
-                    () -> adapter.execute(context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                    () -> adapter.execute(context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                             .toCompletableFuture()
                             .get(5L, TimeUnit.SECONDS));
             assertFalse(rpcFailure.getCause() instanceof ToolOutcomeUnknownException);
@@ -581,7 +586,7 @@ class McpToolAdapterTest {
                 ExecutionException ambiguous = assertThrows(
                         ExecutionException.class,
                         () -> adapter.execute(
-                                        context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                                        context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                                 .toCompletableFuture()
                                 .get(5L, TimeUnit.SECONDS));
                 ToolOutcomeUnknownException ambiguousOutcome =
@@ -607,7 +612,7 @@ class McpToolAdapterTest {
 
             @Override
             public McpCallResult callTool(
-                    String toolName, JsonObject arguments, CancellationToken cancellation) {
+                    String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
                 throw McpTransportException.notSent(JaException.unauthorized("auth failed"));
             }
 
@@ -623,11 +628,11 @@ class McpToolAdapterTest {
         McpToolAdapter notSentAdapter = new McpToolAdapter(
                 config,
                 new McpToolDescriptor(
-                        "transfer", "Transfer", JsonObject.empty(), McpToolAnnotations.empty()),
+                        "transfer", "Transfer", JsonMaps.empty(), McpToolAnnotations.empty()),
                 notSentClient);
         ExecutionException preSendFailure = assertThrows(
                 ExecutionException.class,
-                () -> notSentAdapter.execute(context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                () -> notSentAdapter.execute(context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                         .toCompletableFuture()
                         .get(5L, TimeUnit.SECONDS));
         assertFalse(preSendFailure.getCause() instanceof ToolOutcomeUnknownException);
@@ -671,7 +676,7 @@ class McpToolAdapterTest {
                 ExecutionException execution = assertThrows(
                         ExecutionException.class,
                         () -> adapter.execute(
-                                        context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                                        context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                                 .toCompletableFuture()
                                 .get(5L, TimeUnit.SECONDS));
                 ToolOutcomeUnknownException unknown =
@@ -686,7 +691,7 @@ class McpToolAdapterTest {
             ExecutionException malformed = assertThrows(
                     ExecutionException.class,
                     () -> adapter.execute(
-                                    context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                                    context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                             .toCompletableFuture()
                             .get(5L, TimeUnit.SECONDS));
             ToolOutcomeUnknownException unknown =
@@ -747,7 +752,7 @@ class McpToolAdapterTest {
                     ExecutionException.class,
                     () -> adapter.execute(
                                     context,
-                                    JsonObject.builder().put("amount", 100).build(),
+                                    JsonMaps.builder().put("amount", 100).build(),
                                     CancellationToken.none(),
                                     ToolUpdateSink.noop())
                             .toCompletableFuture()
@@ -793,7 +798,7 @@ class McpToolAdapterTest {
                     ExecutionException.class,
                     () -> adapter.execute(
                                     context,
-                                    JsonObject.builder().put("text", "debit-1").build(),
+                                    JsonMaps.builder().put("text", "debit-1").build(),
                                     CancellationToken.none(),
                                     ToolUpdateSink.noop())
                             .toCompletableFuture()
@@ -828,7 +833,7 @@ class McpToolAdapterTest {
                     .enqueueToolCall(
                             "call-1",
                             toolName,
-                            JsonObject.builder().put("text", "debit-1").build());
+                            JsonMaps.builder().put("text", "debit-1").build());
             try (AgentRuntime runtime = AgentRuntime.builder()
                     .model(ModelRef.mock("test-model"))
                     .providerRegistry(new ProviderRegistry(List.of(provider)))
@@ -867,22 +872,22 @@ class McpToolAdapterTest {
         McpToolDescriptor readOnlyDescriptor = new McpToolDescriptor(
                 "list_orders",
                 "List orders",
-                JsonObject.empty(),
+                JsonMaps.empty(),
                 new McpToolAnnotations("List Orders", true, false, true, false));
         McpToolDescriptor readOnlyWithNullDestructive = new McpToolDescriptor(
                 "get_order",
                 "Get order",
-                JsonObject.empty(),
+                JsonMaps.empty(),
                 new McpToolAnnotations("Get Order", true, null, null, null));
         McpToolDescriptor destructiveOverride = new McpToolDescriptor(
                 "purge_order",
                 "Purge order",
-                JsonObject.empty(),
+                JsonMaps.empty(),
                 new McpToolAnnotations("Purge Order", true, true, false, false));
         McpToolDescriptor nonReadOnlyDescriptor = new McpToolDescriptor(
                 "create_order",
                 "Create order",
-                JsonObject.empty(),
+                JsonMaps.empty(),
                 new McpToolAnnotations("Create Order", false, false, false, false));
 
         McpServerConfig defaultConfig = McpServerConfig.builder(
@@ -974,7 +979,7 @@ class McpToolAdapterTest {
 
     /** Extracts a simple numeric JSON-RPC id from a mock request body. */
     private static long requestJsonId(String body) {
-        return McpTestSupport.CODEC.parseObject(body).getInt("id");
+        return JsonMaps.getLong(McpTestSupport.CODEC.parseObject(body), "id");
     }
 
     /** Creates a real stdio client for metadata fingerprints without starting its subprocess. */
@@ -1006,7 +1011,7 @@ class McpToolAdapterTest {
 
             @Override
             public McpCallResult callTool(
-                    String toolName, JsonObject arguments, CancellationToken cancellation) {
+                    String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
                 throw new AssertionError("Not used by fingerprint tests");
             }
 
@@ -1040,8 +1045,8 @@ class McpToolAdapterTest {
 
             @Override
             public McpCallResult callTool(
-                    String toolName, JsonObject arguments, CancellationToken cancellation) {
-                return new McpCallResult(List.of(), false, JsonObject.empty());
+                    String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
+                return new McpCallResult(List.of(), false, JsonMaps.empty());
             }
 
             @Override

@@ -12,9 +12,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
@@ -41,11 +39,11 @@ class RecordOutputSchemaTest {
     /** Verifies nested records, enums, collections, maps, Optional, dates, and numbers. */
     @Test
     void generatesStrictSchemaForNestedRecordsAndSupportedTypes() {
-        JsonObject schema = generator.generateForStructuredOutput(Report.class);
+        Map<String, Object> schema = generator.generateForStructuredOutput(Report.class);
 
-        assertEquals("https://json-schema.org/draft/2020-12/schema", schema.getString("$schema"));
-        assertEquals("object", schema.getString("type"));
-        assertEquals(Boolean.FALSE, schema.getBoolean("additionalProperties"));
+        assertEquals("https://json-schema.org/draft/2020-12/schema", JsonMaps.getString(schema, "$schema"));
+        assertEquals("object", JsonMaps.getString(schema, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(schema, "additionalProperties"));
         assertEquals(List.of(
                 "title",
                 "priority",
@@ -62,75 +60,75 @@ class RecordOutputSchemaTest {
                 "counts"), requiredNames(schema));
         assertFalse(requiredNames(schema).contains("note"));
 
-        JsonObject properties = schema.getObject("properties");
-        assertEquals("string", properties.getObject("title").getString("type"));
+        Map<String, Object> properties = JsonMaps.getObject(schema, "properties");
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(properties, "title"), "type"));
 
-        JsonObject priority = properties.getObject("priority");
-        assertEquals("string", priority.getString("type"));
+        Map<String, Object> priority = JsonMaps.getObject(properties, "priority");
+        assertEquals("string", JsonMaps.getString(priority, "type"));
         assertEquals(
                 List.of("LOW", "MEDIUM", "HIGH"),
-                stringValues(priority.getArray("enum")));
+                stringValues(JsonMaps.getList(priority, "enum")));
 
-        JsonObject address = properties.getObject("address");
-        assertEquals("object", address.getString("type"));
-        assertEquals(Boolean.FALSE, address.getBoolean("additionalProperties"));
-        assertTrue(address.getObject("properties").containsKey("postal_code"));
-        assertFalse(address.getObject("properties").containsKey("postalCode"));
+        Map<String, Object> address = JsonMaps.getObject(properties, "address");
+        assertEquals("object", JsonMaps.getString(address, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(address, "additionalProperties"));
+        assertTrue(JsonMaps.getObject(address, "properties").containsKey("postal_code"));
+        assertFalse(JsonMaps.getObject(address, "properties").containsKey("postalCode"));
         assertEquals(List.of("city", "postal_code"), requiredNames(address));
 
-        JsonObject lines = properties.getObject("lines");
-        assertEquals("array", lines.getString("type"));
-        JsonObject lineItem = lines.getObject("items");
-        assertEquals("object", lineItem.getString("type"));
-        assertEquals(Boolean.FALSE, lineItem.getBoolean("additionalProperties"));
-        assertEquals("string", lineItem.getObject("properties").getObject("sku").getString("type"));
-        assertEquals("integer", lineItem.getObject("properties").getObject("quantity").getString("type"));
-        assertEquals("number", lineItem.getObject("properties").getObject("unitPrice").getString("type"));
+        Map<String, Object> lines = JsonMaps.getObject(properties, "lines");
+        assertEquals("array", JsonMaps.getString(lines, "type"));
+        Map<String, Object> lineItem = JsonMaps.getObject(lines, "items");
+        assertEquals("object", JsonMaps.getString(lineItem, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(lineItem, "additionalProperties"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(JsonMaps.getObject(lineItem, "properties"), "sku"), "type"));
+        assertEquals("integer", JsonMaps.getString(JsonMaps.getObject(JsonMaps.getObject(lineItem, "properties"), "quantity"), "type"));
+        assertEquals("number", JsonMaps.getString(JsonMaps.getObject(JsonMaps.getObject(lineItem, "properties"), "unitPrice"), "type"));
         assertEquals(List.of("sku", "quantity", "unitPrice"), requiredNames(lineItem));
 
-        JsonObject tags = properties.getObject("tags");
-        assertEquals("array", tags.getString("type"));
+        Map<String, Object> tags = JsonMaps.getObject(properties, "tags");
+        assertEquals("array", JsonMaps.getString(tags, "type"));
         assertEquals(
                 List.of("LOW", "MEDIUM", "HIGH"),
-                stringValues(tags.getObject("items").getArray("enum")));
+                stringValues(JsonMaps.getList(JsonMaps.getObject(tags, "items"), "enum")));
 
-        assertEquals(List.of("string", "null"), stringValues(properties.getObject("note").getArray("type")));
-        assertEquals("number", properties.getObject("total").getString("type"));
-        assertEquals("integer", properties.getObject("revision").getString("type"));
-        assertEquals("string", properties.getObject("createdAt").getString("type"));
-        assertEquals("string", properties.getObject("dueDate").getString("type"));
-        assertEquals("string", properties.getObject("updatedAt").getString("type"));
-        assertEquals("string", properties.getObject("offsetAt").getString("type"));
-        assertEquals("string", properties.getObject("zonedAt").getString("type"));
+        assertEquals(List.of("string", "null"), stringValues(JsonMaps.getList(JsonMaps.getObject(properties, "note"), "type")));
+        assertEquals("number", JsonMaps.getString(JsonMaps.getObject(properties, "total"), "type"));
+        assertEquals("integer", JsonMaps.getString(JsonMaps.getObject(properties, "revision"), "type"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(properties, "createdAt"), "type"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(properties, "dueDate"), "type"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(properties, "updatedAt"), "type"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(properties, "offsetAt"), "type"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(properties, "zonedAt"), "type"));
 
-        JsonObject counts = properties.getObject("counts");
-        assertEquals("object", counts.getString("type"));
-        assertEquals("integer", counts.getObject("additionalProperties").getString("type"));
+        Map<String, Object> counts = JsonMaps.getObject(properties, "counts");
+        assertEquals("object", JsonMaps.getString(counts, "type"));
+        assertEquals("integer", JsonMaps.getString(JsonMaps.getObject(counts, "additionalProperties"), "type"));
     }
 
     /** Verifies Optional components stay optional unless explicitly required by @JaParam. */
     @Test
     void optionalComponentsAreNotRequiredWithoutExplicitAnnotation() {
-        JsonObject schema = generator.generateForStructuredOutput(OptionalRecord.class);
+        Map<String, Object> schema = generator.generateForStructuredOutput(OptionalRecord.class);
         assertEquals(List.of("name"), requiredNames(schema));
         assertEquals(
                 List.of("string", "null"),
-                stringValues(schema.getObject("properties").getObject("note").getArray("type")));
+                stringValues(JsonMaps.getList(JsonMaps.getObject(JsonMaps.getObject(schema, "properties"), "note"), "type")));
 
-        JsonObject explicit = generator.generateForStructuredOutput(ExplicitOptionalRecord.class);
+        Map<String, Object> explicit = generator.generateForStructuredOutput(ExplicitOptionalRecord.class);
         assertEquals(List.of("note"), requiredNames(explicit));
     }
 
     /** Verifies @JsonProperty renames record components and POJO fields in properties and required. */
     @Test
     void respectsJsonPropertyNamesOnRecordsAndPojoFields() {
-        JsonObject recordSchema = generator.generateForStructuredOutput(Address.class);
-        assertTrue(recordSchema.getObject("properties").containsKey("postal_code"));
-        assertFalse(recordSchema.getObject("properties").containsKey("postalCode"));
+        Map<String, Object> recordSchema = generator.generateForStructuredOutput(Address.class);
+        assertTrue(JsonMaps.getObject(recordSchema, "properties").containsKey("postal_code"));
+        assertFalse(JsonMaps.getObject(recordSchema, "properties").containsKey("postalCode"));
         assertEquals(List.of("city", "postal_code"), requiredNames(recordSchema));
 
-        JsonObject pojoSchema = generator.generateForStructuredOutput(CustomerPojo.class);
-        JsonObject properties = pojoSchema.getObject("properties");
+        Map<String, Object> pojoSchema = generator.generateForStructuredOutput(CustomerPojo.class);
+        Map<String, Object> properties = JsonMaps.getObject(pojoSchema, "properties");
         assertTrue(properties.containsKey("full_name"));
         assertTrue(properties.containsKey("age"));
         assertTrue(properties.containsKey("home_address"));
@@ -138,26 +136,26 @@ class RecordOutputSchemaTest {
         assertFalse(properties.containsKey("address"));
         assertEquals(List.of("full_name", "age", "home_address"), requiredNames(pojoSchema));
 
-        JsonObject nestedAddress = properties.getObject("home_address");
-        assertEquals("object", nestedAddress.getString("type"));
-        assertEquals(Boolean.FALSE, nestedAddress.getBoolean("additionalProperties"));
+        Map<String, Object> nestedAddress = JsonMaps.getObject(properties, "home_address");
+        assertEquals("object", JsonMaps.getString(nestedAddress, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(nestedAddress, "additionalProperties"));
         assertEquals(List.of("city", "postal_code"), requiredNames(nestedAddress));
 
-        JsonObject emptyPojo = generator.generateForStructuredOutput(EmptyPojo.class);
-        assertEquals("object", emptyPojo.getString("type"));
-        assertEquals(Boolean.FALSE, emptyPojo.getBoolean("additionalProperties"));
-        assertTrue(emptyPojo.getObject("properties").fields().isEmpty());
+        Map<String, Object> emptyPojo = generator.generateForStructuredOutput(EmptyPojo.class);
+        assertEquals("object", JsonMaps.getString(emptyPojo, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(emptyPojo, "additionalProperties"));
+        assertTrue(JsonMaps.getObject(emptyPojo, "properties").isEmpty());
     }
 
     /** Verifies map values use nested schemas and collections of nested records remain closed. */
     @Test
     void mapsAndCollectionsNestClosedObjectSchemas() {
-        JsonObject schema = generator.generateForStructuredOutput(MapHolder.class);
-        JsonObject byKey = schema.getObject("properties").getObject("byKey");
-        assertEquals("object", byKey.getString("type"));
-        JsonObject address = byKey.getObject("additionalProperties");
-        assertEquals("object", address.getString("type"));
-        assertEquals(Boolean.FALSE, address.getBoolean("additionalProperties"));
+        Map<String, Object> schema = generator.generateForStructuredOutput(MapHolder.class);
+        Map<String, Object> byKey = JsonMaps.getObject(JsonMaps.getObject(schema, "properties"), "byKey");
+        assertEquals("object", JsonMaps.getString(byKey, "type"));
+        Map<String, Object> address = JsonMaps.getObject(byKey, "additionalProperties");
+        assertEquals("object", JsonMaps.getString(address, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(address, "additionalProperties"));
         assertEquals(List.of("city", "postal_code"), requiredNames(address));
     }
 
@@ -211,35 +209,36 @@ class RecordOutputSchemaTest {
                 ToolCallContext.class,
                 CancellationToken.class,
                 ToolUpdateSink.class);
-        JsonObject schema = generator.generateForMethod(method);
+        Map<String, Object> schema = generator.generateForMethod(method);
 
-        assertEquals("https://json-schema.org/draft/2020-12/schema", schema.getString("$schema"));
-        assertEquals("object", schema.getString("type"));
-        assertEquals(Boolean.FALSE, schema.getBoolean("additionalProperties"));
+        assertEquals("https://json-schema.org/draft/2020-12/schema", JsonMaps.getString(schema, "$schema"));
+        assertEquals("object", JsonMaps.getString(schema, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(schema, "additionalProperties"));
         assertEquals(List.of("request"), requiredNames(schema));
-        assertEquals(1, schema.getObject("properties").size());
+        assertEquals(1, JsonMaps.getObject(schema, "properties").size());
 
-        JsonObject request = schema.getObject("properties").getObject("request");
-        assertEquals("object", request.getString("type"));
-        assertEquals(Boolean.FALSE, request.getBoolean("additionalProperties"));
+        Map<String, Object> request = JsonMaps.getObject(JsonMaps.getObject(schema, "properties"), "request");
+        assertEquals("object", JsonMaps.getString(request, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(request, "additionalProperties"));
         assertEquals(List.of("left", "right"), requiredNames(request));
-        assertEquals("integer", request.getObject("properties").getObject("left").getString("type"));
+        Map<String, Object> reqProps = JsonMaps.getObject(request, "properties");
+        assertEquals("integer", JsonMaps.getString(JsonMaps.getObject(reqProps, "left"), "type"));
         assertEquals(
                 "Left operand",
-                request.getObject("properties").getObject("left").getString("description"));
+                JsonMaps.getString(JsonMaps.getObject(reqProps, "left"), "description"));
         assertEquals(
                 "Right operand",
-                request.getObject("properties").getObject("right").getString("description"));
+                JsonMaps.getString(JsonMaps.getObject(reqProps, "right"), "description"));
         assertEquals(
                 "Optional note",
-                request.getObject("properties").getObject("note").getString("description"));
-        assertEquals("Sum request", request.getString("description"));
+                JsonMaps.getString(JsonMaps.getObject(reqProps, "note"), "description"));
+        assertEquals("Sum request", JsonMaps.getString(request, "description"));
 
-        JsonObject generatedType = generator.generateForType(SumRequest.class);
-        assertEquals("object", generatedType.getString("type"));
-        assertEquals(Boolean.FALSE, generatedType.getBoolean("additionalProperties"));
+        Map<String, Object> generatedType = generator.generateForType(SumRequest.class);
+        assertEquals("object", JsonMaps.getString(generatedType, "type"));
+        assertEquals(Boolean.FALSE, JsonMaps.getBoolean(generatedType, "additionalProperties"));
         assertEquals(List.of("left", "right"), requiredNames(generatedType));
-        assertTrue(generatedType.getObject("properties").containsKey("note"));
+        assertTrue(JsonMaps.getObject(generatedType, "properties").containsKey("note"));
         assertTrue(generator.isRuntimeInjected(ToolCallContext.class));
         assertTrue(generator.isRuntimeInjected(CancellationToken.class));
         assertTrue(generator.isRuntimeInjected(ToolUpdateSink.class));
@@ -247,16 +246,15 @@ class RecordOutputSchemaTest {
     }
 
     /** Extracts required names from an object schema, or an empty list when absent. */
-    private static List<String> requiredNames(JsonObject schema) {
-        JsonArray required = schema.getArray("required");
+    private static List<String> requiredNames(Map<String, Object> schema) {
+        List<Object> required = JsonMaps.getList(schema, "required");
         return required == null ? List.of() : stringValues(required);
     }
 
     /** Converts a JSON string array into Java strings for assertions. */
-    private static List<String> stringValues(JsonArray array) {
-        return array.values().stream()
-                .map(JsonString.class::cast)
-                .map(JsonString::value)
+    private static List<String> stringValues(List<Object> array) {
+        return array.stream()
+                .map(String.class::cast)
                 .toList();
     }
 

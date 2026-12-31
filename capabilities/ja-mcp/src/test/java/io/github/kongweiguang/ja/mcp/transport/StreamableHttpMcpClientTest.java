@@ -32,7 +32,9 @@ import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpResponseSpec;
@@ -40,8 +42,6 @@ import io.github.kongweiguang.ja.ai.spi.HttpTransport;
 import io.github.kongweiguang.ja.ai.spi.SseEventListener;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
-import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.mcp.McpCallResult;
 import io.github.kongweiguang.ja.mcp.McpCredentialResolver;
 import io.github.kongweiguang.ja.mcp.McpPromptDescriptor;
@@ -110,7 +110,7 @@ class StreamableHttpMcpClientTest {
             List<McpToolDescriptor> tools = client.listTools(CancellationToken.none());
             McpCallResult result = client.callTool(
                     "echo",
-                    JsonObject.builder().put("text", "hello").build(),
+                    JsonMaps.builder().put("text", "hello").build(),
                     CancellationToken.none());
 
             assertTrue(client.isInitialized());
@@ -119,39 +119,42 @@ class StreamableHttpMcpClientTest {
             assertEquals("echo", tools.getFirst().name());
             assertFalse(result.isError());
             assertEquals("json-ok", ((TextContent) result.content().getFirst()).text());
-            assertInstanceOf(JsonObject.class, result.rawPayload());
+            assertInstanceOf(Map.class, result.rawPayload());
         }
 
         RecordedRequest initialize = takeRequest(server);
-        JsonObject initializeBody = requestJson(initialize);
-        assertEquals("initialize", initializeBody.getString("method"));
-        assertEquals(1, initializeBody.getInt("id"));
-        assertEquals("2025-03-26", initializeBody.getObject("params").getString("protocolVersion"));
+        Map<String, Object> initializeBody = requestJson(initialize);
+        assertEquals("initialize", JsonMaps.getString(initializeBody, "method"));
+        assertEquals(Integer.valueOf(1), JsonMaps.getInt(initializeBody, "id"));
+        assertEquals(
+                "2025-03-26",
+                JsonMaps.getString(JsonMaps.getObject(initializeBody, "params"), "protocolVersion"));
         assertEquals("application/json, text/event-stream", initialize.getHeader("Accept"));
         assertTrue(initialize.getHeader("Content-Type").startsWith("application/json"));
         assertEquals("mcp-test", initialize.getHeader("X-Test-Tenant"));
         assertNull(initialize.getHeader("Mcp-Session-Id"));
 
         RecordedRequest initialized = takeRequest(server);
-        JsonObject initializedBody = requestJson(initialized);
-        assertEquals("notifications/initialized", initializedBody.getString("method"));
+        Map<String, Object> initializedBody = requestJson(initialized);
+        assertEquals("notifications/initialized", JsonMaps.getString(initializedBody, "method"));
         assertFalse(initializedBody.containsKey("id"));
         assertFalse(initializedBody.containsKey("params"));
         assertEquals("session-1", initialized.getHeader("Mcp-Session-Id"));
         assertEquals("2025-03-26", initialized.getHeader("MCP-Protocol-Version"));
 
         RecordedRequest list = takeRequest(server);
-        JsonObject listBody = requestJson(list);
-        assertEquals("tools/list", listBody.getString("method"));
-        assertEquals(2, listBody.getInt("id"));
+        Map<String, Object> listBody = requestJson(list);
+        assertEquals("tools/list", JsonMaps.getString(listBody, "method"));
+        assertEquals(Integer.valueOf(2), JsonMaps.getInt(listBody, "id"));
         assertEquals("session-1", list.getHeader("Mcp-Session-Id"));
 
         RecordedRequest call = takeRequest(server);
-        JsonObject callBody = requestJson(call);
-        assertEquals("tools/call", callBody.getString("method"));
-        assertEquals(3, callBody.getInt("id"));
-        assertEquals("echo", callBody.getObject("params").getString("name"));
-        assertEquals("hello", callBody.getObject("params").getObject("arguments").getString("text"));
+        Map<String, Object> callBody = requestJson(call);
+        assertEquals("tools/call", JsonMaps.getString(callBody, "method"));
+        assertEquals(Integer.valueOf(3), JsonMaps.getInt(callBody, "id"));
+        Map<String, Object> callParams = JsonMaps.getObject(callBody, "params");
+        assertEquals("echo", JsonMaps.getString(callParams, "name"));
+        assertEquals("hello", JsonMaps.getString(JsonMaps.getObject(callParams, "arguments"), "text"));
         assertEquals("session-1", call.getHeader("Mcp-Session-Id"));
     }
 
@@ -170,10 +173,10 @@ class StreamableHttpMcpClientTest {
         }
 
         RecordedRequest initialize = takeRequest(server);
-        assertEquals("initialize", requestJson(initialize).getString("method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(initialize), "method"));
         assertNull(initialize.getHeader("MCP-Protocol-Version"));
         RecordedRequest initialized = takeRequest(server);
-        assertEquals("notifications/initialized", requestJson(initialized).getString("method"));
+        assertEquals("notifications/initialized", JsonMaps.getString(requestJson(initialized), "method"));
         assertEquals("2025-06-18", initialized.getHeader("MCP-Protocol-Version"));
         RecordedRequest list = takeRequest(server);
         assertEquals("2025-06-18", list.getHeader("MCP-Protocol-Version"));
@@ -194,17 +197,17 @@ class StreamableHttpMcpClientTest {
         try (StreamableHttpMcpClient client = newClient(Duration.ofSeconds(2))) {
             client.initialize(CancellationToken.none());
             List<McpToolDescriptor> tools = client.listTools(CancellationToken.none());
-            McpCallResult result = client.callTool("echo", JsonObject.empty(), CancellationToken.none());
+            McpCallResult result = client.callTool("echo", JsonMaps.empty(), CancellationToken.none());
 
             assertEquals("sse-session", client.sessionId());
             assertEquals(1, tools.size());
             assertEquals("sse-ok", ((TextContent) result.content().getFirst()).text());
         }
 
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("tools/list", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("tools/call", requestJson(takeRequest(server)).getString("method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("notifications/initialized", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("tools/list", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("tools/call", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
     }
 
     /** Verifies JSON-RPC error codes and messages remain structured JaException diagnostics. */
@@ -427,13 +430,13 @@ class StreamableHttpMcpClientTest {
             assertEquals("new-session", client.sessionId());
         }
 
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("tools/list", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("notifications/initialized", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("tools/list", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("notifications/initialized", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
         RecordedRequest refreshedList = takeRequest(server);
-        assertEquals("tools/list", requestJson(refreshedList).getString("method"));
+        assertEquals("tools/list", JsonMaps.getString(requestJson(refreshedList), "method"));
         assertEquals("new-session", refreshedList.getHeader("Mcp-Session-Id"));
     }
 
@@ -455,8 +458,8 @@ class StreamableHttpMcpClientTest {
             assertEquals("live-session", client.sessionId());
         }
 
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("notifications/initialized", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
     }
 
     /** Verifies probe converts failure to a status and can report a later healthy recovery. */
@@ -495,12 +498,12 @@ class StreamableHttpMcpClientTest {
             assertEquals(List.of("first", "second"), tools.stream().map(McpToolDescriptor::name).toList());
         }
 
-        assertEquals("initialize", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("notifications/initialized", requestJson(takeRequest(server)).getString("method"));
-        assertEquals("tools/list", requestJson(takeRequest(server)).getString("method"));
-        JsonObject secondPage = requestJson(takeRequest(server));
-        assertEquals("tools/list", secondPage.getString("method"));
-        assertEquals("next", secondPage.getObject("params").getString("cursor"));
+        assertEquals("initialize", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("notifications/initialized", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        assertEquals("tools/list", JsonMaps.getString(requestJson(takeRequest(server)), "method"));
+        Map<String, Object> secondPage = requestJson(takeRequest(server));
+        assertEquals("tools/list", JsonMaps.getString(secondPage, "method"));
+        assertEquals("next", JsonMaps.getString(JsonMaps.getObject(secondPage, "params"), "cursor"));
     }
 
     /** Verifies remote MCP sessions isolate per tenant, optional user, and credential scope. */
@@ -549,13 +552,13 @@ class StreamableHttpMcpClientTest {
         try (StreamableHttpMcpClient client =
                 new StreamableHttpMcpClient(cfg, resolver, ExecutionTraceBridge.noop())) {
             assertEquals("ok-a-alice", ((TextContent) client.callTool(
-                    "echo", JsonObject.empty(), tenantAAlice, CancellationToken.none())
+                    "echo", JsonMaps.empty(), tenantAAlice, CancellationToken.none())
                     .content().getFirst()).text());
             assertEquals("ok-b-alice", ((TextContent) client.callTool(
-                    "echo", JsonObject.empty(), tenantBAlice, CancellationToken.none())
+                    "echo", JsonMaps.empty(), tenantBAlice, CancellationToken.none())
                     .content().getFirst()).text());
             assertEquals("ok-a-bob", ((TextContent) client.callTool(
-                    "echo", JsonObject.empty(), tenantABob, CancellationToken.none())
+                    "echo", JsonMaps.empty(), tenantABob, CancellationToken.none())
                     .content().getFirst()).text());
             assertEquals("sess-a-alice", client.sessionId(tenantAAlice));
             assertEquals("sess-b-alice", client.sessionId(tenantBAlice));
@@ -565,7 +568,7 @@ class StreamableHttpMcpClientTest {
 
             tokenForA.set("token-a2");
             assertEquals("ok-a-alice-v2", ((TextContent) client.callTool(
-                    "echo", JsonObject.empty(), tenantAAlice, CancellationToken.none())
+                    "echo", JsonMaps.empty(), tenantAAlice, CancellationToken.none())
                     .content().getFirst()).text());
             assertEquals("sess-a-alice-v2", client.sessionId(tenantAAlice));
             assertEquals("sess-b-alice", client.sessionId(tenantBAlice));
@@ -590,7 +593,7 @@ class StreamableHttpMcpClientTest {
             client.initialize(tenantB, CancellationToken.none());
             assertThrows(
                     JaException.class,
-                    () -> client.callTool("echo", JsonObject.empty(), tenantA, CancellationToken.none()));
+                    () -> client.callTool("echo", JsonMaps.empty(), tenantA, CancellationToken.none()));
             assertFalse(client.isInitialized(tenantA));
             assertNull(client.sessionId(tenantA));
             assertTrue(client.isInitialized(tenantB));
@@ -643,8 +646,8 @@ class StreamableHttpMcpClientTest {
 
         try (StreamableHttpMcpClient client = new StreamableHttpMcpClient(
                 config(server, "test", Duration.ofSeconds(2L), false), resolver, bridge)) {
-            client.callTool("echo", JsonObject.empty(), ctx1, CancellationToken.none());
-            client.callTool("echo", JsonObject.empty(), ctx2, CancellationToken.none());
+            client.callTool("echo", JsonMaps.empty(), ctx1, CancellationToken.none());
+            client.callTool("echo", JsonMaps.empty(), ctx2, CancellationToken.none());
         }
 
         takeRequest(server); // initialize
@@ -733,9 +736,9 @@ class StreamableHttpMcpClientTest {
             @Override
             public HttpResponseSpec execute(HttpRequestSpec request, CancellationToken cancellation) {
                 int seq = callCount.incrementAndGet();
-                JsonObject body = new JacksonJsonCodec().parseObject(request.body());
-                String method = body.getString("method");
-                long id = body.containsKey("id") ? body.getInt("id") : -1L;
+                Map<String, Object> body = new JacksonJsonCodec().parseObject(request.body());
+                String method = JsonMaps.getString(body, "method");
+                long id = body.containsKey("id") ? JsonMaps.getLong(body, "id") : -1L;
                 if ("initialize".equals(method)) {
                     String tenant = request.headers().get("X-Scope");
                     return new HttpResponseSpec(
@@ -809,7 +812,7 @@ class StreamableHttpMcpClientTest {
             CountDownLatch t1Done = new CountDownLatch(1);
             Thread t1Worker = Thread.startVirtualThread(() -> {
                 try {
-                    client.callTool("echo", JsonObject.empty(), t1, CancellationToken.none());
+                    client.callTool("echo", JsonMaps.empty(), t1, CancellationToken.none());
                 } catch (Throwable error) {
                     t1Failure.set(error);
                 } finally {

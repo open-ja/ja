@@ -6,10 +6,8 @@ import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.session.EntryType;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -96,25 +94,25 @@ public final class BatchClosureValidator {
         if (entry.type() != EntryType.MESSAGE) {
             throw JaException.invalidArgument(prefix + "be a MESSAGE entry");
         }
-        if (!(entry.payload() instanceof JsonObject payload)) {
+        if (!(entry.payload() instanceof Map<?, ?> payload)) {
             throw JaException.invalidArgument(prefix + "contain a JSON object message payload");
         }
-        if (!(payload.get("type") instanceof JsonString typeString) || !"tool-result".equals(typeString.value())) {
+        if (!(payload.get("type") instanceof String typeString) || !"tool-result".equals(typeString)) {
             throw JaException.invalidArgument(prefix + "encode a tool-result message");
         }
         String toolCallId = stringField(payload, "toolCallId", prefix);
         String toolName = stringField(payload, "toolName", prefix);
-        if (!(payload.get("isError") instanceof JsonBoolean booleanValue)) {
+        if (!(payload.get("isError") instanceof Boolean booleanValue)) {
             throw JaException.invalidArgument(prefix + "encode a boolean isError field");
         }
-        return new ToolResultFacts(toolCallId, toolName, booleanValue.value());
+        return new ToolResultFacts(toolCallId, toolName, booleanValue);
     }
 
-    private static String stringField(JsonObject payload, String field, String prefix) {
-        if (!(payload.get(field) instanceof JsonString string) || string.value().isBlank()) {
+    private static String stringField(Map<?, ?> payload, String field, String prefix) {
+        if (!(payload.get(field) instanceof String string) || string.isBlank()) {
             throw JaException.invalidArgument(prefix + "encode a non-blank " + field + " field");
         }
-        return string.value();
+        return string;
     }
 
     private static void requireCallIdentity(

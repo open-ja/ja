@@ -14,7 +14,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -24,6 +24,7 @@ import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -361,7 +362,7 @@ public sealed interface AgentEvent permits
             String toolName,
             String executionKey,
             int attempt,
-            JsonObject arguments)
+            Map<String, Object> arguments)
             implements AgentEvent {
         /** Validates required tool identity, execution key, attempt counter, and arguments. */
         public ToolExecutionStart {
@@ -370,7 +371,7 @@ public sealed interface AgentEvent permits
             requireNonBlank(toolName, "toolName");
             requireNonBlank(executionKey, "executionKey");
             requireNonNegative(attempt, "attempt");
-            Objects.requireNonNull(arguments, "arguments");
+            arguments = JsonMaps.copyObject(Objects.requireNonNull(arguments, "arguments"));
         }
     }
 
@@ -656,7 +657,7 @@ public sealed interface AgentEvent permits
             RunKey runKey,
             RunKey childRunKey,
             String childEventType,
-            JsonObject summaryPayload,
+            Map<String, Object> summaryPayload,
             Instant occurredAt)
             implements AgentEvent {
         /** Validates parent/child keys, event type, payload, and timestamp. */
@@ -664,7 +665,7 @@ public sealed interface AgentEvent permits
             requireRunKey(runKey);
             Objects.requireNonNull(childRunKey, "childRunKey");
             requireNonBlank(childEventType, "childEventType");
-            summaryPayload = summaryPayload == null ? JsonObject.empty() : summaryPayload;
+            summaryPayload = summaryPayload == null ? Map.of() : JsonMaps.copyObject(summaryPayload);
             Objects.requireNonNull(occurredAt, "occurredAt");
         }
 

@@ -32,7 +32,7 @@ import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -178,7 +178,7 @@ final class JdbcV1TestFixtures {
         JournalEventDraft startedEvent = new JournalEventDraft(
                 "run.started",
                 entryId,
-                JsonObject.builder().put("runId", runId).build());
+                JsonMaps.builder().put("runId", runId).build());
         return new StartRunCommand(
                 sessionKey,
                 expectedVersion,
@@ -211,7 +211,7 @@ final class JdbcV1TestFixtures {
                 callIndex,
                 toolCallId,
                 toolName,
-                JsonObject.builder().put("orderId", "ord-" + callIndex).build(),
+                JsonMaps.builder().put("orderId", "ord-" + callIndex).build(),
                 "fp-" + toolName,
                 ReplayPolicy.NEVER,
                 executionKey,

@@ -69,7 +69,6 @@ import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidato
 import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -729,11 +728,11 @@ class CoreHardeningRegressionTest {
 
             SuspensionItem item1 = new SuspensionItem(
                     "item-1", 0, null,
-                    new ApprovalRequest("tc-1", "tool_a", JsonObject.empty(), "approve 1"),
+                    new ApprovalRequest("tc-1", "tool_a", Map.of(), "approve 1"),
                     T0.plusSeconds(600), ItemState.PENDING, null, null, null, null);
             SuspensionItem item2 = new SuspensionItem(
                     "item-2", 1, null,
-                    new ApprovalRequest("tc-2", "tool_b", JsonObject.empty(), "approve 2"),
+                    new ApprovalRequest("tc-2", "tool_b", Map.of(), "approve 2"),
                     T0.plusSeconds(600), ItemState.PENDING, null, null, null, null);
             SuspensionBatch batch = new SuspensionBatch(
                     "batch-1", runKey, 0L, SuspensionState.OPEN, List.of(item1, item2), T0, null);
@@ -1143,7 +1142,7 @@ class CoreHardeningRegressionTest {
             Instant deadline = T0.plusSeconds(60);
             SuspensionItem item1 = new SuspensionItem(
                     "item-race", 0, null,
-                    new ApprovalRequest("tc-race", "tool_a", JsonObject.empty(), "approve race"),
+                    new ApprovalRequest("tc-race", "tool_a", Map.of(), "approve race"),
                     deadline, ItemState.PENDING, null, null, null, null);
             SuspensionBatch batch = new SuspensionBatch(
                     "batch-race", runKey, 0L, SuspensionState.OPEN, List.of(item1), T0, null);

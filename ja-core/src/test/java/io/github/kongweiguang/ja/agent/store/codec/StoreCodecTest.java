@@ -45,11 +45,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -86,7 +82,7 @@ class StoreCodecTest {
     @Test
     void messageCodecThoughtSignatureRoundTripAndLegacyOmission() {
         ToolCall signed = new ToolCall(
-                "tc-1", "search", JsonObject.builder().put("q", "ja").build(), null, "sig-opaque-123");
+                "tc-1", "search", JsonMaps.of("q", "ja"), null, "sig-opaque-123");
         AssistantMessage withSig = new AssistantMessage(
                 List.of(signed),
                 "google-gemini",
@@ -99,15 +95,15 @@ class StoreCodecTest {
                 T0,
                 Duration.ofMillis(120));
 
-        JsonObject encoded = MessageCodec.toJson(withSig);
-        JsonObject block = (JsonObject) encoded.getArray("content").values().getFirst();
-        assertEquals("sig-opaque-123", block.getString("thoughtSignature"));
+        Map<String, Object> encoded = MessageCodec.toJson(withSig);
+        Map<String, Object> block = firstObject(encoded, "content");
+        assertEquals("sig-opaque-123", JsonMaps.getString(block, "thoughtSignature"));
 
         AssistantMessage decoded = (AssistantMessage) MessageCodec.fromJson(encoded);
         ToolCall decodedCall = (ToolCall) decoded.content().getFirst();
         assertEquals("sig-opaque-123", decodedCall.thoughtSignature());
 
-        ToolCall unsigned = ToolCall.of("tc-2", "search", JsonObject.empty());
+        ToolCall unsigned = ToolCall.of("tc-2", "search", Map.of());
         AssistantMessage withoutSig = new AssistantMessage(
                 List.of(unsigned),
                 "openai",
@@ -119,8 +115,8 @@ class StoreCodecTest {
                 null,
                 T0,
                 Duration.ofMillis(80));
-        JsonObject encodedUnsigned = MessageCodec.toJson(withoutSig);
-        JsonObject unsignedBlock = (JsonObject) encodedUnsigned.getArray("content").values().getFirst();
+        Map<String, Object> encodedUnsigned = MessageCodec.toJson(withoutSig);
+        Map<String, Object> unsignedBlock = firstObject(encodedUnsigned, "content");
         assertFalse(unsignedBlock.containsKey("thoughtSignature"));
 
         AssistantMessage decodedUnsigned = (AssistantMessage) MessageCodec.fromJson(encodedUnsigned);
@@ -130,11 +126,11 @@ class StoreCodecTest {
     /** Verifies {@code ToolCall.thoughtSignature} round-trips inside {@code ToolResult} content blocks. */
     @Test
     void storeRecordCodecToolResultThoughtSignatureRoundTrip() {
-        ToolCall signed = new ToolCall("tc-1", "calc", JsonObject.empty(), null, "sig-res-9");
+        ToolCall signed = new ToolCall("tc-1", "calc", Map.of(), null, "sig-res-9");
         ToolResult result = new ToolResult(List.of(signed), null, false, false, Duration.ofMillis(5));
-        JsonObject json = StoreRecordCodec.toolResultToJson(result);
-        JsonObject block = (JsonObject) json.getArray("content").values().getFirst();
-        assertEquals("sig-res-9", block.getString("thoughtSignature"));
+        Map<String, Object> json = StoreRecordCodec.toolResultToJson(result);
+        Map<String, Object> block = firstObject(json, "content");
+        assertEquals("sig-res-9", JsonMaps.getString(block, "thoughtSignature"));
         ToolResult decoded = StoreRecordCodec.toolResultFromJson(json);
         assertEquals("sig-res-9", ((ToolCall) decoded.content().getFirst()).thoughtSignature());
     }
@@ -169,20 +165,20 @@ class StoreCodecTest {
                 null,
                 "v3");
 
-        JsonObject json = StoreRecordCodec.runProfileSnapshotToJson(snapshot);
-        assertEquals(4096, json.getInt("maxTokens"));
+        Map<String, Object> json = StoreRecordCodec.runProfileSnapshotToJson(snapshot);
+        assertEquals(4096, JsonMaps.getInt(json, "maxTokens"));
         RunProfileSnapshot decoded = StoreRecordCodec.runProfileSnapshotFromJson(json);
         assertEquals(4096, decoded.maxTokens());
         assertEquals(0.35, decoded.temperature());
 
         // Legacy JSON omitting maxTokens and temperature decodes them as null.
-        JsonObject legacy = withoutKeys(json, "maxTokens", "temperature");
+        Map<String, Object> legacy = withoutKeys(json, "maxTokens", "temperature");
         RunProfileSnapshot decodedLegacy = StoreRecordCodec.runProfileSnapshotFromJson(legacy);
         assertNull(decodedLegacy.maxTokens());
         assertNull(decodedLegacy.temperature());
 
         // Non-numeric temperature fails fast.
-        JsonObject badTemp = withField(json, "temperature", new JsonString("hot"));
+        Map<String, Object> badTemp = withField(json, "temperature", "hot");
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(badTemp));
     }
 
@@ -193,14 +189,14 @@ class StoreCodecTest {
                 .maxCost(new MoneyAmount(new BigDecimal("1.50"), "USD"))
                 .costPolicy(CostPolicy.REQUIRE_PRICING)
                 .build();
-        JsonObject json = StoreRecordCodec.runBudgetToJson(budget);
-        assertEquals("REQUIRE_PRICING", json.getString("costPolicy"));
+        Map<String, Object> json = StoreRecordCodec.runBudgetToJson(budget);
+        assertEquals("REQUIRE_PRICING", JsonMaps.getString(json, "costPolicy"));
         assertEquals(CostPolicy.REQUIRE_PRICING, StoreRecordCodec.runBudgetFromJson(json).costPolicy());
 
-        JsonObject missing = withoutKeys(json, "costPolicy");
+        Map<String, Object> missing = withoutKeys(json, "costPolicy");
         assertThrows(JaException.class, () -> StoreRecordCodec.runBudgetFromJson(missing));
 
-        JsonObject invalid = withField(json, "costPolicy", new JsonString("UNKNOWN_POLICY"));
+        Map<String, Object> invalid = withField(json, "costPolicy", "UNKNOWN_POLICY");
         assertThrows(JaException.class, () -> StoreRecordCodec.runBudgetFromJson(invalid));
     }
 
@@ -211,32 +207,32 @@ class StoreCodecTest {
                 ToolOrigin.local(),
                 ToolOrigin.extension("workspace-ext"),
                 ToolOrigin.mcp("github-mcp", "create_issue"))) {
-            JsonObject encoded = StoreRecordCodec.toolOriginToJson(origin);
+            Map<String, Object> encoded = StoreRecordCodec.toolOriginToJson(origin);
             assertEquals(origin, StoreRecordCodec.toolOriginFromJson(encoded));
         }
 
         assertThrows(
                 JaException.class,
-                () -> StoreRecordCodec.toolOriginFromJson(JsonObject.builder().put("kind", "BOGUS").build()));
+                () -> StoreRecordCodec.toolOriginFromJson(JsonMaps.of("kind", "BOGUS")));
 
         RunKey runKey = RunKey.of(new SessionKey("t", "u", "s"), "r1");
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing-srv", "refund");
         ToolResult rawResult = ToolResult.text("full receipt");
         ToolResult projected = ToolResult.text("safe bounded summary");
         ToolIntent intent = new ToolIntent(
-                runKey, "b1", 0, "tc-1", "custom_alias", JsonObject.empty(), "fp-1",
+                runKey, "b1", 0, "tc-1", "custom_alias", Map.of(), "fp-1",
                 ReplayPolicy.NEVER, "ek-1", ToolIntentState.SUCCEEDED, 1, 1L,
                 rawResult, null, null, T0, mcpOrigin, projected);
-        JsonObject encodedIntent = StoreRecordCodec.toolIntentToJson(intent);
+        Map<String, Object> encodedIntent = StoreRecordCodec.toolIntentToJson(intent);
         assertTrue(encodedIntent.containsKey("projectedResult"));
-        assertFalse(((JsonObject) encodedIntent.get("result")).containsKey("projectedResult"));
+        assertFalse(JsonMaps.getObject(encodedIntent, "result").containsKey("projectedResult"));
 
         ToolIntent decodedIntent = StoreRecordCodec.toolIntentFromJson(encodedIntent);
         assertEquals(mcpOrigin, decodedIntent.origin());
         assertEquals(rawResult, decodedIntent.result());
         assertEquals(projected, decodedIntent.projectedResult());
 
-        JsonObject missingOrigin = withoutKeys(encodedIntent, "origin");
+        Map<String, Object> missingOrigin = withoutKeys(encodedIntent, "origin");
         assertThrows(JaException.class, () -> StoreRecordCodec.toolIntentFromJson(missingOrigin));
     }
 
@@ -250,19 +246,19 @@ class StoreCodecTest {
         RunProfileSnapshot profileSnapshot = RunProfileSnapshot.fromProfile(
                 profile, "1.0", RunFingerprints.profile(profile), sessionKey);
 
-        JsonObject profileJson = StoreRecordCodec.runProfileSnapshotToJson(profileSnapshot);
+        Map<String, Object> profileJson = StoreRecordCodec.runProfileSnapshotToJson(profileSnapshot);
         assertThrows(
                 JaException.class,
                 () -> StoreRecordCodec.runProfileSnapshotFromJson(
                         withoutKeys(profileJson, "approvalConstraints")));
 
-        JsonObject cacheJson = StoreRecordCodec.promptCachePolicyToJson(PromptCachePolicy.off());
+        Map<String, Object> cacheJson = StoreRecordCodec.promptCachePolicyToJson(PromptCachePolicy.off());
         assertThrows(
                 JaException.class,
                 () -> StoreRecordCodec.promptCachePolicyFromJson(
                         withoutKeys(cacheJson, "stableToolPrefixCount")));
 
-        JsonObject subRunJson = StoreRecordCodec.subRunPolicyToJson(SubRunPolicy.defaults());
+        Map<String, Object> subRunJson = StoreRecordCodec.subRunPolicyToJson(SubRunPolicy.defaults());
         assertThrows(
                 JaException.class,
                 () -> StoreRecordCodec.subRunPolicyFromJson(
@@ -270,7 +266,7 @@ class StoreCodecTest {
 
         TurnSnapshot turn = new TurnSnapshot(
                 0, "a-1", model, "fp", false, 0, Set.of("read"), true, Set.of("deferred"));
-        JsonObject turnJson = StoreRecordCodec.turnSnapshotToJson(turn);
+        Map<String, Object> turnJson = StoreRecordCodec.turnSnapshotToJson(turn);
         assertEquals(turn, StoreRecordCodec.turnSnapshotFromJson(turnJson));
         assertThrows(
                 JaException.class,
@@ -285,7 +281,7 @@ class StoreCodecTest {
                 runKey, 1L, ExecutionPhase.CALL_MODEL, 0, null, null, null,
                 profileSnapshot, turn, RunAccounting.ZERO, OutputProgress.none(),
                 PendingQueues.empty(), List.of("tool_x"));
-        JsonObject checkpointJson = StoreRecordCodec.runCheckpointToJson(checkpoint);
+        Map<String, Object> checkpointJson = StoreRecordCodec.runCheckpointToJson(checkpoint);
         assertEquals(List.of("tool_x"),
                 StoreRecordCodec.runCheckpointFromJson(checkpointJson).discoveredTools());
         assertThrows(
@@ -312,10 +308,10 @@ class StoreCodecTest {
                 "sub_run.event_forwarded")) {
             assertThrows(
                     JaException.class,
-                    () -> new JournalEventDraft(forbidden, null, JsonObject.empty()),
+                    () -> new JournalEventDraft(forbidden, null, Map.of()),
                     () -> "Expected rejection for streaming event type: " + forbidden);
         }
-        JournalEventDraft milestone = new JournalEventDraft("run.started", "e-1", JsonObject.empty());
+        JournalEventDraft milestone = new JournalEventDraft("run.started", "e-1", Map.of());
         assertEquals("run.started", milestone.eventType());
     }
 
@@ -323,7 +319,7 @@ class StoreCodecTest {
     @Test
     void cancellationIntentAndStoredRunRoundTripAndLegacyFallback() {
         CancellationIntent cancel = new CancellationIntent("cancel-op-1", "alice", "stop now", T0);
-        JsonObject encodedCancel = StoreRecordCodec.cancellationIntentToJson(cancel);
+        Map<String, Object> encodedCancel = StoreRecordCodec.cancellationIntentToJson(cancel);
         assertEquals(cancel, StoreRecordCodec.cancellationIntentFromJson(encodedCancel));
 
         SessionKey sessionKey = new SessionKey("t", "u", "s");
@@ -338,11 +334,11 @@ class StoreCodecTest {
                 RunKey.of(sessionKey, "r1"), RunState.RUNNING, ExecutionPhase.CALL_MODEL, 1L, null,
                 null, null, profile, RunAccounting.ZERO, null, null, null, null, 0,
                 null, null, null, T0, T0, null, cancel);
-        JsonObject encodedRun = StoreRecordCodec.runToJson(run);
+        Map<String, Object> encodedRun = StoreRecordCodec.runToJson(run);
         StoredRun decoded = StoreRecordCodec.runFromJson(encodedRun);
         assertEquals(cancel, decoded.cancellation());
 
-        JsonObject legacyRun = withoutKeys(encodedRun, "cancellation");
+        Map<String, Object> legacyRun = withoutKeys(encodedRun, "cancellation");
         assertNull(StoreRecordCodec.runFromJson(legacyRun).cancellation());
         assertThrows(
                 JaException.class,
@@ -373,7 +369,7 @@ class StoreCodecTest {
                 originalCompat,
                 ModelCapabilities.conservative());
 
-        JsonObject encodedModel = StoreRecordCodec.modelRefToJson(originalModel);
+        Map<String, Object> encodedModel = StoreRecordCodec.modelRefToJson(originalModel);
         ModelRef decodedModel = StoreRecordCodec.modelRefFromJson(encodedModel);
         assertEquals(originalCompat, decodedModel.compatibility());
         assertEquals(originalCompat.hashCode(), decodedModel.compatibility().hashCode());
@@ -480,7 +476,7 @@ class StoreCodecTest {
                 128,
                 0.25);
 
-        JsonObject encoded = StoreRecordCodec.runProfileSnapshotToJson(snapshot);
+        Map<String, Object> encoded = StoreRecordCodec.runProfileSnapshotToJson(snapshot);
         RunProfileSnapshot decoded = StoreRecordCodec.runProfileSnapshotFromJson(encoded);
         assertEquals(AccessScope.none(), decoded.toolScope());
         assertEquals(AccessScope.only(Set.of("srv")), decoded.mcpServerScope());
@@ -495,11 +491,11 @@ class StoreCodecTest {
                         AccessScope.only(Set.of("b", "a")))));
 
         // Legacy snapshots omitting required v3 scope or fingerprintVersion fields fail fast.
-        JsonObject missingScopes = withoutKeys(encoded, "toolScope");
+        Map<String, Object> missingScopes = withoutKeys(encoded, "toolScope");
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(missingScopes));
-        JsonObject missingMcpScope = withoutKeys(encoded, "mcpServerScope");
+        Map<String, Object> missingMcpScope = withoutKeys(encoded, "mcpServerScope");
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(missingMcpScope));
-        JsonObject missingVersion = withoutKeys(encoded, "fingerprintVersion");
+        Map<String, Object> missingVersion = withoutKeys(encoded, "fingerprintVersion");
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(missingVersion));
     }
 
@@ -511,23 +507,20 @@ class StoreCodecTest {
         RunProfile profile = RunProfile.defaults("p", model);
         RunProfileSnapshot snapshot = RunProfileSnapshot.fromProfile(
                 profile, "1.0", RunFingerprints.profile(profile), sessionKey);
-        JsonObject encoded = StoreRecordCodec.runProfileSnapshotToJson(snapshot);
+        Map<String, Object> encoded = StoreRecordCodec.runProfileSnapshotToJson(snapshot);
 
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(
-                withField(encoded, "toolScope", new JsonString("NONE"))));
+                withField(encoded, "toolScope", "NONE")));
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(
-                withField(encoded, "maxTurns", new JsonNumber(0))));
+                withField(encoded, "maxTurns", 0)));
         assertThrows(JaException.class, () -> StoreRecordCodec.runProfileSnapshotFromJson(
-                withField(encoded, "fingerprintVersion", new JsonString(" "))));
+                withField(encoded, "fingerprintVersion", " ")));
         assertThrows(JaException.class, () -> StoreRecordCodec.accessScopeFromJson(
-                JsonObject.builder()
-                        .put("mode", "ONLY")
-                        .put("allowedIds", JsonArray.of())
-                        .build()));
-        JsonObject approvals = StoreRecordCodec.approvalConstraintsToJson(
+                JsonMaps.of("mode", "ONLY", "allowedIds", List.of())));
+        Map<String, Object> approvals = StoreRecordCodec.approvalConstraintsToJson(
                 ApprovalConstraints.builder().timeout(Duration.ofSeconds(1)).build());
         assertThrows(JaException.class, () -> StoreRecordCodec.approvalConstraintsFromJson(
-                withField(approvals, "timeout", new JsonString("not-a-duration"))));
+                withField(approvals, "timeout", "not-a-duration")));
     }
 
     /** Verifies v3 sensitivity and caller-only fingerprint determinism across collection order. */
@@ -580,19 +573,25 @@ class StoreCodecTest {
                 RunFingerprints.callerChild(parent, ChildRunRequest.isolated("task")));
     }
 
+    /** Returns the first object element of a nested JSON array field. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> firstObject(Map<String, Object> object, String key) {
+        return (Map<String, Object>) JsonMaps.getList(object, key).getFirst();
+    }
+
     /** Returns a copy of {@code object} omitting the specified keys. */
-    private static JsonObject withoutKeys(JsonObject object, String... keysToRemove) {
-        Map<String, JsonValue> copy = new LinkedHashMap<>(object.fields());
+    private static Map<String, Object> withoutKeys(Map<String, Object> object, String... keysToRemove) {
+        Map<String, Object> copy = new LinkedHashMap<>(object);
         for (String key : keysToRemove) {
             copy.remove(key);
         }
-        return new JsonObject(copy);
+        return JsonMaps.copyObject(copy);
     }
 
     /** Returns a copy of {@code object} with one field replaced. */
-    private static JsonObject withField(JsonObject object, String key, JsonValue value) {
-        Map<String, JsonValue> copy = new LinkedHashMap<>(object.fields());
+    private static Map<String, Object> withField(Map<String, Object> object, String key, Object value) {
+        Map<String, Object> copy = new LinkedHashMap<>(object);
         copy.put(key, value);
-        return new JsonObject(copy);
+        return JsonMaps.copyObject(copy);
     }
 }

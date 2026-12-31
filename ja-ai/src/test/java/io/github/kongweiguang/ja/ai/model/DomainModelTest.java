@@ -9,12 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.spi.Credentials;
 import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import java.math.BigDecimal;
@@ -38,7 +33,7 @@ class DomainModelTest {
     @Test
     void addsUsageAndExposesAssistantHelpers() {
         Usage total = new Usage(1, 2, 0, 0, 1, 3).plus(new Usage(3, 4, 1, 1, 0, 7));
-        ToolCall call = ToolCall.of("call-1", "weather", JsonObject.empty());
+        ToolCall call = ToolCall.of("call-1", "weather", Map.of());
         AssistantMessage message = new AssistantMessage(
                 List.of(TextContent.of("Hel"), ThinkingContent.of("Think"), TextContent.of("lo"), call),
                 ModelApi.MOCK,
@@ -75,7 +70,7 @@ class DomainModelTest {
         ToolCall call = new ToolCall(
                 "call-1",
                 "weather",
-                JsonObject.builder().put("city", "Paris").build(),
+                JsonMaps.of("city", "Paris"),
                 "bad json");
 
         assertTrue(call.hasArgumentsError());
@@ -89,21 +84,21 @@ class DomainModelTest {
     @Test
     void rejectsBlankToolCallIdentities() {
         assertThrows(IllegalArgumentException.class,
-                () -> ToolCall.of("", "weather", JsonObject.empty()));
+                () -> ToolCall.of("", "weather", Map.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> ToolCall.of("   ", "weather", JsonObject.empty()));
+                () -> ToolCall.of("   ", "weather", Map.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> ToolCall.of("call-1", "", JsonObject.empty()));
+                () -> ToolCall.of("call-1", "", Map.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> ToolCall.of("call-1", "  ", JsonObject.empty()));
+                () -> ToolCall.of("call-1", "  ", Map.of()));
         assertThrows(IllegalArgumentException.class,
                 () -> ToolCall.invalid("", "weather", "bad json"));
         assertThrows(IllegalArgumentException.class,
                 () -> ToolCall.invalid("call-1", "", "bad json"));
         assertThrows(NullPointerException.class,
-                () -> ToolCall.of(null, "weather", JsonObject.empty()));
+                () -> ToolCall.of(null, "weather", Map.of()));
         assertThrows(NullPointerException.class,
-                () -> ToolCall.of("call-1", null, JsonObject.empty()));
+                () -> ToolCall.of("call-1", null, Map.of()));
     }
 
     /** Verifies request snapshots and provider-independent argument boundaries. */
@@ -250,25 +245,32 @@ class DomainModelTest {
                 .extraBodyParam("list", listLong)
                 .build();
 
+        List<Object> listCanonical = new ArrayList<>();
+        listCanonical.add(new BigDecimal("42.0"));
+        listCanonical.add(null);
         CompatibilityProfile fromJson = CompatibilityProfile.builder()
-                .extraBodyParam("seed", JsonNumber.of("42.0"))
-                .extraBodyParam("nested", JsonObject.builder()
-                        .put("n", new JsonNumber(42L))
-                        .put("zero", JsonNumber.of("0.00"))
-                        .put("hundred", JsonNumber.of("1E+2"))
-                        .putNull("missing")
+                .extraBodyParam("seed", new BigDecimal("42.0"))
+                .extraBodyParam("nested", JsonMaps.builder()
+                        .put("n", 42L)
+                        .put("zero", new BigDecimal("0.00"))
+                        .put("hundred", new BigDecimal("1E+2"))
+                        .put("missing", null)
                         .build())
-                .extraBodyParam("list", JsonArray.of(new JsonNumber(42.0), JsonNull.INSTANCE))
+                .extraBodyParam("list", listCanonical)
                 .build();
 
+        Map<String, Object> nestedFloat = new LinkedHashMap<>();
+        nestedFloat.put("n", 42L);
+        nestedFloat.put("zero", 0.0f);
+        nestedFloat.put("hundred", 100.0);
+        nestedFloat.put("missing", null);
+        List<Object> listBigDecimal = new ArrayList<>();
+        listBigDecimal.add(new BigDecimal("42"));
+        listBigDecimal.add(null);
         CompatibilityProfile fromFloat = CompatibilityProfile.builder()
                 .extraBodyParam("seed", 42.0f)
-                .extraBodyParam("nested", Map.of(
-                        "n", 42L,
-                        "zero", 0.0f,
-                        "hundred", 100.0,
-                        "missing", JsonNull.INSTANCE))
-                .extraBodyParam("list", JsonArray.of(new JsonNumber(new BigDecimal("42")), JsonNull.INSTANCE))
+                .extraBodyParam("nested", nestedFloat)
+                .extraBodyParam("list", listBigDecimal)
                 .build();
 
         assertEquals(fromJava, fromDecimal);
@@ -287,7 +289,7 @@ class DomainModelTest {
                 JaException.class,
                 () -> CompatibilityProfile.builder().extraBodyParam("bad", Float.POSITIVE_INFINITY).build())
                 .errorCode());
-        assertEquals(JsonBoolean.TRUE.toJava(), Boolean.TRUE);
-        assertEquals(JsonString.of("ok").toJava(), "ok");
+        assertEquals(JsonMaps.canonicalValue(Boolean.TRUE), Boolean.TRUE);
+        assertEquals(JsonMaps.canonicalValue("ok"), "ok");
     }
 }

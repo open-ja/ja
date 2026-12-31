@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
@@ -80,7 +81,7 @@ class AnthropicEmptyInputDeltaTest {
         assertEquals("call-1", call.id());
         assertEquals("submit", call.name());
         assertFalse(call.hasArgumentsError());
-        assertEquals("Example", call.arguments().getString("title"));
+        assertEquals("Example", JsonMaps.getString(call.arguments(), "title"));
         assertEquals("{\"title\":\"Example\"}", String.join("", deltas(collector)));
         collector.close();
     }
@@ -102,7 +103,7 @@ class AnthropicEmptyInputDeltaTest {
 
         ToolCall call = message.toolCalls().get(0);
         assertFalse(call.hasArgumentsError());
-        assertEquals("Paris", call.arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(call.arguments(), "city"));
         List<String> deltas = deltas(collector);
         assertEquals(List.of("{\"city\":\"Paris\"}"), deltas);
         collector.close();
@@ -146,7 +147,7 @@ class AnthropicEmptyInputDeltaTest {
 
         ToolCall call = message.toolCalls().get(0);
         assertTrue(call.hasArgumentsError());
-        assertTrue(call.arguments().fields().isEmpty());
+        assertTrue(call.arguments().isEmpty());
         assertTrue(call.argumentsError().contains("raw length="));
         assertFalse(call.argumentsError().contains("Paris"));
         assertFalse(call.argumentsError().contains("London"));

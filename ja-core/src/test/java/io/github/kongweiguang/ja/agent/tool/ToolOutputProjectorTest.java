@@ -7,8 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -36,10 +37,12 @@ class ToolOutputProjectorTest {
         assertTrue(projected.text().contains("reason=BYTE_LIMIT"));
         assertTrue(projected.text().contains("originalLines=1"));
         assertTrue(utf8Length(projected.text()) <= DefaultToolOutputProjector.DEFAULT_MAX_BYTES);
-        JsonObject truncation = ((JsonObject) projected.details()).getObject("truncation");
-        assertEquals(utf8Length(original), truncation.getInt("originalBytes"));
-        assertEquals(1, truncation.getInt("originalLines"));
-        assertEquals("BYTE_LIMIT", truncation.getString("reason"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> details = (Map<String, Object>) projected.details();
+        Map<String, Object> truncation = JsonMaps.getObject(details, "truncation");
+        assertEquals(utf8Length(original), JsonMaps.getInt(truncation, "originalBytes"));
+        assertEquals(1, JsonMaps.getInt(truncation, "originalLines"));
+        assertEquals("BYTE_LIMIT", JsonMaps.getString(truncation, "reason"));
     }
 
     /** Verifies line cropping keeps the first and last lines and never exceeds 2000 lines. */
@@ -108,7 +111,7 @@ class ToolOutputProjectorTest {
         return Tools.define(
                 "tool",
                 "tool",
-                JsonObject.builder().put("type", "object").build(),
+                JsonMaps.of("type", "object"),
                 flags,
                 (context, arguments, cancellation, updates) -> CompletableFuture.completedFuture(
                         ToolResult.text("unused")));

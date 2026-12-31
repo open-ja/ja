@@ -11,14 +11,13 @@ import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.sandbox.SandboxProvider;
 import io.github.kongweiguang.ja.sandbox.file.DirectoryListing;
 import io.github.kongweiguang.ja.sandbox.file.FileInfo;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
@@ -77,7 +76,7 @@ public final class ListFilesTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -85,7 +84,7 @@ public final class ListFilesTool implements AgentTool {
         CancellationToken combined = SandboxToolSupport.effectiveToken(context.cancellation(), cancellation);
         return SandboxToolSupport.executeSync(TOOL_NAME, provider, context, cancellation, workspace -> {
             SandboxToolSupport.requireOnlyKeys(arguments, ALLOWED_KEYS);
-            String path = arguments.getString("path");
+            String path = JsonMaps.getString(arguments, "path");
             DirectoryListing listing = workspace.files().listWithMetadata(path == null ? "" : path, combined);
             return formatEntries(listing);
         });
@@ -93,7 +92,7 @@ public final class ListFilesTool implements AgentTool {
 
     private static ToolResult formatEntries(DirectoryListing listing) {
         List<FileInfo> entries = listing.entries();
-        List<JsonValue> jsonEntries = new ArrayList<>(entries.size());
+        List<Object> jsonEntries = new ArrayList<>(entries.size());
         StringBuilder text = new StringBuilder();
         if (entries.isEmpty()) {
             text.append("(empty directory)");
@@ -108,7 +107,7 @@ public final class ListFilesTool implements AgentTool {
                 if (!entry.directory()) {
                     text.append(" (").append(entry.sizeBytes()).append(" bytes)");
                 }
-                jsonEntries.add(JsonObject.builder()
+                jsonEntries.add(JsonMaps.builder()
                         .put("path", entry.path())
                         .put("directory", entry.directory())
                         .put("sizeBytes", entry.sizeBytes())
@@ -121,8 +120,8 @@ public final class ListFilesTool implements AgentTool {
                     .append(listing.scannedEntries())
                     .append(" entries)");
         }
-        JsonObject details = JsonObject.builder()
-                .put("entries", JsonArray.of(jsonEntries))
+        Map<String, Object> details = JsonMaps.builder()
+                .put("entries", jsonEntries)
                 .put("count", entries.size())
                 .put("scannedEntries", listing.scannedEntries())
                 .put("truncated", listing.truncated())
@@ -130,16 +129,16 @@ public final class ListFilesTool implements AgentTool {
         return ToolResult.of(List.of(TextContent.of(text.toString())), details, false);
     }
 
-    private static JsonObject schema() {
-        return JsonObject.builder()
+    private static Map<String, Object> schema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("path", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("path", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("description", "Logical workspace directory path; omit or pass empty string for root")
                                 .build())
                         .build())
-                .put("required", JsonArray.of())
+                .put("required", List.of())
                 .put("additionalProperties", false)
                 .build();
     }

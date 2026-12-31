@@ -32,9 +32,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
@@ -195,7 +194,7 @@ class GeminiProtocolAdapterTest {
     void encodesNonStreamingGenerateContentResponse() {
         GeminiProtocolAdapter adapter = new GeminiProtocolAdapter(CODEC);
         RunKey runKey = RunKey.of(SessionKey.of("sess-g1"), "run-g1");
-        ToolCall call = ToolCall.of("call-1", "search", JsonObject.builder().put("q", "ja").build())
+        ToolCall call = ToolCall.of("call-1", "search", JsonMaps.of("q", "ja"))
                 .withThoughtSignature("ts-call-1");
         Usage usage = new Usage(100L, 20L, 40L, 0L, 15L, 135L);
         AssistantMessage message = new AssistantMessage(
@@ -224,52 +223,52 @@ class GeminiProtocolAdapterTest {
                 null,
                 "completed");
 
-        JsonObject root = CODEC.parseObject(
+        Map<String, Object> root = CODEC.parseObject(
                 adapter.encodeResponse(result, ProtocolResponseOptions.defaults()));
-        assertEquals("run-g1", root.getString("responseId"));
-        assertEquals("gemini-2.5-pro", root.getString("modelVersion"));
-        JsonObject candidate = assertInstanceOf(JsonObject.class, root.getArray("candidates").get(0));
-        assertEquals(0, candidate.getInt("index"));
-        assertEquals("STOP", candidate.getString("finishReason"));
+        assertEquals("run-g1", JsonMaps.getString(root, "responseId"));
+        assertEquals("gemini-2.5-pro", JsonMaps.getString(root, "modelVersion"));
+        Map<String, Object> candidate = asMap(JsonMaps.getList(root, "candidates").get(0));
+        assertEquals(0, JsonMaps.getInt(candidate, "index"));
+        assertEquals("STOP", JsonMaps.getString(candidate, "finishReason"));
 
-        JsonArray parts = candidate.getObject("content").getArray("parts");
+        List<Object> parts = JsonMaps.getList(JsonMaps.getObject(candidate, "content"), "parts");
         assertEquals(3, parts.size());
-        JsonObject thought = assertInstanceOf(JsonObject.class, parts.get(0));
-        assertEquals(Boolean.TRUE, thought.getBoolean("thought"));
-        assertEquals("Reasoning", thought.getString("text"));
-        assertEquals("sig-1", thought.getString("thoughtSignature"));
+        Map<String, Object> thought = asMap(parts.get(0));
+        assertEquals(Boolean.TRUE, JsonMaps.getBoolean(thought, "thought"));
+        assertEquals("Reasoning", JsonMaps.getString(thought, "text"));
+        assertEquals("sig-1", JsonMaps.getString(thought, "thoughtSignature"));
 
-        JsonObject text = assertInstanceOf(JsonObject.class, parts.get(1));
-        assertEquals("Answer", text.getString("text"));
+        Map<String, Object> text = asMap(parts.get(1));
+        assertEquals("Answer", JsonMaps.getString(text, "text"));
 
-        JsonObject fnPart = assertInstanceOf(JsonObject.class, parts.get(2));
-        assertEquals("ts-call-1", fnPart.getString("thoughtSignature"));
-        assertEquals("search", fnPart.getObject("functionCall").getString("name"));
-        assertEquals("ja", fnPart.getObject("functionCall").getObject("args").getString("q"));
+        Map<String, Object> fnPart = asMap(parts.get(2));
+        assertEquals("ts-call-1", JsonMaps.getString(fnPart, "thoughtSignature"));
+        assertEquals("search", JsonMaps.getString(JsonMaps.getObject(fnPart, "functionCall"), "name"));
+        assertEquals("ja", JsonMaps.getString(JsonMaps.getObject(JsonMaps.getObject(fnPart, "functionCall"), "args"), "q"));
 
-        JsonObject usageMeta = root.getObject("usageMetadata");
-        assertEquals(100, usageMeta.getInt("promptTokenCount"));
-        assertEquals(20, usageMeta.getInt("candidatesTokenCount"));
-        assertEquals(135, usageMeta.getInt("totalTokenCount"));
-        assertEquals(15, usageMeta.getInt("thoughtsTokenCount"));
-        assertEquals(40, usageMeta.getInt("cachedContentTokenCount"));
+        Map<String, Object> usageMeta = JsonMaps.getObject(root, "usageMetadata");
+        assertEquals(100, JsonMaps.getInt(usageMeta, "promptTokenCount"));
+        assertEquals(20, JsonMaps.getInt(usageMeta, "candidatesTokenCount"));
+        assertEquals(135, JsonMaps.getInt(usageMeta, "totalTokenCount"));
+        assertEquals(15, JsonMaps.getInt(usageMeta, "thoughtsTokenCount"));
+        assertEquals(40, JsonMaps.getInt(usageMeta, "cachedContentTokenCount"));
     }
 
     /** Verifies error encoding emits Google RPC status structure with secret redaction. */
     @Test
     void encodesRedactedGoogleRpcError() {
         GeminiProtocolAdapter adapter = new GeminiProtocolAdapter(CODEC);
-        JsonObject rateLimit = CODEC.parseObject(
+        Map<String, Object> rateLimit = CODEC.parseObject(
                 adapter.encodeError(JaException.rateLimited("Quota hit api_key=sk-secret999", 429, null)));
-        JsonObject err = rateLimit.getObject("error");
-        assertEquals(429, err.getInt("code"));
-        assertEquals("RESOURCE_EXHAUSTED", err.getString("status"));
-        assertFalse(err.getString("message").contains("sk-secret999"));
+        Map<String, Object> err = JsonMaps.getObject(rateLimit, "error");
+        assertEquals(429, JsonMaps.getInt(err, "code"));
+        assertEquals("RESOURCE_EXHAUSTED", JsonMaps.getString(err, "status"));
+        assertFalse(JsonMaps.getString(err, "message").contains("sk-secret999"));
 
-        JsonObject invalid = CODEC.parseObject(
+        Map<String, Object> invalid = CODEC.parseObject(
                 adapter.encodeError(JaException.invalidArgument("bad request")));
-        assertEquals(400, invalid.getObject("error").getInt("code"));
-        assertEquals("INVALID_ARGUMENT", invalid.getObject("error").getString("status"));
+        assertEquals(400, JsonMaps.getInt(JsonMaps.getObject(invalid, "error"), "code"));
+        assertEquals("INVALID_ARGUMENT", JsonMaps.getString(JsonMaps.getObject(invalid, "error"), "status"));
     }
 
     /** Verifies unnamed DATA framing, comment keep-alive, and terminal-only {@code finishReason}. */
@@ -322,13 +321,13 @@ class GeminiProtocolAdapterTest {
             assertEquals(WireFrame.Kind.DATA, frame.kind());
             assertNull(frame.event());
             assertFalse(frame.data().contains("[DONE]"));
-            JsonObject parsed = CODEC.parseObject(frame.data());
-            JsonObject candidate = assertInstanceOf(JsonObject.class, parsed.getArray("candidates").get(0));
+            Map<String, Object> parsed = CODEC.parseObject(frame.data());
+            Map<String, Object> candidate = asMap(JsonMaps.getList(parsed, "candidates").get(0));
             if (index < frames.size() - 1) {
                 assertFalse(candidate.containsKey("finishReason"),
                         "Intermediate chunk must not contain finishReason");
             } else {
-                assertEquals("STOP", candidate.getString("finishReason"));
+                assertEquals("STOP", JsonMaps.getString(candidate, "finishReason"));
                 assertTrue(parsed.containsKey("usageMetadata"));
             }
         }
@@ -354,7 +353,7 @@ class GeminiProtocolAdapterTest {
         ToolCall lookupCall = ToolCall.of(
                 "call-g1",
                 "lookup",
-                JsonObject.builder().put("id", 42).build())
+                JsonMaps.of("id", 42))
                 .withThoughtSignature("ts-call-1");
         Usage usage = new Usage(100L, 25L, 40L, 0L, 12L, 137L);
         ThinkingContent signedThought = new ThinkingContent("Think deep", "sig-gem-1", false);
@@ -463,7 +462,7 @@ class GeminiProtocolAdapterTest {
             ToolCall decodedCall = decoded.toolCalls().get(0);
             assertEquals("call-g1", decodedCall.id());
             assertEquals("lookup", decodedCall.name());
-            assertEquals(42, decodedCall.arguments().getInt("id"));
+            assertEquals(42, JsonMaps.getInt(decodedCall.arguments(), "id"));
             assertEquals("ts-call-1", decodedCall.thoughtSignature());
             assertEquals(StopReason.TOOL_USE, decoded.stopReason());
             assertEquals(100L, decoded.usage().inputTokens());
@@ -505,16 +504,15 @@ class GeminiProtocolAdapterTest {
         List<WireFrame> sigFrames = sigSession.onLiveEvent(
                 live(runKey, 1L, new AgentEvent.MessageDelta(
                         runKey, "a1", new AssistantMessageEvent.ThinkingEnd(0, "deep", partialThought))), 0L);
-        JsonObject sigPart = (JsonObject) ((JsonObject) CODEC.parseObject(sigFrames.get(0).data())
-                .getArray("candidates").get(0)).getObject("content").getArray("parts").get(0);
-        assertEquals("", sigPart.getString("text"));
-        assertEquals("sig-rt", sigPart.getString("thoughtSignature"));
-        JsonObject roundTripReq = JsonObject.builder()
-                .put("contents", JsonArray.of(JsonObject.builder()
-                        .put("role", "model")
-                        .put("parts", JsonArray.of(sigPart))
-                        .build()))
-                .build();
+        Map<String, Object> sigPart = asMap(JsonMaps.getList(JsonMaps.getObject(
+                asMap(JsonMaps.getList(CODEC.parseObject(sigFrames.get(0).data()), "candidates").get(0)),
+                "content"), "parts").get(0));
+        assertEquals("", JsonMaps.getString(sigPart, "text"));
+        assertEquals("sig-rt", JsonMaps.getString(sigPart, "thoughtSignature"));
+        Map<String, Object> roundTripReq = JsonMaps.of(
+                "contents", List.of(JsonMaps.of(
+                        "role", "model",
+                        "parts", List.of(sigPart))));
         GeminiGenerateRequest parsedRoundTrip = GeminiGenerateRequest.fromJson(roundTripReq);
         assertEquals(1, parsedRoundTrip.contents().size());
 
@@ -529,10 +527,10 @@ class GeminiProtocolAdapterTest {
                 Duration.ofMillis(10), null, null)), 2L);
         List<WireFrame> finalFrames = usageSession.onComplete(
                 new WireCompletionContext(runKey, 1L, RunState.COMPLETED, true));
-        JsonObject usageMeta = CODEC.parseObject(finalFrames.get(0).data()).getObject("usageMetadata");
-        assertEquals(35, usageMeta.getInt("promptTokenCount"));
-        assertEquals(20, usageMeta.getInt("candidatesTokenCount"));
-        assertEquals(55, usageMeta.getInt("totalTokenCount"));
+        Map<String, Object> usageMeta = JsonMaps.getObject(CODEC.parseObject(finalFrames.get(0).data()), "usageMetadata");
+        assertEquals(35, JsonMaps.getInt(usageMeta, "promptTokenCount"));
+        assertEquals(20, JsonMaps.getInt(usageMeta, "candidatesTokenCount"));
+        assertEquals(55, JsonMaps.getInt(usageMeta, "totalTokenCount"));
 
         // 5. Journal replay hydration via WireHistoryLookup + flat run.failed + RunOutcomeUnknown.
         Usage storedUsage = new Usage(60, 30, 0, 0, 5, 90);
@@ -565,10 +563,10 @@ class GeminiProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), lookup));
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replaySession.onReplayedJournal(
-                new JournalEvent(runKey, 1L, "message.end", "e2", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 1L, "message.end", "e2", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replaySession.onReplayedJournal(
                 new JournalEvent(runKey, 2L, "run.completed", null,
-                        JsonObject.builder().put("terminalState", "COMPLETED").build(), Instant.now()), 1L));
+                        JsonMaps.of("terminalState", "COMPLETED"), Instant.now()), 1L));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("Hydrated Gemini text")));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("\"totalTokenCount\":90")));
 
@@ -576,7 +574,8 @@ class GeminiProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START));
         List<WireFrame> unknownFrames = unknownSession.onLiveEvent(
                 live(runKey, 1L, new AgentEvent.RunOutcomeUnknown(runKey, "b-u", List.of("tc-1"))), 1L);
-        assertEquals("ABORTED", CODEC.parseObject(unknownFrames.get(0).data()).getObject("error").getString("status"));
+        assertEquals("ABORTED",
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(unknownFrames.get(0).data()), "error"), "status"));
 
         // 6. Non-streaming encodeResponse throws on FAILED run.
         AgentResult<String> failedResult = new AgentResult<>(
@@ -639,18 +638,18 @@ class GeminiProtocolAdapterTest {
         WireTranslationSession replay = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), resumedLookup));
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 1L, "run.suspended", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 1L, "run.suspended", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 2L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 2L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 3L, "message.end", "e-final", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 3L, "message.end", "e-final", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 4L, "run.completed", null, JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 4L, "run.completed", null, JsonMaps.empty(), Instant.now()), 1L));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("Gemini resumed final")));
-        JsonObject terminalChunk = CODEC.parseObject(replayed.getLast().data());
+        Map<String, Object> terminalChunk = CODEC.parseObject(replayed.getLast().data());
         assertEquals("STOP",
-                ((JsonObject) terminalChunk.getArray("candidates").get(0)).getString("finishReason"));
+                JsonMaps.getString(asMap(JsonMaps.getList(terminalChunk, "candidates").get(0)), "finishReason"));
 
         // 2. M3: stale latestStopReason=LENGTH resets on DraftReset -> emits "STOP".
         WireTranslationSession resetSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -666,9 +665,8 @@ class GeminiProtocolAdapterTest {
                 new AgentEvent.MessageDelta(runKey, "a2", new AssistantMessageEvent.TextDelta(0, "ok", partial))), 1L);
         List<WireFrame> finalFrames = resetSession.onComplete(
                 new WireCompletionContext(runKey, 1L, RunState.COMPLETED, true));
-        JsonObject finalCand = (JsonObject) CODEC.parseObject(finalFrames.get(0).data())
-                .getArray("candidates").get(0);
-        assertEquals("STOP", finalCand.getString("finishReason"));
+        Map<String, Object> finalCand = asMap(JsonMaps.getList(CODEC.parseObject(finalFrames.get(0).data()), "candidates").get(0));
+        assertEquals("STOP", JsonMaps.getString(finalCand, "finishReason"));
 
         // 3. M10: redacted thinking filtered out of encodeResponse parts.
         AssistantMessage redactedMsg = new AssistantMessage(
@@ -680,12 +678,12 @@ class GeminiProtocolAdapterTest {
         AgentResult<String> redactedRes = new AgentResult<>(
                 runKey, RunState.COMPLETED, redactedMsg, "Visible", Usage.ZERO,
                 RunAccounting.ZERO, 1, Duration.ZERO, null, "completed");
-        JsonObject encoded = CODEC.parseObject(
+        Map<String, Object> encoded = CODEC.parseObject(
                 adapter.encodeResponse(redactedRes, ProtocolResponseOptions.defaults()));
-        JsonArray parts = ((JsonObject) encoded.getArray("candidates").get(0))
-                .getObject("content").getArray("parts");
+        List<Object> parts = JsonMaps.getList(
+                JsonMaps.getObject(asMap(JsonMaps.getList(encoded, "candidates").get(0)), "content"), "parts");
         assertEquals(1, parts.size());
-        assertEquals("Visible", ((JsonObject) parts.get(0)).getString("text"));
+        assertEquals("Visible", JsonMaps.getString(asMap(parts.get(0)), "text"));
     }
 
     /** Verifies null/blank request parse returns HTTP 400 and multi-wait/cross-wait replay + live race guards. */
@@ -737,14 +735,14 @@ class GeminiProtocolAdapterTest {
         WireTranslationSession replay = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), completedLookup));
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 1L, "run.paused", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 1L, "run.paused", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 2L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 2L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 3L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         List<WireFrame> doneFrames = replay.onReplayedJournal(
-                new JournalEvent(runKey, 5L, "run.completed", null, JsonObject.empty(), Instant.now()), 1L);
+                new JournalEvent(runKey, 5L, "run.completed", null, JsonMaps.empty(), Instant.now()), 1L);
         assertTrue(doneFrames.stream().anyMatch(f -> f.data().contains("Cross-wait final")));
 
         // Live race: stale live RunSuspended / RunPaused must NOT terminate when run already completed.
@@ -757,6 +755,11 @@ class GeminiProtocolAdapterTest {
         List<WireFrame> finalFrames = liveRace.onComplete(
                 new WireCompletionContext(runKey, 1L, RunState.COMPLETED, true));
         assertEquals(1, finalFrames.size());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return assertInstanceOf(Map.class, value);
     }
 
     /** Wraps one {@link AgentEvent} into a live envelope for session unit tests. */

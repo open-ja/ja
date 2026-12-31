@@ -5,16 +5,15 @@ import io.github.kongweiguang.ja.agent.delivery.WireFrame;
 import io.github.kongweiguang.ja.agent.delivery.WireSessionContext;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.run.RunState;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import io.github.kongweiguang.ja.protocol.AbstractProtocolStreamSession;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Stateful single-connection Google Gemini {@code streamGenerateContent?alt=sse} session
@@ -95,7 +94,7 @@ final class GeminiStreamSession extends AbstractProtocolStreamSession {
 
     @Override
     protected void emitAssistantMessageBlocks(AssistantMessage assistant, List<WireFrame> frames) {
-        List<JsonValue> parts = GeminiProtocolAdapter.encodeAssistantParts(assistant, includeReasoning());
+        List<Object> parts = GeminiProtocolAdapter.encodeAssistantParts(assistant, includeReasoning());
         if (!parts.isEmpty()) {
             emitDeltaChunk(parts, frames);
         }
@@ -106,24 +105,24 @@ final class GeminiStreamSession extends AbstractProtocolStreamSession {
         emitDeltaChunk(List.of(textPart(text)), frames);
     }
 
-    private void emitDeltaChunk(List<JsonValue> parts, List<WireFrame> frames) {
-        JsonObject candidate = JsonObject.builder()
-                .put("content", JsonObject.builder().put("role", "model").put("parts", new JsonArray(parts)).build())
+    private void emitDeltaChunk(List<Object> parts, List<WireFrame> frames) {
+        Map<String, Object> candidate = JsonMaps.builder()
+                .put("content", JsonMaps.builder().put("role", "model").put("parts", parts).build())
                 .put("index", 0).build();
-        frames.add(dataFrame(JsonObject.builder()
-                .put("responseId", runKey().runId()).put("candidates", new JsonArray(List.of(candidate)))
+        frames.add(dataFrame(JsonMaps.builder()
+                .put("responseId", runKey().runId()).put("candidates", List.of(candidate))
                 .put("modelVersion", modelId()).build()));
         markContentEmitted();
     }
 
     private void emitFinalChunk(List<WireFrame> frames) {
-        JsonObject candidate = JsonObject.builder()
-                .put("content", JsonObject.builder().put("role", "model")
-                        .put("parts", new JsonArray(List.of())).build())
+        Map<String, Object> candidate = JsonMaps.builder()
+                .put("content", JsonMaps.builder().put("role", "model")
+                        .put("parts", List.of()).build())
                 .put("index", 0).put("finishReason", GeminiProtocolAdapter.mapFinishReason(latestStopReason()))
                 .build();
-        JsonObject.Builder chunk = JsonObject.builder()
-                .put("responseId", runKey().runId()).put("candidates", new JsonArray(List.of(candidate)));
+        JsonMaps.Builder chunk = JsonMaps.builder()
+                .put("responseId", runKey().runId()).put("candidates", List.of(candidate));
         if (includeUsage()) {
             chunk.put("usageMetadata", GeminiProtocolAdapter.buildUsageMetadata(resolveFinalUsage()));
         }
@@ -132,31 +131,31 @@ final class GeminiStreamSession extends AbstractProtocolStreamSession {
     }
 
     /** Builds a plain Gemini text part. */
-    static JsonObject textPart(String text) {
-        return JsonObject.builder().put("text", text).build();
+    static Map<String, Object> textPart(String text) {
+        return JsonMaps.builder().put("text", text).build();
     }
 
     /** Builds a Gemini thought part with optional replay signature. */
-    static JsonObject thoughtPart(String text, String thoughtSignature) {
-        JsonObject.Builder part = JsonObject.builder().put("text", text).put("thought", true);
+    static Map<String, Object> thoughtPart(String text, String thoughtSignature) {
+        JsonMaps.Builder part = JsonMaps.builder().put("text", text).put("thought", true);
         if (!isBlank(thoughtSignature)) {
             part.put("thoughtSignature", thoughtSignature);
         }
         return part.build();
     }
 
-    private static JsonObject thoughtSignatureOnlyPart(String thoughtSignature) {
-        return JsonObject.builder().put("text", "").put("thought", true)
+    private static Map<String, Object> thoughtSignatureOnlyPart(String thoughtSignature) {
+        return JsonMaps.builder().put("text", "").put("thought", true)
                 .put("thoughtSignature", thoughtSignature).build();
     }
 
     /** Builds a Gemini {@code functionCall} part preserving call id and optional thought signature. */
-    static JsonObject functionCallPart(ToolCall call) {
-        JsonObject.Builder functionCall = JsonObject.builder().put("name", call.name()).put("args", call.arguments());
+    static Map<String, Object> functionCallPart(ToolCall call) {
+        JsonMaps.Builder functionCall = JsonMaps.builder().put("name", call.name()).put("args", call.arguments());
         if (!call.id().isBlank()) {
             functionCall.put("id", call.id());
         }
-        JsonObject.Builder part = JsonObject.builder().put("functionCall", functionCall.build());
+        JsonMaps.Builder part = JsonMaps.builder().put("functionCall", functionCall.build());
         if (!isBlank(call.thoughtSignature())) {
             part.put("thoughtSignature", call.thoughtSignature());
         }

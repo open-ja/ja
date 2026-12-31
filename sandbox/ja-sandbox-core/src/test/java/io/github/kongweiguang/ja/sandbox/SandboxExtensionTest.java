@@ -16,7 +16,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.sandbox.local.LocalSandboxProvider;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.nio.file.Path;
 import java.util.Map;
@@ -93,7 +93,7 @@ class SandboxExtensionTest {
         ToolResult writeRes = tools.get("write_file")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("path", "notes/hello.md").put("content", "Hello Ja").build(),
+                        JsonMaps.builder().put("path", "notes/hello.md").put("content", "Hello Ja").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -103,7 +103,7 @@ class SandboxExtensionTest {
         ToolResult readRes = tools.get("read_file")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("path", "notes/hello.md").build(),
+                        JsonMaps.builder().put("path", "notes/hello.md").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -114,7 +114,7 @@ class SandboxExtensionTest {
         ToolResult listRes = tools.get("list_files")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("path", "notes").build(),
+                        JsonMaps.builder().put("path", "notes").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -126,7 +126,7 @@ class SandboxExtensionTest {
         ToolResult escapeRes = tools.get("read_file")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("path", "../outside.txt").build(),
+                        JsonMaps.builder().put("path", "../outside.txt").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -137,7 +137,7 @@ class SandboxExtensionTest {
         ToolResult extraArgRes = tools.get("list_files")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("unknown", "x").build(),
+                        JsonMaps.builder().put("unknown", "x").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -147,7 +147,7 @@ class SandboxExtensionTest {
         ToolResult deleteRes = tools.get("delete_file")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("path", "notes/hello.md").build(),
+                        JsonMaps.builder().put("path", "notes/hello.md").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -171,7 +171,7 @@ class SandboxExtensionTest {
             ToolResult writeRes = tools.get("write_file")
                     .execute(
                             ctx,
-                            JsonObject.builder()
+                            JsonMaps.builder()
                                     .put("path", "many/f-" + i + ".txt")
                                     .put("content", "ok")
                                     .build(),
@@ -185,17 +185,17 @@ class SandboxExtensionTest {
         ToolResult listRes = tools.get("list_files")
                 .execute(
                         ctx,
-                        JsonObject.builder().put("path", "many").build(),
+                        JsonMaps.builder().put("path", "many").build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .get();
         assertFalse(listRes.isError());
         assertTrue(listRes.text().contains("truncated after scanning 3 entries"));
-        io.github.kongweiguang.ja.ai.json.JsonObject details =
-                (io.github.kongweiguang.ja.ai.json.JsonObject) listRes.details();
-        assertEquals(Boolean.TRUE, details.getBoolean("truncated"));
-        assertEquals(3, details.getInt("scannedEntries"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> details = (Map<String, Object>) listRes.details();
+        assertEquals(Boolean.TRUE, JsonMaps.getBoolean(details, "truncated"));
+        assertEquals(3, JsonMaps.getInt(details, "scannedEntries"));
     }
 
     private static Map<String, AgentTool> indexByName(SandboxExtension extension) {

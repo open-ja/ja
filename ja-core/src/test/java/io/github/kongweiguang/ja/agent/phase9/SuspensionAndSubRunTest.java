@@ -39,14 +39,13 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -81,7 +80,7 @@ class SuspensionAndSubRunTest {
                     return CompletableFuture.completedFuture(ToolResult.text("refunded"));
                 });
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-ref-1", "issue_refund", JsonObject.empty())
+                .enqueueToolCall("call-ref-1", "issue_refund", Map.of())
                 .enqueueText("refund complete");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -117,15 +116,13 @@ class SuspensionAndSubRunTest {
     /** RT13: {@code ask_user} emits {@link InputRequest}, validates submitted values, and rejects forged child waits. */
     @Test
     void askUserValidatesInputSchemaAndRejectsForgedChildWait() throws Exception {
-        JsonObject reasonSchema = JsonObject.builder()
+        Map<String, Object> reasonSchema = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("reason", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("required", JsonArray.of(JsonString.of("reason")))
+                .put("properties", JsonMaps.of("reason", JsonMaps.of("type", "string")))
+                .put("required", List.of("reason"))
                 .put("additionalProperties", false)
                 .build();
-        JsonObject askArgs = JsonObject.builder()
+        Map<String, Object> askArgs = JsonMaps.builder()
                 .put("title", "Need refund reason")
                 .put("description", "Explain why")
                 .put("schema", reasonSchema)
@@ -166,7 +163,7 @@ class SuspensionAndSubRunTest {
                             batch.revision(),
                             "bad-input-op",
                             "customer",
-                            new InputSubmission(JsonObject.empty()))));
+                            new InputSubmission(Map.of()))));
 
             // Valid input resumes run and persists answer.
             SuspensionSubmitResult valid = session.submitSuspension(
@@ -177,7 +174,7 @@ class SuspensionAndSubRunTest {
                             batch.revision(),
                             "good-input-op",
                             "customer",
-                            new InputSubmission(JsonObject.builder().put("reason", "damaged").build())));
+                            new InputSubmission(JsonMaps.of("reason", "damaged"))));
             assertTrue(valid.becameReady());
 
             Phase9TestFixtures.awaitUntil(
@@ -261,7 +258,7 @@ class SuspensionAndSubRunTest {
                     ToolUpdateSink.noop());
             ToolResult toolResult = toolAdapter.execute(
                     toolContext,
-                    JsonObject.builder().put("task", "review via tool").build(),
+                    JsonMaps.of("task", "review via tool"),
                     CancellationToken.none(),
                     ToolUpdateSink.noop())
                     .toCompletableFuture()

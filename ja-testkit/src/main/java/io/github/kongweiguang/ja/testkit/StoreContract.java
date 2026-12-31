@@ -54,7 +54,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -299,7 +299,7 @@ public abstract class StoreContract {
         String batchId = "batch-1";
         ToolIntent prepared = preparedIntent(
                 runKey, batchId, 0, "call-1", "refund_order",
-                JsonObject.builder().put("orderId", "O-1").build(), "fp-tool-1",
+                JsonMaps.builder().put("orderId", "O-1").build(), "fp-tool-1",
                 ReplayPolicy.NEVER, "exec-key-1", fence.generation(), ToolOrigin.local());
         SuspensionBatch batch = openBatch(batchId, runKey,
                 List.of(approvalItem("item-1", 0, prepared.intentId(), "call-1", T0.plusSeconds(60L))));
@@ -697,9 +697,9 @@ public abstract class StoreContract {
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing-srv", "refund_charge");
         ToolOrigin extOrigin = ToolOrigin.extension("audit-ext");
         ToolIntent inFlight = preparedIntent(runKey, "b-cc", 0, "tc-0", "refund_charge",
-                JsonObject.builder().put("id", "c-0").build(), "fp-0", ReplayPolicy.NEVER, "ek-cc-0", fence.generation(), mcpOrigin);
+                JsonMaps.builder().put("id", "c-0").build(), "fp-0", ReplayPolicy.NEVER, "ek-cc-0", fence.generation(), mcpOrigin);
         ToolIntent notStarted = preparedIntent(runKey, "b-cc", 1, "tc-1", "audit_note",
-                JsonObject.builder().put("id", "c-1").build(), "fp-1", ReplayPolicy.SAFE, "ek-cc-1", fence.generation(), extOrigin);
+                JsonMaps.builder().put("id", "c-1").build(), "fp-1", ReplayPolicy.SAFE, "ek-cc-1", fence.generation(), extOrigin);
         CommitResult prepared = prepareBatch(store, running, fence, List.of(inFlight, notStarted), null,
                 RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS, "b-cc", List.of());
 
@@ -814,8 +814,8 @@ public abstract class StoreContract {
         ExecutionFence fence = liveFence("owner-1", 1L, 300L);
         CommitResult running = startRunning(store, key, "Multi Unknown", runKey, "e-1", "post", fence, "op-mu");
         ToolOrigin mcpOrigin = ToolOrigin.mcp("erp", "post_ledger");
-        ToolIntent i0 = preparedIntent(runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0", ReplayPolicy.NEVER, "ek-mu-0", fence.generation(), mcpOrigin);
-        ToolIntent i1 = preparedIntent(runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1", ReplayPolicy.NEVER, "ek-mu-1", fence.generation(), mcpOrigin);
+        ToolIntent i0 = preparedIntent(runKey, "b-mu", 0, "tc-0", "post_ledger", JsonMaps.empty(), "fp-0", ReplayPolicy.NEVER, "ek-mu-0", fence.generation(), mcpOrigin);
+        ToolIntent i1 = preparedIntent(runKey, "b-mu", 1, "tc-1", "post_ledger", JsonMaps.empty(), "fp-1", ReplayPolicy.NEVER, "ek-mu-1", fence.generation(), mcpOrigin);
 
         CommitResult step = prepareBatch(store, running, fence, List.of(i0, i1), null,
                 RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS, "b-mu", List.of());
@@ -899,7 +899,7 @@ public abstract class StoreContract {
         CommitResult running = startRunning(store, key, "Origin Audit", runKey, "e-1", "work", fence, "op-orig");
         ToolOrigin mcpOrigin = ToolOrigin.mcp("srv-alpha", "do_work");
         ToolIntent preparedIntent = new ToolIntent(
-                runKey, "b-orig", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
+                runKey, "b-orig", 0, "tc-o", "do_work", JsonMaps.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-orig", ToolIntentState.PREPARED, 0, 5L,
                 null, "auditor", "approved note", T0, mcpOrigin, null);
         CommitResult prep = prepareBatch(store, running, fence, List.of(preparedIntent), null,
@@ -977,7 +977,7 @@ public abstract class StoreContract {
         for (RunKey rk : dueRuns) {
             CommitResult running = startRunning(store, rk.sessionKey(), "due", rk, "e-1", "d", live, "op-d");
             SuspensionBatch batch = openBatch("same-batch", rk, List.of(
-                    pendingItem("same-item", 0, null, new InputRequest("info", null, JsonObject.empty()), now.minusSeconds(1L))));
+                    pendingItem("same-item", 0, null, new InputRequest("info", null, JsonMaps.empty()), now.minusSeconds(1L))));
             prepareBatch(store, running, live, List.of(), batch, RunState.SUSPENDED, ExecutionPhase.PREPARE_TOOLS, "same-batch", List.of());
         }
         List<RunKey> scannedDue = scanPages(
@@ -1084,7 +1084,7 @@ public abstract class StoreContract {
         ExecutionFence fence = liveFence("owner-1", 1L, 300L);
         CommitResult running = startRunning(store, key, "Unknown Cancel", runKey, "e-1", "refund", fence, "op-uc");
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing", "refund_order");
-        ToolIntent intent = preparedIntent(runKey, "b-uc", 0, "tc-uc", "refund_order", JsonObject.empty(), "fp-uc", ReplayPolicy.NEVER, "ek-uc-0", fence.generation(), mcpOrigin);
+        ToolIntent intent = preparedIntent(runKey, "b-uc", 0, "tc-uc", "refund_order", JsonMaps.empty(), "fp-uc", ReplayPolicy.NEVER, "ek-uc-0", fence.generation(), mcpOrigin);
 
         CommitResult step = prepareBatch(store, running, fence, List.of(intent), null,
                 RunState.RUNNING, ExecutionPhase.PREPARE_TOOLS, "b-uc", List.of());
@@ -1341,10 +1341,10 @@ public abstract class StoreContract {
                 .filter(event -> eventType.equals(event.eventType()))
                 .toList();
         Assertions.assertEquals(1, events.size());
-        Assertions.assertEquals(opKey, events.getFirst().payload().getString("operationKey"));
-        Assertions.assertEquals(actor, events.getFirst().payload().getString("actor"));
-        Assertions.assertEquals(reason, events.getFirst().payload().getString("reason"));
-        Assertions.assertEquals(state.name(), events.getFirst().payload().getString("state"));
+        Assertions.assertEquals(opKey, JsonMaps.getString(events.getFirst().payload(), "operationKey"));
+        Assertions.assertEquals(actor, JsonMaps.getString(events.getFirst().payload(), "actor"));
+        Assertions.assertEquals(reason, JsonMaps.getString(events.getFirst().payload(), "reason"));
+        Assertions.assertEquals(state.name(), JsonMaps.getString(events.getFirst().payload(), "state"));
     }
 
     private SessionKey createCompletedParentChild(

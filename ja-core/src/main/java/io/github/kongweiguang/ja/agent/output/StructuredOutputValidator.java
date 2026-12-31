@@ -5,10 +5,10 @@ import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -91,7 +91,7 @@ public final class StructuredOutputValidator {
         if (contract == null) {
             throw JaException.invalidArgument("contract is required");
         }
-        JsonObject jsonObject;
+        Map<String, Object> jsonObject;
         try {
             jsonObject = decoder.parseStrictObject(rawJson);
         } catch (StructuredOutputParseException error) {

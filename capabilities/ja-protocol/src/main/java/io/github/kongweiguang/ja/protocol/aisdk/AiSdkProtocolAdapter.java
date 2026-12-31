@@ -4,10 +4,8 @@ package io.github.kongweiguang.ja.protocol.aisdk;
 import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -125,7 +123,7 @@ public final class AiSdkProtocolAdapter implements ProtocolAdapter {
         ProtocolJournalSupport.requireCompletedResult(result);
         ProtocolResponseOptions effective =
                 options == null ? ProtocolResponseOptions.defaults() : options;
-        List<JsonValue> parts = new ArrayList<>();
+        List<Object> parts = new ArrayList<>();
         AssistantMessage message = result.finalMessage();
         if (message != null) {
             for (ContentBlock block : message.content()) {
@@ -134,17 +132,17 @@ public final class AiSdkProtocolAdapter implements ProtocolAdapter {
                         if (effective.includeReasoning()
                                 && !thinking.redacted()
                                 && !thinking.thinking().isEmpty()) {
-                            parts.add(JsonObject.builder()
+                            parts.add(JsonMaps.builder()
                                     .put("type", "reasoning")
                                     .put("text", thinking.thinking())
                                     .build());
                         }
                     }
-                    case TextContent text -> parts.add(JsonObject.builder()
+                    case TextContent text -> parts.add(JsonMaps.builder()
                             .put("type", "text")
                             .put("text", text.text())
                             .build());
-                    case ToolCall toolCall -> parts.add(JsonObject.builder()
+                    case ToolCall toolCall -> parts.add(JsonMaps.builder()
                             .put("type", "tool-invocation")
                             .put("toolCallId", toolCall.id())
                             .put("toolName", toolCall.name())
@@ -156,14 +154,14 @@ public final class AiSdkProtocolAdapter implements ProtocolAdapter {
                 }
             }
         } else if (result.value() != null) {
-            parts.add(JsonObject.builder()
+            parts.add(JsonMaps.builder()
                     .put("type", "text")
                     .put("text", String.valueOf(result.value()))
                     .build());
         }
 
         String finishReason = message == null ? "stop" : mapStopReason(message.stopReason());
-        JsonObject.Builder metadata = JsonObject.builder();
+        JsonMaps.Builder metadata = JsonMaps.builder();
         String modelId = effective.modelId();
         if ((modelId == null || modelId.isBlank()) && message != null) {
             modelId = message.model();
@@ -175,9 +173,9 @@ public final class AiSdkProtocolAdapter implements ProtocolAdapter {
             metadata.put("usage", usageToJson(result.usage()));
         }
 
-        JsonObject root = JsonObject.builder()
+        Map<String, Object> root = JsonMaps.builder()
                 .put("messageId", "msg_" + result.runId())
-                .put("parts", JsonArray.of(parts))
+                .put("parts", parts)
                 .put("finishReason", finishReason)
                 .put("metadata", metadata.build())
                 .build();
@@ -188,7 +186,7 @@ public final class AiSdkProtocolAdapter implements ProtocolAdapter {
     @Override
     public String encodeError(Throwable error) {
         ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
-        JsonObject root = JsonObject.builder()
+        Map<String, Object> root = JsonMaps.builder()
                 .put("type", "error")
                 .put("errorText", payload.message())
                 .build();
@@ -211,12 +209,12 @@ public final class AiSdkProtocolAdapter implements ProtocolAdapter {
     }
 
     /** Encodes Ja token usage into the AI SDK metadata usage shape with overflow-safe totals. */
-    static JsonObject usageToJson(Usage usage) {
+    static Map<String, Object> usageToJson(Usage usage) {
         Usage effective = usage == null ? Usage.ZERO : usage;
         long total = effective.totalTokens() > 0L
                 ? effective.totalTokens()
                 : Math.addExact(effective.inputTokens(), effective.outputTokens());
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("inputTokens", effective.inputTokens())
                 .put("outputTokens", effective.outputTokens())
                 .put("totalTokens", total)

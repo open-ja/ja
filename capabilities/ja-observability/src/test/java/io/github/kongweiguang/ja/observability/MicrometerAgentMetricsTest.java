@@ -30,7 +30,7 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.observability.micrometer.MicrometerAgentMetrics;
@@ -106,7 +106,7 @@ class MicrometerAgentMetricsTest {
                 null));
 
         feed(subscriber, new AgentEvent.ToolExecutionStart(
-                RUN_KEY, "call-1", "query_orders", "exec-1", 0, JsonObject.empty()));
+                RUN_KEY, "call-1", "query_orders", "exec-1", 0, JsonMaps.empty()));
         clock.advanceNanos(Duration.ofMillis(12).toNanos());
         feed(subscriber, new AgentEvent.ToolExecutionEnd(
                 RUN_KEY, "call-1", "query_orders", "exec-1", ToolResult.text("ok")));

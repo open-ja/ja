@@ -7,10 +7,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
@@ -65,7 +63,7 @@ public final class AiSdkRequestConverter {
         if (json == null || json.isBlank()) {
             throw JaException.invalidArgument("AI SDK chat request body cannot be blank");
         }
-        JsonObject root;
+        Map<String, Object> root;
         try {
             root = codec.parseObject(json);
         } catch (JaException error) {
@@ -78,13 +76,13 @@ public final class AiSdkRequestConverter {
         return parse(root);
     }
 
-    /** Validates and converts a parsed {@link JsonObject} into an immutable {@link AiSdkChatRequest}. */
-    public AiSdkChatRequest parse(JsonObject root) {
+    /** Validates and converts a parsed JSON object map into an immutable {@link AiSdkChatRequest}. */
+    public AiSdkChatRequest parse(Map<String, Object> root) {
         Objects.requireNonNull(root, "root");
-        String id = root.getString("id");
-        String trigger = root.getString("trigger");
-        JsonObject metadata = root.getObject("metadata");
-        List<AiSdkChatRequest.UiMessage> messages = parseMessages(root.getArray("messages"));
+        String id = JsonMaps.getString(root, "id");
+        String trigger = JsonMaps.getString(root, "trigger");
+        Map<String, Object> metadata = JsonMaps.getObject(root, "metadata");
+        List<AiSdkChatRequest.UiMessage> messages = parseMessages(JsonMaps.getList(root, "messages"));
         return new AiSdkChatRequest(id, messages, trigger, metadata);
     }
 
@@ -131,57 +129,60 @@ public final class AiSdkRequestConverter {
     }
 
     /** Parses the {@code messages} array into typed {@link AiSdkChatRequest.UiMessage} entries. */
-    private static List<AiSdkChatRequest.UiMessage> parseMessages(JsonArray array) {
+    private static List<AiSdkChatRequest.UiMessage> parseMessages(List<Object> array) {
         if (array == null) {
             return List.of();
         }
         List<AiSdkChatRequest.UiMessage> result = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument("messages[" + i + "] must be a JSON object");
-            }
-            String role = obj.getString("role");
+            Map<String, Object> obj = asObject(array.get(i), "messages[" + i + "] must be a JSON object");
+            String role = JsonMaps.getString(obj, "role");
             if (role == null || role.isBlank()) {
                 throw JaException.invalidArgument("messages[" + i + "].role must not be blank");
             }
-            List<AiSdkChatRequest.UiPart> parts = parseParts(obj.getArray("parts"), i);
-            String content = obj.getString("content");
-            result.add(new AiSdkChatRequest.UiMessage(obj.getString("id"), role, parts, content));
+            List<AiSdkChatRequest.UiPart> parts = parseParts(JsonMaps.getList(obj, "parts"), i);
+            String content = JsonMaps.getString(obj, "content");
+            result.add(new AiSdkChatRequest.UiMessage(JsonMaps.getString(obj, "id"), role, parts, content));
         }
         return result;
     }
 
     /** Parses one message's {@code parts} array into typed {@link AiSdkChatRequest.UiPart} entries. */
-    private static List<AiSdkChatRequest.UiPart> parseParts(JsonArray array, int messageIndex) {
+    private static List<AiSdkChatRequest.UiPart> parseParts(List<Object> array, int messageIndex) {
         if (array == null) {
             return List.of();
         }
         List<AiSdkChatRequest.UiPart> parts = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument(
-                        "messages[" + messageIndex + "].parts[" + i + "] must be a JSON object");
-            }
-            String type = obj.getString("type");
+            Map<String, Object> obj = asObject(
+                    array.get(i),
+                    "messages[" + messageIndex + "].parts[" + i + "] must be a JSON object");
+            String type = JsonMaps.getString(obj, "type");
             if (type == null || type.isBlank()) {
                 throw JaException.invalidArgument(
                         "messages[" + messageIndex + "].parts[" + i + "].type must not be blank");
             }
-            String mediaType = obj.getString("mediaType");
+            String mediaType = JsonMaps.getString(obj, "mediaType");
             if (mediaType == null) {
-                mediaType = obj.getString("mimeType");
+                mediaType = JsonMaps.getString(obj, "mimeType");
             }
             parts.add(new AiSdkChatRequest.UiPart(
                     type,
-                    obj.getString("text"),
-                    obj.getString("url"),
+                    JsonMaps.getString(obj, "text"),
+                    JsonMaps.getString(obj, "url"),
                     mediaType,
-                    obj.getString("filename"),
+                    JsonMaps.getString(obj, "filename"),
                     obj));
         }
         return parts;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asObject(Object item, String errorMessage) {
+        if (item instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        throw JaException.invalidArgument(errorMessage);
     }
 
     /**

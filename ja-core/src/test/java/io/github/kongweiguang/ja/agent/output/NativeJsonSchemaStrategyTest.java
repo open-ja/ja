@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -25,6 +25,7 @@ import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -66,7 +67,7 @@ class NativeJsonSchemaStrategyTest {
     void prepareAttachesStrictSanitizedResponseFormatAndPreservesRequest() {
         ToolDefinition search = new ToolDefinition("search", "Search orders", schemaWithTitle());
         CompletionRequest request = request(List.of(search));
-        OutputContract<JsonObject> contract = OutputContracts.json("order.v1.report", schemaWithTitle());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("order.v1.report", schemaWithTitle());
 
         CompletionRequest prepared = strategy.prepare(
                 request, contract, new OutputAttempt(0, false, List.of()));
@@ -91,7 +92,7 @@ class NativeJsonSchemaStrategyTest {
     void finalOnlyClearsToolsAndAppendsBoundedCorrectionDiagnostics() {
         CompletionRequest request = request(List.of(
                 new ToolDefinition("search", "Search orders", schemaWithTitle())));
-        OutputContract<JsonObject> contract = OutputContracts.json("order.v1.report", schemaWithTitle());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("order.v1.report", schemaWithTitle());
         OutputViolation violation = new OutputViolation(
                 "/title", "required", "Required property is missing.");
         OutputAttempt attempt = new OutputAttempt(1, true, List.of(violation));
@@ -120,8 +121,8 @@ class NativeJsonSchemaStrategyTest {
     /** Verifies extraction keeps business calls, exact JSON trimming without fence repair, and empty errors. */
     @Test
     void extractBusinessToolsExactJsonAndEmptyOutput() {
-        OutputContract<JsonObject> contract = OutputContracts.json("order.v1.report", schemaWithTitle());
-        ToolCall businessCall = ToolCall.of("call-1", "search", JsonObject.empty());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("order.v1.report", schemaWithTitle());
+        ToolCall businessCall = ToolCall.of("call-1", "search", Map.of());
         AssistantMessage business = assistant(
                 new TextContent("{\"title\":\"ignored\"}", null), businessCall);
         OutputCandidate businessCandidate = strategy.extract(business, contract);
@@ -189,14 +190,11 @@ class NativeJsonSchemaStrategyTest {
     }
 
     /** Returns a minimal closed object schema with one string property. */
-    private static JsonObject schemaWithTitle() {
-        return JsonObject.builder()
+    private static Map<String, Object> schemaWithTitle() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                        new io.github.kongweiguang.ja.ai.json.JsonString("title")))
+                .put("properties", JsonMaps.of("title", JsonMaps.of("type", "string")))
+                .put("required", List.of("title"))
                 .put("additionalProperties", false)
                 .build();
     }

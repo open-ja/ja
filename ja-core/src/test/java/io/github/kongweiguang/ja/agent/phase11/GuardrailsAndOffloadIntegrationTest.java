@@ -30,7 +30,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
@@ -39,6 +39,7 @@ import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -114,7 +115,7 @@ class GuardrailsAndOffloadIntegrationTest {
     @Test
     void inputGuardrailAppliesToSteerAndFollowUp() throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-steer-1", "hold_tool", JsonObject.empty());
+        provider.enqueueToolCall("call-steer-1", "hold_tool", Map.of());
         provider.enqueueText("after-steer");
 
         CountDownLatch entered = new CountDownLatch(1);
@@ -280,10 +281,10 @@ class GuardrailsAndOffloadIntegrationTest {
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text(buildLogLines(200))));
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-big", "dump_logs", JsonObject.empty());
+        provider.enqueueToolCall("call-big", "dump_logs", Map.of());
         provider.enqueue((req, cancel) -> {
             String outputId = extractOutputId(req.messages());
-            JsonObject readArgs = JsonObject.builder()
+            Map<String, Object> readArgs = JsonMaps.builder()
                     .put("outputId", outputId)
                     .put("startLine", 100)
                     .put("maxLines", 5)
@@ -335,7 +336,7 @@ class GuardrailsAndOffloadIntegrationTest {
                     ToolUpdateSink.noop());
             ToolResult denied = readTool.execute(
                             otherCtx,
-                            JsonObject.builder().put("outputId", outputId).build(),
+                            JsonMaps.of("outputId", outputId),
                             CancellationToken.none(),
                             ToolUpdateSink.noop())
                     .toCompletableFuture()

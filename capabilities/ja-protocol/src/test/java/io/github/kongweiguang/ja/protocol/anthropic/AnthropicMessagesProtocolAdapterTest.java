@@ -36,9 +36,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
@@ -269,7 +268,7 @@ class AnthropicMessagesProtocolAdapterTest {
     void encodesNonStreamingMessageResponse() {
         AnthropicMessagesProtocolAdapter adapter = new AnthropicMessagesProtocolAdapter(CODEC);
         RunKey runKey = RunKey.of(SessionKey.of("sess-1"), "run-100");
-        ToolCall call = ToolCall.of("toolu_1", "get_weather", JsonObject.builder().put("city", "Tokyo").build());
+        ToolCall call = ToolCall.of("toolu_1", "get_weather", JsonMaps.of("city", "Tokyo"));
         Usage usage = new Usage(80L, 25L, 12L, 8L, 0L, 105L);
         AssistantMessage message = new AssistantMessage(
                 List.of(
@@ -298,51 +297,51 @@ class AnthropicMessagesProtocolAdapterTest {
                 "completed");
 
         String encoded = adapter.encodeResponse(result, ProtocolResponseOptions.defaults());
-        JsonObject root = CODEC.parseObject(encoded);
-        assertEquals("msg_run-100", root.getString("id"));
-        assertEquals("message", root.getString("type"));
-        assertEquals("assistant", root.getString("role"));
-        assertEquals("claude-sonnet-4-20250514", root.getString("model"));
-        assertEquals("tool_use", root.getString("stop_reason"));
-        assertNull(root.getString("stop_sequence"));
+        Map<String, Object> root = CODEC.parseObject(encoded);
+        assertEquals("msg_run-100", JsonMaps.getString(root, "id"));
+        assertEquals("message", JsonMaps.getString(root, "type"));
+        assertEquals("assistant", JsonMaps.getString(root, "role"));
+        assertEquals("claude-sonnet-4-20250514", JsonMaps.getString(root, "model"));
+        assertEquals("tool_use", JsonMaps.getString(root, "stop_reason"));
+        assertNull(JsonMaps.getString(root, "stop_sequence"));
 
-        JsonArray content = root.getArray("content");
+        List<Object> content = JsonMaps.getList(root, "content");
         assertEquals(3, content.size());
-        JsonObject thinkingBlock = assertInstanceOf(JsonObject.class, content.get(0));
-        assertEquals("thinking", thinkingBlock.getString("type"));
-        assertEquals("Need weather", thinkingBlock.getString("thinking"));
-        assertEquals("sig-9", thinkingBlock.getString("signature"));
+        Map<String, Object> thinkingBlock = asMap(content.get(0));
+        assertEquals("thinking", JsonMaps.getString(thinkingBlock, "type"));
+        assertEquals("Need weather", JsonMaps.getString(thinkingBlock, "thinking"));
+        assertEquals("sig-9", JsonMaps.getString(thinkingBlock, "signature"));
 
-        JsonObject textBlock = assertInstanceOf(JsonObject.class, content.get(1));
-        assertEquals("text", textBlock.getString("type"));
-        assertEquals("Checking Tokyo", textBlock.getString("text"));
+        Map<String, Object> textBlock = asMap(content.get(1));
+        assertEquals("text", JsonMaps.getString(textBlock, "type"));
+        assertEquals("Checking Tokyo", JsonMaps.getString(textBlock, "text"));
 
-        JsonObject toolBlock = assertInstanceOf(JsonObject.class, content.get(2));
-        assertEquals("tool_use", toolBlock.getString("type"));
-        assertEquals("toolu_1", toolBlock.getString("id"));
-        assertEquals("get_weather", toolBlock.getString("name"));
-        assertEquals("Tokyo", toolBlock.getObject("input").getString("city"));
+        Map<String, Object> toolBlock = asMap(content.get(2));
+        assertEquals("tool_use", JsonMaps.getString(toolBlock, "type"));
+        assertEquals("toolu_1", JsonMaps.getString(toolBlock, "id"));
+        assertEquals("get_weather", JsonMaps.getString(toolBlock, "name"));
+        assertEquals("Tokyo", JsonMaps.getString(JsonMaps.getObject(toolBlock, "input"), "city"));
 
-        JsonObject wireUsage = root.getObject("usage");
-        assertEquals(80, wireUsage.getInt("input_tokens"));
-        assertEquals(8, wireUsage.getInt("cache_creation_input_tokens"));
-        assertEquals(12, wireUsage.getInt("cache_read_input_tokens"));
-        assertEquals(25, wireUsage.getInt("output_tokens"));
+        Map<String, Object> wireUsage = JsonMaps.getObject(root, "usage");
+        assertEquals(80, JsonMaps.getInt(wireUsage, "input_tokens"));
+        assertEquals(8, JsonMaps.getInt(wireUsage, "cache_creation_input_tokens"));
+        assertEquals(12, JsonMaps.getInt(wireUsage, "cache_read_input_tokens"));
+        assertEquals(25, JsonMaps.getInt(wireUsage, "output_tokens"));
     }
 
     /** Verifies error encoding maps status categories and redacts leaked credentials. */
     @Test
     void encodesRedactedAnthropicError() {
         AnthropicMessagesProtocolAdapter adapter = new AnthropicMessagesProtocolAdapter(CODEC);
-        JsonObject rateLimited = CODEC.parseObject(
+        Map<String, Object> rateLimited = CODEC.parseObject(
                 adapter.encodeError(JaException.rateLimited("Too fast with sk-secret12345", 429, null)));
-        assertEquals("error", rateLimited.getString("type"));
-        assertEquals("rate_limit_error", rateLimited.getObject("error").getString("type"));
-        assertFalse(rateLimited.getObject("error").getString("message").contains("sk-secret12345"));
+        assertEquals("error", JsonMaps.getString(rateLimited, "type"));
+        assertEquals("rate_limit_error", JsonMaps.getString(JsonMaps.getObject(rateLimited, "error"), "type"));
+        assertFalse(JsonMaps.getString(JsonMaps.getObject(rateLimited, "error"), "message").contains("sk-secret12345"));
 
-        JsonObject invalid = CODEC.parseObject(
+        Map<String, Object> invalid = CODEC.parseObject(
                 adapter.encodeError(JaException.invalidArgument("bad field")));
-        assertEquals("invalid_request_error", invalid.getObject("error").getString("type"));
+        assertEquals("invalid_request_error", JsonMaps.getString(JsonMaps.getObject(invalid, "error"), "type"));
     }
 
     /** Verifies heartbeat uses named {@code ping}, never emits {@code [DONE]}, and honors includeReasoning=false. */
@@ -412,7 +411,7 @@ class AnthropicMessagesProtocolAdapterTest {
         ToolCall weatherCall = ToolCall.of(
                 "toolu_weather_1",
                 "weather",
-                JsonObject.builder().put("city", "Paris").put("unit", "c").build());
+                JsonMaps.of("city", "Paris", "unit", "c"));
         Usage usage = new Usage(120L, 45L, 30L, 15L, 0L, 165L);
         ThinkingContent signedThinking = new ThinkingContent("Plan step", "sig-ant-1", false);
         AssistantMessage partialWithSignature = new AssistantMessage(
@@ -548,8 +547,8 @@ class AnthropicMessagesProtocolAdapterTest {
             ToolCall decodedCall = decoded.toolCalls().get(0);
             assertEquals("toolu_weather_1", decodedCall.id());
             assertEquals("weather", decodedCall.name());
-            assertEquals("Paris", decodedCall.arguments().getString("city"));
-            assertEquals("c", decodedCall.arguments().getString("unit"));
+            assertEquals("Paris", JsonMaps.getString(decodedCall.arguments(), "city"));
+            assertEquals("c", JsonMaps.getString(decodedCall.arguments(), "unit"));
             assertEquals(StopReason.TOOL_USE, decoded.stopReason());
             assertEquals(120L, decoded.usage().inputTokens());
             assertEquals(45L, decoded.usage().outputTokens());
@@ -581,7 +580,7 @@ class AnthropicMessagesProtocolAdapterTest {
                 runKey, "a1", new AssistantMessageEvent.ToolCallStart(0, "toolu_1", "lookup", partial))), 2L));
         frames.addAll(session.onLiveEvent(live(runKey, 4L, new AgentEvent.MessageDelta(
                 runKey, "a1", new AssistantMessageEvent.ToolCallEnd(
-                        0, ToolCall.of("toolu_1", "lookup", JsonObject.empty()), partial))), 2L));
+                        0, ToolCall.of("toolu_1", "lookup", JsonMaps.empty()), partial))), 2L));
         frames.addAll(session.onLiveEvent(live(runKey, 5L, new AgentEvent.ModelCallEnded(
                 runKey, 0, "a1", model, "turn", new Usage(10, 5, 0, 0, 0, 15),
                 Duration.ofMillis(10), "tool_use", null)), 3L));
@@ -596,13 +595,13 @@ class AnthropicMessagesProtocolAdapterTest {
 
         assertEquals("message_start", frames.get(0).event());
         assertEquals("claude-3-7-sonnet",
-                CODEC.parseObject(frames.get(0).data()).getObject("message").getString("model"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(frames.get(0).data()), "message"), "model"));
         WireFrame msgDeltaFrame = frames.stream()
                 .filter(f -> "message_delta".equals(f.event())).findFirst().orElseThrow();
-        JsonObject msgDelta = CODEC.parseObject(msgDeltaFrame.data());
-        assertEquals("end_turn", msgDelta.getObject("delta").getString("stop_reason"));
-        assertEquals(30, msgDelta.getObject("usage").getInt("input_tokens"));
-        assertEquals(20, msgDelta.getObject("usage").getInt("output_tokens"));
+        Map<String, Object> msgDelta = CODEC.parseObject(msgDeltaFrame.data());
+        assertEquals("end_turn", JsonMaps.getString(JsonMaps.getObject(msgDelta, "delta"), "stop_reason"));
+        assertEquals(30, JsonMaps.getInt(JsonMaps.getObject(msgDelta, "usage"), "input_tokens"));
+        assertEquals(20, JsonMaps.getInt(JsonMaps.getObject(msgDelta, "usage"), "output_tokens"));
 
         // 2. Journal replay hydration via WireHistoryLookup including redacted_thinking + StoredRun usage.
         Usage totalUsage = new Usage(40, 25, 0, 0, 0, 65);
@@ -637,10 +636,10 @@ class AnthropicMessagesProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), lookup));
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replaySession.onReplayedJournal(
-                new JournalEvent(runKey, 1L, "message.end", "e2", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 1L, "message.end", "e2", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replaySession.onReplayedJournal(
                 new JournalEvent(runKey, 2L, "run.completed", null,
-                        JsonObject.builder().put("terminalState", "COMPLETED").build(), Instant.now()), 1L));
+                        JsonMaps.of("terminalState", "COMPLETED"), Instant.now()), 1L));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("\"type\":\"redacted_thinking\"")
                 && f.data().contains("opaque-redacted-blob")));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("Hydrated text")));
@@ -657,16 +656,16 @@ class AnthropicMessagesProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START));
         List<WireFrame> failFrames = flatFailSession.onReplayedJournal(
                 new JournalEvent(runKey, 1L, "run.failed", null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("errorCode", JaErrorCode.RATE_LIMITED.code())
                                 .put("errorMessage", "Quota exceeded")
                                 .build(),
                         Instant.now()), 1L);
         assertEquals("error", failFrames.get(0).event());
         assertEquals("rate_limit_error",
-                CODEC.parseObject(failFrames.get(0).data()).getObject("error").getString("type"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(failFrames.get(0).data()), "error"), "type"));
         assertEquals("Quota exceeded",
-                CODEC.parseObject(failFrames.get(0).data()).getObject("error").getString("message"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(failFrames.get(0).data()), "error"), "message"));
 
         // 4. Non-streaming encodeResponse throws failure for FAILED runs.
         AgentResult<String> failedResult = new AgentResult<>(
@@ -736,14 +735,14 @@ class AnthropicMessagesProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), resumedLookup));
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 1L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b-1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 2L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 2L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 3L, "message.end", "e-final", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 3L, "message.end", "e-final", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 4L, "run.completed", null, JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 4L, "run.completed", null, JsonMaps.empty(), Instant.now()), 1L));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("Anthropic resumed final")));
         assertEquals("message_stop", replayed.getLast().event());
 
@@ -755,17 +754,17 @@ class AnthropicMessagesProtocolAdapterTest {
         assertEquals(List.of("message_start", "message_delta", "message_stop"),
                 pausedFrames.stream().map(WireFrame::event).toList());
         assertEquals("end_turn",
-                CODEC.parseObject(pausedFrames.get(1).data()).getObject("delta").getString("stop_reason"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(pausedFrames.get(1).data()), "delta"), "stop_reason"));
 
         // M2: replayed run.paused emits end_turn when run is still paused.
         WireTranslationSession replayPause = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START));
         List<WireFrame> replayedPaused = replayPause.onReplayedJournal(
-                new JournalEvent(runKey, 1L, "run.paused", null, JsonObject.empty(), Instant.now()), 1L);
+                new JournalEvent(runKey, 1L, "run.paused", null, JsonMaps.empty(), Instant.now()), 1L);
         assertEquals(List.of("message_start", "message_delta", "message_stop"),
                 replayedPaused.stream().map(WireFrame::event).toList());
         assertEquals("end_turn",
-                CODEC.parseObject(replayedPaused.get(1).data()).getObject("delta").getString("stop_reason"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(replayedPaused.get(1).data()), "delta"), "stop_reason"));
 
         // 3. M3: stale latestStopReason=LENGTH resets on DraftReset so retry emits end_turn.
         WireTranslationSession resetSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -784,7 +783,7 @@ class AnthropicMessagesProtocolAdapterTest {
         WireFrame deltaFrame = resetFrames.stream()
                 .filter(f -> "message_delta".equals(f.event())).findFirst().orElseThrow();
         assertEquals("end_turn",
-                CODEC.parseObject(deltaFrame.data()).getObject("delta").getString("stop_reason"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(deltaFrame.data()), "delta"), "stop_reason"));
     }
 
     /** Verifies null/blank request parse returns HTTP 400 and multi-wait/cross-wait replay + live race guards. */
@@ -803,7 +802,7 @@ class AnthropicMessagesProtocolAdapterTest {
         SuspensionBatch batch2 = new SuspensionBatch(
                 "b2", runKey, 2L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-2", 0, "int-2",
-                        new ApprovalRequest("tc-2", "deploy", JsonObject.empty(), "Approve"),
+                        new ApprovalRequest("tc-2", "deploy", JsonMaps.empty(), "Approve"),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         StoredRun suspendedRun = new StoredRun(
@@ -838,24 +837,24 @@ class AnthropicMessagesProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), multiWaitLookup));
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 1L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 2L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 3L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 3L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 4L, "run.paused", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 4L, "run.paused", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 5L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L).isEmpty());
         List<WireFrame> terminal = replay.onReplayedJournal(
                 new JournalEvent(runKey, 6L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L);
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L);
         assertEquals(List.of("message_start", "message_delta", "message_stop"),
                 terminal.stream().map(WireFrame::event).toList());
         assertEquals("tool_use",
-                CODEC.parseObject(terminal.get(1).data()).getObject("delta").getString("stop_reason"));
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(terminal.get(1).data()), "delta"), "stop_reason"));
 
         // Live race guard: stale RunSuspended(b1) / RunPaused must NOT terminate stream.
         WireTranslationSession liveRace = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -867,6 +866,11 @@ class AnthropicMessagesProtocolAdapterTest {
         List<WireFrame> liveB2 = liveRace.onLiveEvent(
                 live(runKey, 3L, new AgentEvent.RunSuspended(runKey, "b2", 1)), 6L);
         assertEquals("message_stop", liveB2.getLast().event());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return assertInstanceOf(Map.class, value);
     }
 
     /** Wraps one {@link AgentEvent} into a live envelope for session unit tests. */

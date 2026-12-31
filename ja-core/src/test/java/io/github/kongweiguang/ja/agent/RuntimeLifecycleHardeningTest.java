@@ -134,7 +134,7 @@ import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
@@ -350,13 +350,10 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = new OutputContract<>(
                 "summary-v1",
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -369,7 +366,7 @@ class RuntimeLifecycleHardeningTest {
                 .enqueueToolCall(
                         "call-out",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("answer", "ok").build())
+                        JsonMaps.of("answer", "ok"))
                 .enqueueText("done");
         ProviderRegistry registry = new ProviderRegistry().register(provider);
 
@@ -488,7 +485,7 @@ class RuntimeLifecycleHardeningTest {
                 CancellationToken.none(), ToolUpdateSink.noop());
         ToolResult result = tool.execute(
                 ctx,
-                JsonObject.builder().put("childRunId", childKey.runId()).put("reason", "no longer needed").build(),
+                JsonMaps.of("childRunId", childKey.runId(), "reason", "no longer needed"),
                 CancellationToken.none(),
                 ToolUpdateSink.noop()).toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertFalse(result.isError());
@@ -662,13 +659,10 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = new OutputContract<>(
                 "sum-rec",
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -700,7 +694,7 @@ class RuntimeLifecycleHardeningTest {
                 rk, RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN, 1L, null,
                 finalEntry.id(), finalEntry.id(), snap, RunAccounting.ZERO,
                 contract.id(), contract.fingerprint(), null, null, 0, null, null,
-                JsonObject.builder().put("answer", "42").build(), T0, T0, T0);
+                JsonMaps.of("answer", "42"), T0, T0, T0);
         store.commit(new RunCommit.FinishRun(
                 rk, 0L, null, fence, EntryBatch.single(finalEntry), terminal, null, null,
                 terminal.terminalResultJson(), List.of()));
@@ -966,7 +960,7 @@ class RuntimeLifecycleHardeningTest {
                     sk1, h1.version(), h1.tipEntryId(), EntryBatch.of(List.of()),
                     run1, cp1, "op-c1", "fp-c1", fence1, List.of()));
             ToolIntent i1 = new ToolIntent(
-                    rk1, batch1, 0, "tc-1", "pay", JsonObject.builder().build(),
+                    rk1, batch1, 0, "tc-1", "pay", Map.of(),
                     "tfp-1", ReplayPolicy.NEVER, "ek-1", ToolIntentState.PREPARED,
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cp1b = new RunCheckpoint(
@@ -1021,11 +1015,11 @@ class RuntimeLifecycleHardeningTest {
                     sk2, h2.version(), h2.tipEntryId(), EntryBatch.of(List.of()),
                     run2, cp2, "op-s2", "fp-s2", fence2, List.of()));
             ToolIntent ia = new ToolIntent(
-                    rk2, batch2, 0, "tc-a", "pay-a", JsonObject.builder().build(),
+                    rk2, batch2, 0, "tc-a", "pay-a", Map.of(),
                     "tfp-a", ReplayPolicy.NEVER, "ek-a", ToolIntentState.PREPARED,
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             ToolIntent ib = new ToolIntent(
-                    rk2, batch2, 1, "tc-b", "pay-b", JsonObject.builder().build(),
+                    rk2, batch2, 1, "tc-b", "pay-b", Map.of(),
                     "tfp-b", ReplayPolicy.NEVER, "ek-b", ToolIntentState.PREPARED,
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cp2b = new RunCheckpoint(
@@ -1076,7 +1070,7 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "approve_me",
                         "Requires approval",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -1090,7 +1084,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved-ok"));
@@ -1102,13 +1096,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "block_permit",
                         "Holds the sole permit",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 blockerEntered.countDown();
@@ -1142,13 +1136,13 @@ class RuntimeLifecycleHardeningTest {
                     if (hasToolResult) {
                         step.enqueueText("run-a-done");
                     } else {
-                        step.enqueueToolCall("call-a", "approve_me", JsonObject.builder().build());
+                        step.enqueueToolCall("call-a", "approve_me", Map.of());
                     }
                 } else {
                     if (hasToolResult) {
                         step.enqueueText("run-b-done");
                     } else {
-                        step.enqueueToolCall("call-b", "block_permit", JsonObject.builder().build());
+                        step.enqueueToolCall("call-b", "block_permit", Map.of());
                     }
                 }
                 return step.stream(request, cancellation, sink);
@@ -1209,13 +1203,10 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = new OutputContract<>(
                 "sum-default",
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -1297,13 +1288,13 @@ class RuntimeLifecycleHardeningTest {
                 m -> List.of(), m -> List.of(), null, null, null, List.of());
         run.onCommittedEvents(List.of(
                 new JournalEvent(rk, 5L, "run.started", null,
-                        JsonObject.builder().build(), T0),
+                        Map.of(), T0),
                 new JournalEvent(rk, 10L, "tool.execution_end", null,
-                        JsonObject.builder().put("toolCallId", "tc-1").build(), T0),
+                        JsonMaps.of("toolCallId", "tc-1"), T0),
                 new JournalEvent(rk, 11L, "tool.execution_end", null,
-                        JsonObject.builder().put("toolCallId", "tc-2").build(), T0),
+                        JsonMaps.of("toolCallId", "tc-2"), T0),
                 new JournalEvent(rk, 12L, "tool.outcome_unknown", null,
-                        JsonObject.builder().put("toolCallId", "tc-3").build(), T0)));
+                        JsonMaps.of("toolCallId", "tc-3"), T0)));
         run.emit(new AgentEvent.ToolExecutionEnd(rk, "tc-2", "t", "ek-2", ToolResult.text("b")));
         run.emit(new AgentEvent.ToolExecutionEnd(rk, "tc-1", "t", "ek-1", ToolResult.text("a")), 21L);
         run.emit(new AgentEvent.ToolOutcomeUnknown(rk, "b1", 0, "tc-3", "t", "ek-3", "unknown"), 22L);
@@ -1445,7 +1436,7 @@ class RuntimeLifecycleHardeningTest {
                     sk, h.version(), h.tipEntryId(), EntryBatch.of(List.of()),
                     run, cp, "op-unk", "fp-unk", fence, List.of()));
             ToolIntent intent = new ToolIntent(
-                    rk, batchId, 0, "tc-u", "pay", JsonObject.builder().build(),
+                    rk, batchId, 0, "tc-u", "pay", Map.of(),
                     "tfp-u", ReplayPolicy.NEVER, "ek-u", ToolIntentState.PREPARED,
                     0, 0L, null, null, null, T0, ToolOrigin.local(), null);
             RunCheckpoint cpB = new RunCheckpoint(
@@ -1503,7 +1494,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "charge_card", "Charges a card", JsonObject.builder().put("type", "object").build());
+                        "charge_card", "Charges a card", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -1514,7 +1505,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 toolCalls.incrementAndGet();
@@ -1531,7 +1522,7 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider scripted = new ScriptedMockProvider()
-                .enqueueToolCall("tc-abort-unknown", "charge_card", JsonObject.empty())
+                .enqueueToolCall("tc-abort-unknown", "charge_card", Map.of())
                 .enqueueText("must-not-run");
         ModelProvider countedProvider = new ModelProvider() {
             @Override
@@ -1674,7 +1665,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "step_once", "Runs one step", JsonObject.builder().put("type", "object").build());
+                        "step_once", "Runs one step", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -1685,7 +1676,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 toolEntered.countDown();
@@ -1703,7 +1694,7 @@ class RuntimeLifecycleHardeningTest {
         };
         CopyOnWriteArrayList<CompletionRequest> requests = new CopyOnWriteArrayList<>();
         ScriptedMockProvider scripted = new ScriptedMockProvider()
-                .enqueueToolCall("tc-step-once", "step_once", JsonObject.empty())
+                .enqueueToolCall("tc-step-once", "step_once", Map.of())
                 .enqueueText("after first steering")
                 .enqueueText("after second steering");
         ModelProvider countedProvider = new ModelProvider() {
@@ -1866,13 +1857,13 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "block_sole", "Blocks sole permit", JsonObject.builder().put("type", "object").build());
+                        "block_sole", "Blocks sole permit", JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 parentEntered.countDown();
@@ -1899,7 +1890,7 @@ class RuntimeLifecycleHardeningTest {
                 if (hasToolResult) {
                     step.enqueueText("parent-done");
                 } else {
-                    step.enqueueToolCall("call-b", "block_sole", JsonObject.builder().build());
+                    step.enqueueToolCall("call-b", "block_sole", Map.of());
                 }
                 return step.stream(request, cancellation, sink);
             }
@@ -1981,7 +1972,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "child_approve", "Needs approval", JsonObject.builder().put("type", "object").build());
+                        "child_approve", "Needs approval", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -1992,7 +1983,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved"));
@@ -2002,13 +1993,13 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "hold_parent", "Holds parent", JsonObject.builder().put("type", "object").build());
+                        "hold_parent", "Holds parent", JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 parentBlocked.countDown();
@@ -2035,9 +2026,9 @@ class RuntimeLifecycleHardeningTest {
                         .reduce("", String::concat);
                 MockModelProvider step = new MockModelProvider();
                 if (joined.contains("child-task")) {
-                    step.enqueueToolCall("tc-ch", "child_approve", JsonObject.builder().build());
+                    step.enqueueToolCall("tc-ch", "child_approve", Map.of());
                 } else {
-                    step.enqueueToolCall("tc-pa", "hold_parent", JsonObject.builder().build());
+                    step.enqueueToolCall("tc-pa", "hold_parent", Map.of());
                 }
                 return step.stream(request, cancellation, sink);
             }
@@ -2219,7 +2210,7 @@ class RuntimeLifecycleHardeningTest {
                     ToolUpdateSink.noop());
             ToolResult toolResult = delegateTool.execute(
                             callCtx,
-                            JsonObject.builder().put("task", "blocked-via-tool").build(),
+                            JsonMaps.of("task", "blocked-via-tool"),
                             CancellationToken.none(),
                             ToolUpdateSink.noop())
                     .toCompletableFuture()
@@ -2261,7 +2252,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "charge_card", "Charges card", JsonObject.builder().put("type", "object").build());
+                        "charge_card", "Charges card", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -2272,7 +2263,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("should-not-run"));
@@ -2288,7 +2279,7 @@ class RuntimeLifecycleHardeningTest {
         ExecutionFence fence = new ExecutionFence("rt-p102", 0L, T0.plusSeconds(60));
         AssistantMessage assistantCall = new AssistantMessage(
                 List.of(new io.github.kongweiguang.ja.ai.model.ToolCall(
-                        "tc-charge", "charge_card", JsonObject.builder().build(), null, null)),
+                        "tc-charge", "charge_card", Map.of(), null, null)),
                 model.api(),
                 model.provider(),
                 model.model(),
@@ -2320,7 +2311,7 @@ class RuntimeLifecycleHardeningTest {
                 .computeToolFingerprint(chargeTool, ApprovalPolicy.defaults());
         ToolIntent prepared = new ToolIntent(
                 runKey, batchId, 0, "tc-charge", "charge_card",
-                JsonObject.builder().build(), fingerprint, ReplayPolicy.NEVER,
+                Map.of(), fingerprint, ReplayPolicy.NEVER,
                 "ek-charge-1", ToolIntentState.PREPARED, 0, 0L, null, null, null, T0, ToolOrigin.local(), null);
         RunCheckpoint cp1 = new RunCheckpoint(
                 runKey, 1L, ExecutionPhase.EXECUTE_TOOLS, 0, "e-asst", "e-asst", batchId, snapshot,
@@ -2411,7 +2402,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "approve_p103", "Approval", JsonObject.builder().put("type", "object").build());
+                        "approve_p103", "Approval", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -2422,7 +2413,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("ok"));
@@ -2438,7 +2429,7 @@ class RuntimeLifecycleHardeningTest {
             public EventStream<AssistantMessageEvent, AssistantMessage> stream(
                     CompletionRequest request, CancellationToken cancellation, ModelEventSink sink) {
                 return new MockModelProvider()
-                        .enqueueToolCall("tc-a103", "approve_p103", JsonObject.builder().build())
+                        .enqueueToolCall("tc-a103", "approve_p103", Map.of())
                         .stream(request, cancellation, sink);
             }
         };
@@ -2690,7 +2681,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "approve_p106", "Approval", JsonObject.builder().put("type", "object").build());
+                        "approve_p106", "Approval", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -2701,7 +2692,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved-ok"));
@@ -2720,7 +2711,7 @@ class RuntimeLifecycleHardeningTest {
                         .anyMatch(ToolResultMessage.class::isInstance);
                 MockModelProvider step = new MockModelProvider();
                 if (!hasToolResult) {
-                    step.enqueueToolCall("tc-a106", "approve_p106", JsonObject.builder().build());
+                    step.enqueueToolCall("tc-a106", "approve_p106", Map.of());
                 } else {
                     step.enqueueText("done-p106");
                 }
@@ -3042,7 +3033,7 @@ class RuntimeLifecycleHardeningTest {
         assertEquals(RunState.RUNNING, crashed1.state());
         assertEquals(JaErrorCode.RUN_ADMISSION_OUTCOME_UNKNOWN.code(), crashed1.errorCode());
         assertTrue(crashed1.accounting().unknownUsagePresent());
-        assertEquals("IN_PROGRESS", crashed1.terminalResultJson().getString("status"));
+        assertEquals("IN_PROGRESS", JsonMaps.getString(crashed1.terminalResultJson(), "status"));
 
         now1.set(T0.plusSeconds(30));
         try (AgentRuntime rt2 = AgentRuntime.builder()
@@ -3062,7 +3053,7 @@ class RuntimeLifecycleHardeningTest {
             assertEquals(RunState.FAILED, recovered1.state());
             assertEquals(JaErrorCode.RUN_ADMISSION_OUTCOME_UNKNOWN.code(), recovered1.errorCode());
             assertTrue(recovered1.accounting().unknownUsagePresent());
-            assertEquals("FAILED", recovered1.terminalResultJson().getString("status"));
+            assertEquals("FAILED", JsonMaps.getString(recovered1.terminalResultJson(), "status"));
 
             CompactionOutcome replay1 = rt2.getSession(sk1).compact(req1);
             assertEquals(CompactionStatus.FAILED, replay1.status());
@@ -3129,7 +3120,7 @@ class RuntimeLifecycleHardeningTest {
             waitForState(baseStore2, crashed2.key(), RunState.CANCELLED);
             StoredRun recovered2 = baseStore2.findRun(crashed2.key()).orElseThrow();
             assertEquals(RunState.CANCELLED, recovered2.state());
-            assertEquals("CANCELLED", recovered2.terminalResultJson().getString("status"));
+            assertEquals("CANCELLED", JsonMaps.getString(recovered2.terminalResultJson(), "status"));
 
             CompactionOutcome replay2 = rt2.getSession(sk2).compact(req2);
             assertEquals(CompactionStatus.CANCELLED, replay2.status());
@@ -3146,13 +3137,13 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "approve_p1f", "Approval", JsonObject.builder().put("type", "object").build());
+                        "approve_p1f", "Approval", JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved"));
@@ -3169,7 +3160,7 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider provider = new ScriptedMockProvider()
-                .enqueueToolCall("tc-p1f", "approve_p1f", JsonObject.empty())
+                .enqueueToolCall("tc-p1f", "approve_p1f", Map.of())
                 .enqueueText("peer-completed");
         List<LiveRunEvent> liveEvents = new CopyOnWriteArrayList<>();
         LiveEventChannel capturingChannel = new LiveEventChannel() {
@@ -3368,15 +3359,12 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
                 "order-summary-v1",
                 OrderSummary.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .put("totalCents", JsonObject.builder().put("type", "integer").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("orderId"),
-                                new io.github.kongweiguang.ja.ai.json.JsonString("totalCents")))
+                        .put("properties", JsonMaps.of(
+                                "orderId", JsonMaps.of("type", "string"),
+                                "totalCents", JsonMaps.of("type", "integer")))
+                        .put("required", List.of("orderId", "totalCents"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -3417,10 +3405,7 @@ class RuntimeLifecycleHardeningTest {
                                         TurnSnapshot.initial(0), RunAccounting.ZERO,
                                         OutputProgress.none(), PendingQueues.empty(), List.of()),
                                 List.of(), List.of())).run();
-                        JsonObject terminalJson = JsonObject.builder()
-                                .put("orderId", "ORD-42")
-                                .put("totalCents", 9900L)
-                                .build();
+                        Map<String, Object> terminalJson = JsonMaps.of("orderId", "ORD-42", "totalCents", 9900L);
                         StoredRun completed = new StoredRun(
                                 child.key(), RunState.COMPLETED, ExecutionPhase.FINALIZE_RUN,
                                 running.revision() + 1L, null, finalEntry.id(), finalEntry.id(),
@@ -3844,7 +3829,7 @@ class RuntimeLifecycleHardeningTest {
             assertEquals(JaErrorCode.BUDGET_EXCEEDED.code(), persisted.errorCode());
             assertEquals(0, persisted.accounting().modelCalls());
             assertEquals(
-                    new io.github.kongweiguang.ja.ai.json.JsonBoolean(true),
+                    Boolean.TRUE,
                     persisted.terminalResultJson().get("deadlineExceeded"));
         }
 
@@ -4049,11 +4034,11 @@ class RuntimeLifecycleHardeningTest {
         RunProfileSnapshot snap = RunProfileSnapshot.fromProfile(
                 profile, "1.0", RunFingerprints.profile(profile), sk);
         ExecutionFence fence = new ExecutionFence("node-a", 0L, T0.plusSeconds(60));
-        JsonObject inProgressMeta = JsonObject.builder()
+        Map<String, Object> inProgressMeta = JsonMaps.builder()
                 .put("kind", "manual_compaction")
                 .put("trigger", "MANUAL")
                 .put("status", "IN_PROGRESS")
-                .putNull("reason")
+                .put("reason", null)
                 .put("deadlineExceeded", false)
                 .build();
         StoredRun initial = new StoredRun(
@@ -4148,7 +4133,7 @@ class RuntimeLifecycleHardeningTest {
             assertEquals(RunState.FAILED, committed.run().state());
             assertEquals(JaErrorCode.EXECUTION_REJECTED.code(), committed.run().errorCode());
             assertEquals(
-                    new io.github.kongweiguang.ja.ai.json.JsonString("manual_compaction"),
+                    "manual_compaction",
                     committed.run().terminalResultJson().get("kind"));
 
             // Replay must return FAILED (not SessionConflictException).
@@ -4364,23 +4349,17 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
                 "unregistered-order-contract",
                 OrderSummary.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .put("totalCents", JsonObject.builder().put("type", "integer").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("orderId"),
-                                new io.github.kongweiguang.ja.ai.json.JsonString("totalCents")))
+                        .put("properties", JsonMaps.of(
+                                "orderId", JsonMaps.of("type", "string"),
+                                "totalCents", JsonMaps.of("type", "integer")))
+                        .put("required", List.of("orderId", "totalCents"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
                 1);
-        JsonObject terminalJson = JsonObject.builder()
-                .put("orderId", "ORD-77")
-                .put("totalCents", 1234L)
-                .build();
+        Map<String, Object> terminalJson = JsonMaps.of("orderId", "ORD-77", "totalCents", 1234L);
         try (AgentRuntime runtime = AgentRuntime.builder()
                 .model(model)
                 .profile(profile)
@@ -4636,7 +4615,7 @@ class RuntimeLifecycleHardeningTest {
                 io.github.kongweiguang.ja.agent.tool.ToolOutcomeUnknownException.class,
                 () -> tool.execute(
                         ctx,
-                        JsonObject.builder().put("task", "run subtask").build(),
+                        JsonMaps.of("task", "run subtask"),
                         CancellationToken.none(),
                         ToolUpdateSink.noop()));
 
@@ -4883,15 +4862,12 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
                 "unregistered-order-w10-p1w902",
                 OrderSummary.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .put("totalCents", JsonObject.builder().put("type", "integer").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("orderId"),
-                                new io.github.kongweiguang.ja.ai.json.JsonString("totalCents")))
+                        .put("properties", JsonMaps.of(
+                                "orderId", JsonMaps.of("type", "string"),
+                                "totalCents", JsonMaps.of("type", "integer")))
+                        .put("required", List.of("orderId", "totalCents"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -4902,13 +4878,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "approve_w10_p1w902",
                         "Approval",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved"));
@@ -4925,15 +4901,12 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider providerA = new ScriptedMockProvider()
-                .enqueueToolCall("tc-w10-p1w902", "approve_w10_p1w902", JsonObject.empty());
+                .enqueueToolCall("tc-w10-p1w902", "approve_w10_p1w902", Map.of());
         ScriptedMockProvider providerB = new ScriptedMockProvider()
                 .enqueueToolCall(
                         "call-order-w10-p1w902",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder()
-                                .put("orderId", "ORD-W10")
-                                .put("totalCents", 4567L)
-                                .build())
+                        JsonMaps.of("orderId", "ORD-W10", "totalCents", 4567L))
                 .enqueueText("order-done");
 
         // Runtime A intentionally does NOT register orderContract globally; Runtime B does.
@@ -5121,7 +5094,7 @@ class RuntimeLifecycleHardeningTest {
                     io.github.kongweiguang.ja.agent.tool.ToolOutcomeUnknownException.class,
                     () -> tool.execute(
                             ctx,
-                            JsonObject.builder().put("task", "ambiguous subtask").build(),
+                            JsonMaps.of("task", "ambiguous subtask"),
                             CancellationToken.none(),
                             ToolUpdateSink.noop()));
         }
@@ -5424,36 +5397,30 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
                 "unregistered-order-w11-p1w1002",
                 OrderSummary.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .put("totalCents", JsonObject.builder().put("type", "integer").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("orderId"),
-                                new io.github.kongweiguang.ja.ai.json.JsonString("totalCents")))
+                        .put("properties", JsonMaps.of(
+                                "orderId", JsonMaps.of("type", "string"),
+                                "totalCents", JsonMaps.of("type", "integer")))
+                        .put("required", List.of("orderId", "totalCents"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
                 1);
-        JsonObject corruptPayload = JsonObject.builder()
-                .put("orderId", 12345)
-                .put("totalCents", "not-an-int")
-                .build();
+        Map<String, Object> corruptPayload = JsonMaps.of("orderId", 12345, "totalCents", "not-an-int");
         AgentTool approveTool = new AgentTool() {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
                         "approve_w11_p1w1002",
                         "Approval",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved"));
@@ -5470,15 +5437,12 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider providerA = new ScriptedMockProvider()
-                .enqueueToolCall("tc-w11-p1w1002", "approve_w11_p1w1002", JsonObject.empty());
+                .enqueueToolCall("tc-w11-p1w1002", "approve_w11_p1w1002", Map.of());
         ScriptedMockProvider providerB = new ScriptedMockProvider()
                 .enqueueToolCall(
                         "call-order-w11-p1w1002",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder()
-                                .put("orderId", "ORD-W11")
-                                .put("totalCents", 999L)
-                                .build())
+                        JsonMaps.of("orderId", "ORD-W11", "totalCents", 999L))
                 .enqueueText("order-done");
 
         AtomicBoolean corruptCompletedRead = new AtomicBoolean();
@@ -5604,15 +5568,12 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
                 "unregistered-order-w12-p1w1101",
                 OrderSummary.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .put("totalCents", JsonObject.builder().put("type", "integer").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("orderId"),
-                                new io.github.kongweiguang.ja.ai.json.JsonString("totalCents")))
+                        .put("properties", JsonMaps.of(
+                                "orderId", JsonMaps.of("type", "string"),
+                                "totalCents", JsonMaps.of("type", "integer")))
+                        .put("required", List.of("orderId", "totalCents"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -5624,13 +5585,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "approve_direct_w12_p1w1101",
                         "Approval direct return",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approved"));
@@ -5653,13 +5614,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "terminate_result_w12_p1w1101",
                         "Terminate result without returnDirect flag",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(
@@ -5681,13 +5642,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "plain_direct_w12_p1w1101",
                         "Unstructured direct return",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("direct-ok"));
@@ -5709,7 +5670,7 @@ class RuntimeLifecycleHardeningTest {
         // Case 3: typed ToolResult.withTerminate(true) fails identically.
         // Case 4: unstructured returnDirect child still completes cleanly in one model call.
         ScriptedMockProvider localScript = new ScriptedMockProvider()
-                .enqueueToolCall("tc-peer-w12", "approve_direct_w12_p1w1101", JsonObject.empty());
+                .enqueueToolCall("tc-peer-w12", "approve_direct_w12_p1w1101", Map.of());
         AtomicInteger localModelCalls = new AtomicInteger();
         ModelProvider providerLocal = new ModelProvider() {
             @Override
@@ -5725,9 +5686,9 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider peerScript = new ScriptedMockProvider()
-                .enqueueToolCall("tc-local-w12", "approve_direct_w12_p1w1101", JsonObject.empty())
-                .enqueueToolCall("tc-term-w12", "terminate_result_w12_p1w1101", JsonObject.empty())
-                .enqueueToolCall("tc-plain-w12", "plain_direct_w12_p1w1101", JsonObject.empty());
+                .enqueueToolCall("tc-local-w12", "approve_direct_w12_p1w1101", Map.of())
+                .enqueueToolCall("tc-term-w12", "terminate_result_w12_p1w1101", Map.of())
+                .enqueueToolCall("tc-plain-w12", "plain_direct_w12_p1w1101", Map.of());
         AtomicInteger peerModelCalls = new AtomicInteger();
         ModelProvider providerPeer = new ModelProvider() {
             @Override
@@ -5882,15 +5843,12 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<OrderSummary> orderContract = new OutputContract<>(
                 "order-w13-p1w1201",
                 OrderSummary.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .put("totalCents", JsonObject.builder().put("type", "integer").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("orderId"),
-                                new io.github.kongweiguang.ja.ai.json.JsonString("totalCents")))
+                        .put("properties", JsonMaps.of(
+                                "orderId", JsonMaps.of("type", "string"),
+                                "totalCents", JsonMaps.of("type", "integer")))
+                        .put("required", List.of("orderId", "totalCents"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -5902,13 +5860,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "plain_direct_w13",
                         "Unstructured direct return",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("direct-ok"));
@@ -5930,13 +5888,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "terminate_result_w13",
                         "Terminate result",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject args,
+                    Map<String, Object> args,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(
@@ -5960,21 +5918,21 @@ class RuntimeLifecycleHardeningTest {
                 .enqueueToolCall(
                         "w13-c1-t0",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("orderId", "ORD-A").put("totalCents", 1000L).build())
-                .enqueueToolCall("w13-c1-t1", "plain_direct_w13", JsonObject.empty())
+                        JsonMaps.of("orderId", "ORD-A", "totalCents", 1000L))
+                .enqueueToolCall("w13-c1-t1", "plain_direct_w13", Map.of())
                 .enqueueToolCall(
                         "w13-c2-t0",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("orderId", "ORD-STEER-A").put("totalCents", 2000L).build())
-                .enqueueToolCall("w13-c2-t1", "terminate_result_w13", JsonObject.empty())
+                        JsonMaps.of("orderId", "ORD-STEER-A", "totalCents", 2000L))
+                .enqueueToolCall("w13-c2-t1", "terminate_result_w13", Map.of())
                 .enqueueToolCall(
                         "w13-c3-t0",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("orderId", "ORD-A").put("totalCents", 1000L).build())
+                        JsonMaps.of("orderId", "ORD-A", "totalCents", 1000L))
                 .enqueueToolCall(
                         "w13-c3-t1",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("orderId", "ORD-B").put("totalCents", 2500L).build());
+                        JsonMaps.of("orderId", "ORD-B", "totalCents", 2500L));
 
         AtomicReference<AgentRuntime> runtimeRef = new AtomicReference<>();
         AtomicInteger scenarioMode = new AtomicInteger(0);
@@ -6058,8 +6016,8 @@ class RuntimeLifecycleHardeningTest {
             StoredRun s3 = store.findRun(c3.childRunKey()).orElseThrow();
             assertEquals(RunState.COMPLETED, s3.state());
             assertNotNull(s3.terminalResultJson());
-            assertEquals("ORD-B", s3.terminalResultJson().getString("orderId"));
-            assertEquals(2500, s3.terminalResultJson().getInt("totalCents"));
+            assertEquals("ORD-B", JsonMaps.getString(s3.terminalResultJson(), "orderId"));
+            assertEquals(2500, JsonMaps.getInt(s3.terminalResultJson(), "totalCents"));
         }
     }
 
@@ -6516,7 +6474,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "deadline_first", "Runs past the run deadline", JsonObject.empty());
+                        "deadline_first", "Runs past the run deadline", Map.of());
             }
 
             @Override
@@ -6527,7 +6485,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 firstCalls.incrementAndGet();
@@ -6542,7 +6500,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "deadline_second", "Must remain undispatched", JsonObject.empty());
+                        "deadline_second", "Must remain undispatched", Map.of());
             }
 
             @Override
@@ -6553,7 +6511,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 secondCalls.incrementAndGet();
@@ -6561,8 +6519,8 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider provider = new ScriptedMockProvider()
-                .enqueueToolCall("tc-deadline-first", "deadline_first", JsonObject.empty())
-                .enqueueToolCall("tc-deadline-second", "deadline_second", JsonObject.empty());
+                .enqueueToolCall("tc-deadline-first", "deadline_first", Map.of())
+                .enqueueToolCall("tc-deadline-second", "deadline_second", Map.of());
 
         try (AgentRuntime runtime = AgentRuntime.builder()
                 .model(ModelRef.mock("m-p1-04-sequential-deadline"))
@@ -6595,7 +6553,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "deadline_slow", "Never completes within the run deadline", JsonObject.empty());
+                        "deadline_slow", "Never completes within the run deadline", Map.of());
             }
 
             @Override
@@ -6606,7 +6564,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 toolCalls.incrementAndGet();
@@ -6615,7 +6573,7 @@ class RuntimeLifecycleHardeningTest {
             }
         };
         ScriptedMockProvider provider = new ScriptedMockProvider()
-                .enqueueToolCall("tc-deadline-slow", "deadline_slow", JsonObject.empty());
+                .enqueueToolCall("tc-deadline-slow", "deadline_slow", Map.of());
 
         try (AgentRuntime runtime = AgentRuntime.builder()
                 .model(ModelRef.mock("m-p1-04-safe-deadline-timeout"))
@@ -6720,13 +6678,10 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = new OutputContract<>(
                 "order_summary",
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -6736,11 +6691,11 @@ class RuntimeLifecycleHardeningTest {
                 .enqueueToolCall(
                         "call-bad",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().build())
+                        Map.of())
                 .enqueueToolCall(
                         "call-ok",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("answer", "fixed").build());
+                        JsonMaps.of("answer", "fixed"));
         ProviderRegistry registry = new ProviderRegistry().register(provider);
         List<LiveRunEvent> liveEvents = new CopyOnWriteArrayList<>();
         LiveEventChannel recordingChannel = new LiveEventChannel() {
@@ -6782,17 +6737,17 @@ class RuntimeLifecycleHardeningTest {
                     .toList();
             assertEquals(1, journalCorrections.size());
             JournalEvent persisted = journalCorrections.get(0);
-            assertEquals(1, persisted.payload().getInt("attempt"));
-            assertEquals(2, persisted.payload().getInt("maxAttempts"));
-            assertEquals(0, persisted.payload().getInt("turnIndex"));
-            assertEquals("order_summary", persisted.payload().getString("contractId"));
-            assertEquals("TOOL_FALLBACK", persisted.payload().getString("strategyUsed"));
+            assertEquals(1, JsonMaps.getInt(persisted.payload(), "attempt"));
+            assertEquals(2, JsonMaps.getInt(persisted.payload(), "maxAttempts"));
+            assertEquals(0, JsonMaps.getInt(persisted.payload(), "turnIndex"));
+            assertEquals("order_summary", JsonMaps.getString(persisted.payload(), "contractId"));
+            assertEquals("TOOL_FALLBACK", JsonMaps.getString(persisted.payload(), "strategyUsed"));
 
             List<JournalEvent> journalCompleted = allJournal.stream()
                     .filter(event -> "run.completed".equals(event.eventType()))
                     .toList();
             assertEquals(1, journalCompleted.size());
-            assertEquals("TOOL_FALLBACK", journalCompleted.get(0).payload().getString("strategyUsed"));
+            assertEquals("TOOL_FALLBACK", JsonMaps.getString(journalCompleted.get(0).payload(), "strategyUsed"));
 
             List<LiveRunEvent> liveCorrections = liveEvents.stream()
                     .filter(live -> live.event() instanceof AgentEvent.OutputCorrectionRequested)
@@ -6810,13 +6765,10 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = new OutputContract<>(
                 "order_summary_direct",
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.TOOL_FALLBACK,
@@ -6826,7 +6778,7 @@ class RuntimeLifecycleHardeningTest {
                 .enqueueToolCall(
                         "call-ok",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("answer", "clean").build());
+                        JsonMaps.of("answer", "clean"));
         ProviderRegistry registry = new ProviderRegistry().register(provider);
         InMemoryAgentStore store = new InMemoryAgentStore();
 
@@ -6856,7 +6808,7 @@ class RuntimeLifecycleHardeningTest {
                     .filter(event -> "run.completed".equals(event.eventType()))
                     .toList();
             assertEquals(1, journalCompleted.size());
-            assertEquals("TOOL_FALLBACK", journalCompleted.get(0).payload().getString("strategyUsed"));
+            assertEquals("TOOL_FALLBACK", JsonMaps.getString(journalCompleted.get(0).payload(), "strategyUsed"));
         }
     }
 
@@ -6877,13 +6829,13 @@ class RuntimeLifecycleHardeningTest {
                 return new ToolDefinition(
                         "hidden_tool",
                         "Hidden by profile allowlist",
-                        JsonObject.builder().put("type", "object").build());
+                        JsonMaps.of("type", "object"));
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("should not execute"));
@@ -6892,13 +6844,10 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = new OutputContract<>(
                 "auto_summary_filtered",
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 OutputStrategyMode.AUTO,
@@ -6959,7 +6908,7 @@ class RuntimeLifecycleHardeningTest {
             assertEquals(1, journalCompleted.size());
             assertEquals(
                     "NATIVE_JSON_SCHEMA",
-                    journalCompleted.get(0).payload().getString("strategyUsed"));
+                    JsonMaps.getString(journalCompleted.get(0).payload(), "strategyUsed"));
         }
     }
 
@@ -6975,7 +6924,7 @@ class RuntimeLifecycleHardeningTest {
         ScriptedMockProvider fallbackResponse = new ScriptedMockProvider().enqueueToolCall(
                 "tc-auto-fallback",
                 ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                JsonObject.builder().put("answer", "fallback-recovered").build());
+                JsonMaps.of("answer", "fallback-recovered"));
         ModelProvider provider = new ModelProvider() {
             @Override
             public String api() {
@@ -7047,7 +6996,7 @@ class RuntimeLifecycleHardeningTest {
                     .filter(event -> "run.completed".equals(event.eventType()))
                     .findFirst()
                     .orElseThrow();
-            assertEquals("TOOL_FALLBACK", completed.payload().getString("strategyUsed"));
+            assertEquals("TOOL_FALLBACK", JsonMaps.getString(completed.payload(), "strategyUsed"));
         }
     }
 
@@ -7091,13 +7040,13 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "catalog_business_tool", "Remains in the runtime catalog", JsonObject.empty());
+                        "catalog_business_tool", "Remains in the runtime catalog", Map.of());
             }
 
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("unused"));
@@ -7165,7 +7114,7 @@ class RuntimeLifecycleHardeningTest {
                     .filter(event -> "run.completed".equals(event.eventType()))
                     .findFirst()
                     .orElseThrow();
-            assertEquals("NATIVE_JSON_SCHEMA", completed.payload().getString("strategyUsed"));
+            assertEquals("NATIVE_JSON_SCHEMA", JsonMaps.getString(completed.payload(), "strategyUsed"));
         }
     }
 
@@ -7176,11 +7125,11 @@ class RuntimeLifecycleHardeningTest {
         OutputContract<SummaryDto> contract = summaryContract(
                 "wave20b_live_contract", OutputStrategyMode.TOOL_FALLBACK, 1);
         ScriptedMockProvider provider = new ScriptedMockProvider()
-                .enqueueToolCall("tc-wave20b-approval", "wave20b_approval_tool", JsonObject.empty())
+                .enqueueToolCall("tc-wave20b-approval", "wave20b_approval_tool", Map.of())
                 .enqueueToolCall(
                         "tc-wave20b-output",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("answer", "approved-and-resumed").build());
+                        JsonMaps.of("answer", "approved-and-resumed"));
         InMemoryAgentStore store = new InMemoryAgentStore();
 
         try (AgentRuntime runtime = AgentRuntime.builder()
@@ -7219,11 +7168,11 @@ class RuntimeLifecycleHardeningTest {
                 "wave20b_missing_contract", OutputStrategyMode.TOOL_FALLBACK, 1);
         AtomicInteger modelCalls = new AtomicInteger();
         ScriptedMockProvider scripted = new ScriptedMockProvider()
-                .enqueueToolCall("tc-wave20b-peer-approval", "wave20b_peer_approval_tool", JsonObject.empty())
+                .enqueueToolCall("tc-wave20b-peer-approval", "wave20b_peer_approval_tool", Map.of())
                 .enqueueToolCall(
                         "tc-wave20b-peer-output",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("answer", "should-not-run-here").build());
+                        JsonMaps.of("answer", "should-not-run-here"));
         ModelProvider provider = new ModelProvider() {
             @Override
             public String api() {
@@ -7514,13 +7463,10 @@ class RuntimeLifecycleHardeningTest {
         return new OutputContract<>(
                 id,
                 SummaryDto.class,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("answer", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", io.github.kongweiguang.ja.ai.json.JsonArray.of(
-                                new io.github.kongweiguang.ja.ai.json.JsonString("answer")))
+                        .put("properties", JsonMaps.of("answer", JsonMaps.of("type", "string")))
+                        .put("required", List.of("answer"))
                         .put("additionalProperties", false)
                         .build(),
                 strategy,
@@ -7532,7 +7478,7 @@ class RuntimeLifecycleHardeningTest {
         return new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition(name, "Requires explicit approval", JsonObject.empty());
+                return new ToolDefinition(name, "Requires explicit approval", Map.of());
             }
 
             @Override
@@ -7546,7 +7492,7 @@ class RuntimeLifecycleHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("approval completed"));

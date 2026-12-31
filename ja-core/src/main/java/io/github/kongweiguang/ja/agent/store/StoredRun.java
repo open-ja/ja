@@ -10,9 +10,10 @@ import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -62,7 +63,7 @@ public record StoredRun(
         int subrunDepth,
         String errorCode,
         String errorMessage,
-        JsonObject terminalResultJson,
+        Map<String, Object> terminalResultJson,
         Instant createdAt,
         Instant updatedAt,
         Instant completedAt,
@@ -85,7 +86,7 @@ public record StoredRun(
             int subrunDepth,
             String errorCode,
             String errorMessage,
-            JsonObject terminalResultJson,
+            Map<String, Object> terminalResultJson,
             Instant createdAt,
             Instant updatedAt,
             Instant completedAt) {
@@ -137,6 +138,7 @@ public record StoredRun(
             throw new IllegalArgumentException("subrunDepth cannot be negative");
         }
         errorCode = optionalText(errorCode, "errorCode");
+        terminalResultJson = terminalResultJson == null ? null : JsonMaps.copyObject(terminalResultJson);
         createdAt = Objects.requireNonNull(createdAt, "createdAt").truncatedTo(ChronoUnit.MILLIS);
         updatedAt = Objects.requireNonNull(updatedAt, "updatedAt").truncatedTo(ChronoUnit.MILLIS);
         if (completedAt != null) {

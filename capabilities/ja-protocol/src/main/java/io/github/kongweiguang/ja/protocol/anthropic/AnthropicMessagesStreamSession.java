@@ -5,9 +5,8 @@ import io.github.kongweiguang.ja.agent.delivery.WireFrame;
 import io.github.kongweiguang.ja.agent.delivery.WireSessionContext;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.run.RunState;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -18,6 +17,7 @@ import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import io.github.kongweiguang.ja.protocol.AbstractProtocolStreamSession;
 import io.github.kongweiguang.ja.protocol.ProtocolStreamOptions;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -266,12 +266,12 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
     private void emitRedactedThinkingBlock(String data, List<WireFrame> frames) {
         closeOpenBlock(frames);
         int index = nextBlockIndex++;
-        frames.add(namedFrame("content_block_start", JsonObject.builder()
+        frames.add(namedFrame("content_block_start", JsonMaps.builder()
                 .put("type", "content_block_start").put("index", index)
-                .put("content_block", JsonObject.builder()
+                .put("content_block", JsonMaps.builder()
                         .put("type", "redacted_thinking").put("data", data == null ? "" : data).build())
                 .build()));
-        frames.add(namedFrame("content_block_stop", JsonObject.builder()
+        frames.add(namedFrame("content_block_stop", JsonMaps.builder()
                 .put("type", "content_block_stop").put("index", index).build()));
         markContentEmitted();
     }
@@ -281,12 +281,12 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
             return;
         }
         messageStarted = true;
-        JsonObject message = JsonObject.builder()
+        Map<String, Object> message = JsonMaps.builder()
                 .put("id", "msg_" + runKey().runId()).put("type", "message").put("role", "assistant")
-                .put("content", new JsonArray(List.of())).put("model", modelId())
-                .putNull("stop_reason").putNull("stop_sequence").put("usage", buildUsageObject(Usage.ZERO))
+                .put("content", List.of()).put("model", modelId())
+                .put("stop_reason", null).put("stop_sequence", null).put("usage", buildUsageObject(Usage.ZERO))
                 .build();
-        frames.add(namedFrame("message_start", JsonObject.builder()
+        frames.add(namedFrame("message_start", JsonMaps.builder()
                 .put("type", "message_start").put("message", message).build()));
     }
 
@@ -296,10 +296,10 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
         }
         closeOpenBlock(frames);
         int index = nextBlockIndex++;
-        JsonObject contentBlock = target == OpenBlockKind.THINKING
-                ? JsonObject.builder().put("type", "thinking").put("thinking", "").build()
-                : JsonObject.builder().put("type", "text").put("text", "").build();
-        frames.add(namedFrame("content_block_start", JsonObject.builder()
+        Map<String, Object> contentBlock = target == OpenBlockKind.THINKING
+                ? JsonMaps.builder().put("type", "thinking").put("thinking", "").build()
+                : JsonMaps.builder().put("type", "text").put("text", "").build();
+        frames.add(namedFrame("content_block_start", JsonMaps.builder()
                 .put("type", "content_block_start").put("index", index).put("content_block", contentBlock).build()));
         openBlockKind = target;
         openBlockIndex = index;
@@ -309,10 +309,10 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
     private void openToolBlock(String id, String name, List<WireFrame> frames) {
         closeOpenBlock(frames);
         int index = nextBlockIndex++;
-        frames.add(namedFrame("content_block_start", JsonObject.builder()
+        frames.add(namedFrame("content_block_start", JsonMaps.builder()
                 .put("type", "content_block_start").put("index", index)
-                .put("content_block", JsonObject.builder()
-                        .put("type", "tool_use").put("id", id).put("name", name).put("input", JsonObject.empty())
+                .put("content_block", JsonMaps.builder()
+                        .put("type", "tool_use").put("id", id).put("name", name).put("input", JsonMaps.empty())
                         .build())
                 .build()));
         openBlockKind = OpenBlockKind.TOOL_USE;
@@ -327,7 +327,7 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
         if (openBlockKind == OpenBlockKind.NONE) {
             return;
         }
-        frames.add(namedFrame("content_block_stop", JsonObject.builder()
+        frames.add(namedFrame("content_block_stop", JsonMaps.builder()
                 .put("type", "content_block_stop").put("index", openBlockIndex).build()));
         openBlockKind = OpenBlockKind.NONE;
         openBlockIndex = -1;
@@ -337,9 +337,9 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
     }
 
     private void emitDelta(String deltaType, String field, String value, List<WireFrame> frames) {
-        frames.add(namedFrame("content_block_delta", JsonObject.builder()
+        frames.add(namedFrame("content_block_delta", JsonMaps.builder()
                 .put("type", "content_block_delta").put("index", openBlockIndex)
-                .put("delta", JsonObject.builder().put("type", deltaType).put(field, value).build())
+                .put("delta", JsonMaps.builder().put("type", deltaType).put(field, value).build())
                 .build()));
     }
 
@@ -349,9 +349,9 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
                 ? overrideStopReason
                 : AnthropicMessagesProtocolAdapter.mapStopReason(latestStopReason(), rawStopReason(), turnHasToolUse);
         Usage usageToEmit = includeUsage() ? resolveFinalUsage() : Usage.ZERO;
-        frames.add(namedFrame("message_delta", JsonObject.builder()
+        frames.add(namedFrame("message_delta", JsonMaps.builder()
                 .put("type", "message_delta")
-                .put("delta", JsonObject.builder().put("stop_reason", stopReason).putNull("stop_sequence").build())
+                .put("delta", JsonMaps.builder().put("stop_reason", stopReason).put("stop_sequence", null).build())
                 .put("usage", buildUsageObject(usageToEmit))
                 .build()));
         frames.add(WireFrame.of("message_stop", "{\"type\":\"message_stop\"}"));
@@ -359,9 +359,9 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
     }
 
     /** Builds Anthropic's four-field usage object matching both {@code message_start} and {@code message_delta}. */
-    static JsonObject buildUsageObject(Usage usage) {
+    static Map<String, Object> buildUsageObject(Usage usage) {
         Usage safe = usage == null ? Usage.ZERO : usage;
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("input_tokens", safe.inputTokens())
                 .put("cache_creation_input_tokens", safe.cacheWriteTokens())
                 .put("cache_read_input_tokens", safe.cacheReadTokens())

@@ -12,7 +12,7 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
@@ -43,7 +43,7 @@ final class AgentEventAssertionsTest {
                 new AgentEvent.ContextCompactionEnded(
                         RUN_KEY, CompactionTrigger.THRESHOLD, CompactionOutcome.skipped("BELOW_THRESHOLD")),
                 new AgentEvent.ToolExecutionStart(
-                        RUN_KEY, "c-1", "lookup", "exec-1", 0, JsonObject.empty()),
+                        RUN_KEY, "c-1", "lookup", "exec-1", 0, JsonMaps.empty()),
                 new AgentEvent.ToolExecutionEnd(
                         RUN_KEY, "c-1", "lookup", "exec-1", ToolResult.text("ok")),
                 new AgentEvent.RunCompleted(RUN_KEY, completedResult()));
@@ -84,13 +84,13 @@ final class AgentEventAssertionsTest {
     void detectsDanglingToolCallsAndUnclosedCompactions() {
         List<AgentEvent> danglingStart = List.of(
                 new AgentEvent.ToolExecutionStart(
-                        RUN_KEY, "c-open", "lookup", "exec-open", 0, JsonObject.empty()));
+                        RUN_KEY, "c-open", "lookup", "exec-open", 0, JsonMaps.empty()));
         Assertions.assertThrows(
                 AssertionFailedError.class,
                 () -> AgentEventAssertions.assertThat(danglingStart).assertNoDanglingToolCalls());
 
         AssistantMessage callMessage = new AssistantMessage(
-                List.of(ToolCall.of("c-unclosed", "lookup", JsonObject.empty())),
+                List.of(ToolCall.of("c-unclosed", "lookup", JsonMaps.empty())),
                 "mock",
                 "mock",
                 "m",

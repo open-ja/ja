@@ -46,7 +46,7 @@ import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -439,8 +439,8 @@ class JaAutoConfigurationTest {
         CostEstimator costEstimator = (model, usage) -> Optional.empty();
         ExecutionTraceBridge traceBridge = new NoOpTraceBridge();
         PromptSection section = new PromptSection("direct-section", 10, "Direct section");
-        OutputContract<JsonObject> contract = OutputContracts.json(
-                "simple_answer_v1", JsonObject.builder().put("type", "object").build());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json(
+                "simple_answer_v1", JsonMaps.builder().put("type", "object").build());
         Clock fixedClock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
         List<String> customizerCalls = new ArrayList<>();
         AgentRuntimeCustomizer second = new AgentRuntimeCustomizer() {
@@ -467,9 +467,9 @@ class JaAutoConfigurationTest {
             }
         };
         MockModelProvider mockProvider = new MockModelProvider()
-                .enqueueToolCall("c1", "directTool", JsonObject.empty())
-                .enqueueToolCall("c2", "annotatedTool", JsonObject.empty())
-                .enqueueToolCall("c3", "extensionTool", JsonObject.empty());
+                .enqueueToolCall("c1", "directTool", JsonMaps.empty())
+                .enqueueToolCall("c2", "annotatedTool", JsonMaps.empty())
+                .enqueueToolCall("c3", "extensionTool", JsonMaps.empty());
 
         AppContext ctx = new AppContext(props);
         JaSolonPlugin plugin = new JaSolonPlugin();
@@ -650,13 +650,13 @@ class JaAutoConfigurationTest {
 
         @Override
         public ToolDefinition definition() {
-            return new ToolDefinition("directTool", "Direct tool", JsonObject.empty());
+            return new ToolDefinition("directTool", "Direct tool", JsonMaps.empty());
         }
 
         @Override
         public CompletionStage<ToolResult> execute(
                 ToolCallContext context,
-                JsonObject arguments,
+                Map<String, Object> arguments,
                 CancellationToken cancellationToken,
                 ToolUpdateSink updates) {
             invocations.incrementAndGet();
@@ -692,7 +692,7 @@ class JaAutoConfigurationTest {
             AgentTool tool = Tools.define(
                     "extensionTool",
                     "Extension tool",
-                    JsonObject.empty(),
+                    JsonMaps.empty(),
                     (ctx, arguments, cancellationToken, updates) -> {
                         invocations.incrementAndGet();
                         return CompletableFuture.completedFuture(ToolResult.text("ext-ok"));
@@ -720,7 +720,7 @@ class JaAutoConfigurationTest {
 
         @Override
         public GuardrailDecision evaluate(
-                ToolCallContext context, AgentTool tool, JsonObject arguments) {
+                ToolCallContext context, AgentTool tool, Map<String, Object> arguments) {
             invocations.incrementAndGet();
             return new GuardrailDecision.Allow();
         }

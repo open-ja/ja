@@ -11,13 +11,11 @@ import io.github.kongweiguang.ja.sandbox.SandboxExtension;
 import io.github.kongweiguang.ja.sandbox.SandboxProvider;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -91,8 +89,8 @@ final class SandboxToolSupport {
     }
 
     /** Rejects unexpected JSON fields so direct tool calls respect {@code additionalProperties: false}. */
-    static void requireOnlyKeys(JsonObject arguments, Set<String> allowedKeys) {
-        for (String key : arguments.fields().keySet()) {
+    static void requireOnlyKeys(Map<String, Object> arguments, Set<String> allowedKeys) {
+        for (String key : arguments.keySet()) {
             if (!allowedKeys.contains(key)) {
                 throw SandboxException.invalidPath("Unexpected argument field: " + key);
             }
@@ -100,8 +98,8 @@ final class SandboxToolSupport {
     }
 
     /** Reads a required non-blank string argument. */
-    static String requireString(JsonObject arguments, String key) {
-        String value = arguments.getString(key);
+    static String requireString(Map<String, Object> arguments, String key) {
+        String value = JsonMaps.getString(arguments, key);
         if (value == null || value.isBlank()) {
             throw SandboxException.invalidPath("Argument '" + key + "' must be a non-blank string");
         }
@@ -109,8 +107,8 @@ final class SandboxToolSupport {
     }
 
     /** Reads a required string argument which may be empty (such as empty file content). */
-    static String requireStringAllowEmpty(JsonObject arguments, String key) {
-        String value = arguments.getString(key);
+    static String requireStringAllowEmpty(Map<String, Object> arguments, String key) {
+        String value = JsonMaps.getString(arguments, key);
         if (value == null) {
             throw SandboxException.invalidPath("Argument '" + key + "' is required");
         }
@@ -118,19 +116,19 @@ final class SandboxToolSupport {
     }
 
     /** Reads a required non-empty string array argument such as {@code argv}. */
-    static List<String> requireStringList(JsonObject arguments, String key) {
-        JsonArray array = arguments.getArray(key);
-        if (array == null || array.size() == 0) {
+    static List<String> requireStringList(Map<String, Object> arguments, String key) {
+        List<Object> array = JsonMaps.getList(arguments, key);
+        if (array == null || array.isEmpty()) {
             throw SandboxException.invalidPath(
                     "Argument '" + key + "' must be a non-empty array of strings");
         }
         List<String> values = new ArrayList<>(array.size());
-        for (JsonValue item : array.values()) {
-            if (!(item instanceof JsonString string)) {
+        for (Object item : array) {
+            if (!(item instanceof String string)) {
                 throw SandboxException.invalidPath(
                         "Argument '" + key + "' elements must all be strings");
             }
-            values.add(string.value());
+            values.add(string);
         }
         return List.copyOf(values);
     }

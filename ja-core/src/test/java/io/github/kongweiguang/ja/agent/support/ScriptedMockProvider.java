@@ -2,7 +2,6 @@
 package io.github.kongweiguang.ja.agent.support;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -14,6 +13,7 @@ import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.provider.MockModelProvider;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -36,7 +36,7 @@ public final class ScriptedMockProvider implements ModelProvider {
     }
 
     /** Adds one request script containing a tool call. */
-    public ScriptedMockProvider enqueueToolCall(String id, String name, JsonObject arguments) {
+    public ScriptedMockProvider enqueueToolCall(String id, String name, Map<String, Object> arguments) {
         return enqueue(new MockModelProvider().enqueueToolCall(id, name, arguments));
     }
 

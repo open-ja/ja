@@ -3,11 +3,7 @@ package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.mcp.McpServerConfig;
 import java.io.IOException;
@@ -238,8 +234,8 @@ final class McpTransportSupport {
     }
 
     /** Builds a JSON-RPC 2.0 request envelope, omitting {@code params} when {@code null}. */
-    static JsonObject buildRequest(long requestId, String method, JsonObject params) {
-        JsonObject.Builder builder = JsonObject.builder()
+    static Map<String, Object> buildRequest(long requestId, String method, Map<String, Object> params) {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("jsonrpc", "2.0")
                 .put("id", requestId)
                 .put("method", method);
@@ -250,8 +246,8 @@ final class McpTransportSupport {
     }
 
     /** Builds a JSON-RPC 2.0 notification envelope, omitting {@code params} when {@code null}. */
-    static JsonObject buildNotification(String method, JsonObject params) {
-        JsonObject.Builder builder = JsonObject.builder()
+    static Map<String, Object> buildNotification(String method, Map<String, Object> params) {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("jsonrpc", "2.0")
                 .put("method", method);
         if (params != null) {
@@ -262,21 +258,21 @@ final class McpTransportSupport {
 
     /**
      * Parses only canonical integer JSON-RPC ids, rejecting fractional, overflowing, padded, and
-     * signed strings so routing matches {@link McpResponseDecoder#idMatches(JsonValue, long)}.
+     * signed strings so routing matches {@link McpResponseDecoder#idMatches(Object, long)}.
      */
-    static Long optionalCanonicalId(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    static Long optionalCanonicalId(Object value) {
+        if (value == null) {
             return null;
         }
         try {
-            if (value instanceof JsonNumber number) {
-                return number.value().longValueExact();
+            if (value instanceof Number number) {
+                return JsonMaps.toBigDecimal(number).longValueExact();
             }
-            if (value instanceof JsonString string) {
-                long parsed = Long.parseLong(string.value());
-                return string.value().equals(Long.toString(parsed)) ? parsed : null;
+            if (value instanceof String string) {
+                long parsed = Long.parseLong(string);
+                return string.equals(Long.toString(parsed)) ? parsed : null;
             }
-        } catch (ArithmeticException | NumberFormatException error) {
+        } catch (ArithmeticException | NumberFormatException | JaException error) {
             return null;
         }
         return null;

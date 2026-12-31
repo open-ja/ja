@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.suspension;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -10,10 +11,10 @@ import java.util.Objects;
  * @author kongweiguang
  * @param values validated JSON object containing the submitted form values
  */
-public record InputSubmission(JsonObject values) implements SuspensionAnswer {
+public record InputSubmission(Map<String, Object> values) implements SuspensionAnswer {
     /** Rejects a missing submission payload. */
     public InputSubmission {
-        Objects.requireNonNull(values, "values");
+        values = JsonMaps.copyObject(Objects.requireNonNull(values, "values"));
     }
 
     /** Returns {@link SuspensionKind#USER_INPUT}. */

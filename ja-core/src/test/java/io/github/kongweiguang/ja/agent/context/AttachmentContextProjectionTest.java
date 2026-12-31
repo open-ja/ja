@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
@@ -159,7 +158,7 @@ class AttachmentContextProjectionTest {
             Message message,
             AttachmentWriter writer,
             String sessionId) {
-        JsonObject payload = MessageCodec.toJson(message, writer);
+        Map<String, Object> payload = MessageCodec.toJson(message, writer);
         return new SessionEntry(
                 id,
                 sessionId,

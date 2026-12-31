@@ -20,26 +20,21 @@ import io.github.kongweiguang.ja.agent.store.codec.StoreRecordCodec;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
 /**
  * JSONL wire serializer for Ja 1.0 session WAL records, encoding directly through
- * {@link JaDomainJackson} without allocating intermediate {@link JsonObject} trees on the hot
- * write path.
+ * {@link JaDomainJackson} without allocating intermediate map trees on the hot write path.
  *
  * @author kongweiguang
  */
@@ -50,12 +45,12 @@ public final class SessionStoreJson {
     }
 
     /** Serializes a single JSON object into one JSONL line. */
-    public static String toJson(JsonObject object) {
+    public static String toJson(Map<String, Object> object) {
         return CODEC.toJson(Objects.requireNonNull(object, "object"));
     }
 
     /** Parses one JSONL line at the filesystem trust boundary. */
-    public static JsonObject parseLine(String line) {
+    public static Map<String, Object> parseLine(String line) {
         return CODEC.parseObject(Objects.requireNonNull(line, "line"));
     }
 
@@ -231,12 +226,12 @@ public final class SessionStoreJson {
     }
 
     /** Decodes a {@link RunCommand} from a {@code run-command} JSONL record. */
-    public static RunCommand decodeRunCommand(JsonObject object) {
+    public static RunCommand decodeRunCommand(Map<String, Object> object) {
         RunKey runKey = StoreRecordCodec.runKeyFromJson(object.get("runKey"));
         RunCommandKind kind = RunCommandKind.valueOf(requiredString(object, "commandKind"));
-        JsonValue payloadValue = object.get("payload");
+        Object payloadValue = object.get("payload");
         UserMessage payload = null;
-        if (payloadValue != null && !(payloadValue instanceof JsonNull)) {
+        if (payloadValue != null) {
             Message decoded = MessageCodec.fromJson(payloadValue);
             if (!(decoded instanceof UserMessage user)) {
                 throw JaException.protocolError("run-command payload must be a UserMessage");
@@ -257,93 +252,100 @@ public final class SessionStoreJson {
     }
 
     /** Decodes a required string array from a JSONL record. */
-    public static List<String> requiredStringList(JsonObject object, String name) {
-        if (!(object.get(name) instanceof JsonArray array)) {
+    public static List<String> requiredStringList(Map<String, Object> object, String name) {
+        if (!(object.get(name) instanceof List<?> list)) {
             throw JaException.protocolError("Expected array field: " + name);
         }
-        List<String> result = new ArrayList<>(array.values().size());
-        for (JsonValue item : array.values()) {
-            if (!(item instanceof JsonString string)) {
+        List<String> result = new ArrayList<>(list.size());
+        for (Object item : list) {
+            if (!(item instanceof String string)) {
                 throw JaException.protocolError("Expected string element in array: " + name);
             }
-            result.add(string.value());
+            result.add(string);
         }
         return List.copyOf(result);
     }
 
     /** Decodes an optional string array field, returning an empty list when absent or null. */
-    public static List<String> optionalStringList(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return (value == null || value instanceof JsonNull) ? List.of() : requiredStringList(object, name);
+    public static List<String> optionalStringList(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        return value == null ? List.of() : requiredStringList(object, name);
     }
 
     /** Reads a required exact long field from a parsed JSONL object. */
-    public static long requiredLong(JsonObject object, String name) {
-        if (!(object.get(name) instanceof JsonNumber number)) {
+    public static long requiredLong(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        if (value instanceof Long l) {
+            return l;
+        }
+        if (!(value instanceof Number number)) {
             throw JaException.protocolError("Expected integer field: " + name);
         }
-        return number.value().longValueExact();
+        return JsonMaps.toBigDecimal(number).longValueExact();
     }
 
     /** Reads an optional nullable long field from a parsed JSONL object. */
-    public static Long optionalLong(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    public static Long optionalLong(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        if (value == null) {
             return null;
         }
-        if (!(value instanceof JsonNumber number)) {
+        if (value instanceof Long l) {
+            return l;
+        }
+        if (!(value instanceof Number number)) {
             throw JaException.protocolError("Expected nullable integer field: " + name);
         }
-        return number.value().longValueExact();
+        return JsonMaps.toBigDecimal(number).longValueExact();
     }
 
     /** Reads a required string field from a parsed JSONL object. */
-    public static String requiredString(JsonObject object, String name) {
-        if (!(object.get(name) instanceof JsonString string)) {
+    public static String requiredString(Map<String, Object> object, String name) {
+        if (!(object.get(name) instanceof String string)) {
             throw JaException.protocolError("Expected string field: " + name);
         }
-        return string.value();
+        return string;
     }
 
     /** Reads an optional nullable string field from a parsed JSONL object. */
-    public static String optionalString(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    public static String optionalString(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        if (value == null) {
             return null;
         }
-        if (!(value instanceof JsonString string)) {
+        if (!(value instanceof String string)) {
             throw JaException.protocolError("Expected nullable string field: " + name);
         }
-        return string.value();
+        return string;
     }
 
     /** Reads an optional boolean field defaulting to {@code false} when absent. */
-    public static boolean optionalBoolean(JsonObject object, String name) {
-        return Boolean.TRUE.equals(object.getBoolean(name));
+    public static boolean optionalBoolean(Map<String, Object> object, String name) {
+        return Boolean.TRUE.equals(JsonMaps.getBoolean(object, name));
     }
 
     /** Decodes an optional {@code entries} array from a log record. */
-    public static List<SessionEntry> optionalEntries(JsonObject object) {
+    public static List<SessionEntry> optionalEntries(Map<String, Object> object) {
         return optionalList(object, "entries", StoreRecordCodec::sessionEntryFromJson);
     }
 
     /** Decodes an optional {@code attachments} metadata array from a log record. */
-    public static List<AttachmentRef> optionalAttachments(JsonObject object) {
+    public static List<AttachmentRef> optionalAttachments(Map<String, Object> object) {
         return optionalList(object, "attachments", StoreRecordCodec::attachmentRefFromJson);
     }
 
     /** Decodes an optional {@code intents} array from a log record. */
-    public static List<ToolIntent> optionalIntents(JsonObject object) {
+    public static List<ToolIntent> optionalIntents(Map<String, Object> object) {
         return optionalList(object, "intents", StoreRecordCodec::toolIntentFromJson);
     }
 
     /** Decodes an optional {@code suspensions} array from a log record. */
-    public static List<SuspensionBatch> optionalSuspensions(JsonObject object) {
+    public static List<SuspensionBatch> optionalSuspensions(Map<String, Object> object) {
         return optionalList(object, "suspensions", StoreRecordCodec::suspensionBatchFromJson);
     }
 
     /** Decodes an optional {@code journalEvents} array from a log record. */
-    public static List<JournalEvent> optionalJournalEvents(JsonObject object) {
+    public static List<JournalEvent> optionalJournalEvents(Map<String, Object> object) {
         return optionalList(object, "journalEvents", StoreRecordCodec::journalEventFromJson);
     }
 
@@ -364,7 +366,7 @@ public final class SessionStoreJson {
 
     /** Replays one already-parsed JSONL record into {@code state}. */
     public static SessionState replayLine(
-            SessionState state, JsonObject object, String source, Clock clock) {
+            SessionState state, Map<String, Object> object, String source, Clock clock) {
         Objects.requireNonNull(object, "object");
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(clock, "clock");
@@ -416,9 +418,9 @@ public final class SessionStoreJson {
         return state;
     }
 
-    private static void replayRunRenew(SessionState current, JsonObject object, String source) {
-        JsonValue fullRun = object.get("run");
-        if (fullRun != null && !(fullRun instanceof JsonNull)) {
+    private static void replayRunRenew(SessionState current, Map<String, Object> object, String source) {
+        Object fullRun = object.get("run");
+        if (fullRun != null) {
             current.replayRunLease(StoreRecordCodec.runFromJson(fullRun));
             return;
         }
@@ -426,8 +428,8 @@ public final class SessionStoreJson {
         StoredRun existing = current.findRun(runId)
                 .orElseThrow(() -> JaException.protocolError(
                         "Unknown run '" + runId + "' in run-renew record of " + source));
-        JsonValue fenceValue = object.get("fence");
-        ExecutionFence fence = (fenceValue == null || fenceValue instanceof JsonNull)
+        Object fenceValue = object.get("fence");
+        ExecutionFence fence = fenceValue == null
                 ? null
                 : StoreRecordCodec.executionFenceFromJson(fenceValue);
         Instant updatedAt = Instant.parse(requiredString(object, "updatedAt"));
@@ -441,9 +443,9 @@ public final class SessionStoreJson {
                 updatedAt, existing.completedAt(), existing.cancellation()));
     }
 
-    private static void replayRunCommit(SessionState current, JsonObject object) {
-        JsonValue checkpointValue = object.get("checkpoint");
-        RunCheckpoint checkpoint = (checkpointValue == null || checkpointValue instanceof JsonNull)
+    private static void replayRunCommit(SessionState current, Map<String, Object> object) {
+        Object checkpointValue = object.get("checkpoint");
+        RunCheckpoint checkpoint = checkpointValue == null
                 ? null
                 : StoreRecordCodec.runCheckpointFromJson(checkpointValue);
         StoredRun loggedRun = StoreRecordCodec.runFromJson(object.get("run"));
@@ -517,16 +519,16 @@ public final class SessionStoreJson {
     }
 
     private static <T> List<T> optionalList(
-            JsonObject object, String field, Function<JsonValue, T> decoder) {
-        JsonValue value = object.get(field);
-        if (value == null || value instanceof JsonNull) {
+            Map<String, Object> object, String field, Function<Object, T> decoder) {
+        Object value = object.get(field);
+        if (value == null) {
             return List.of();
         }
-        if (!(value instanceof JsonArray array)) {
+        if (!(value instanceof List<?> list)) {
             throw JaException.protocolError(field + " must be an array");
         }
-        List<T> result = new ArrayList<>(array.values().size());
-        for (JsonValue item : array.values()) {
+        List<T> result = new ArrayList<>(list.size());
+        for (Object item : list) {
             result.add(decoder.apply(item));
         }
         return List.copyOf(result);

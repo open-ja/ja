@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.mcp;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.Map;
 
@@ -21,8 +20,8 @@ public interface McpTransport extends AutoCloseable {
      * @param cancellation cooperative cancellation token bounding the exchange
      * @return correlated JSON-RPC response envelope containing either {@code result} or {@code error}
      */
-    JsonObject sendRequest(
-            JsonObject request,
+    Map<String, Object> sendRequest(
+            Map<String, Object> request,
             Map<String, String> headers,
             McpRequestContext context,
             CancellationToken cancellation);
@@ -36,7 +35,7 @@ public interface McpTransport extends AutoCloseable {
      * @param cancellation cooperative cancellation token bounding the exchange
      */
     void sendNotification(
-            JsonObject notification,
+            Map<String, Object> notification,
             Map<String, String> headers,
             McpRequestContext context,
             CancellationToken cancellation);

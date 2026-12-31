@@ -2,13 +2,12 @@
 package io.github.kongweiguang.ja.agent.tool;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -40,20 +39,20 @@ public final class ReadToolOutputTool implements AgentTool {
     private static final ToolDefinition DEFINITION = new ToolDefinition(
             TOOL_NAME,
             "Read a page of lines or search literal text inside an offloaded tool output belonging to the current session.",
-            JsonObject.builder()
+            JsonMaps.builder()
                     .put("type", "object")
                     .put(
                             "properties",
-                            JsonObject.builder()
+                            JsonMaps.builder()
                                     .put(
                                             "outputId",
-                                            JsonObject.builder()
+                                            JsonMaps.builder()
                                                     .put("type", "string")
                                                     .put("description", "Identifier of the offloaded tool output.")
                                                     .build())
                                     .put(
                                             "startLine",
-                                            JsonObject.builder()
+                                            JsonMaps.builder()
                                                     .put("type", "integer")
                                                     .put("minimum", 1)
                                                     .put("default", DEFAULT_START_LINE)
@@ -61,7 +60,7 @@ public final class ReadToolOutputTool implements AgentTool {
                                                     .build())
                                     .put(
                                             "maxLines",
-                                            JsonObject.builder()
+                                            JsonMaps.builder()
                                                     .put("type", "integer")
                                                     .put("minimum", 1)
                                                     .put("maximum", MAX_LINES_LIMIT)
@@ -70,7 +69,7 @@ public final class ReadToolOutputTool implements AgentTool {
                                                     .build())
                                     .put(
                                             "query",
-                                            JsonObject.builder()
+                                            JsonMaps.builder()
                                                     .put("type", "string")
                                                     .put(
                                                             "description",
@@ -78,7 +77,7 @@ public final class ReadToolOutputTool implements AgentTool {
                                                     .build())
                                     .put(
                                             "maxMatches",
-                                            JsonObject.builder()
+                                            JsonMaps.builder()
                                                     .put("type", "integer")
                                                     .put("minimum", 1)
                                                     .put("maximum", MAX_MATCHES_LIMIT)
@@ -86,7 +85,7 @@ public final class ReadToolOutputTool implements AgentTool {
                                                     .put("description", "Maximum matching lines to return (capped at 200).")
                                                     .build())
                                     .build())
-                    .put("required", JsonArray.of(JsonString.of("outputId")))
+                    .put("required", List.of("outputId"))
                     .put("additionalProperties", false)
                     .build());
 
@@ -123,7 +122,7 @@ public final class ReadToolOutputTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -140,11 +139,11 @@ public final class ReadToolOutputTool implements AgentTool {
         Integer maxLinesArg;
         Integer maxMatchesArg;
         try {
-            outputId = arguments.getString("outputId");
-            query = arguments.getString("query");
-            startLineArg = arguments.getInt("startLine");
-            maxLinesArg = arguments.getInt("maxLines");
-            maxMatchesArg = arguments.getInt("maxMatches");
+            outputId = JsonMaps.getString(arguments, "outputId");
+            query = JsonMaps.getString(arguments, "query");
+            startLineArg = JsonMaps.getInt(arguments, "startLine");
+            maxLinesArg = JsonMaps.getInt(arguments, "maxLines");
+            maxMatchesArg = JsonMaps.getInt(arguments, "maxMatches");
         } catch (JaException | IllegalArgumentException error) {
             return CompletableFuture.completedFuture(ToolResult.error("Invalid arguments: " + error.getMessage()));
         }
@@ -181,7 +180,7 @@ public final class ReadToolOutputTool implements AgentTool {
                 + ", totalBytes=" + slice.totalBytes()
                 + ", truncated=" + slice.truncated() + "]";
         String body = slice.content().isEmpty() ? "(no matching lines)" : slice.content();
-        JsonObject details = JsonObject.builder()
+        Map<String, Object> details = JsonMaps.builder()
                 .put("outputId", slice.outputId())
                 .put("mode", "search")
                 .put("query", query)
@@ -219,7 +218,7 @@ public final class ReadToolOutputTool implements AgentTool {
                 + ", totalBytes=" + slice.totalBytes()
                 + ", truncated=" + slice.truncated() + "]";
         String body = slice.endLine() == 0 ? "(empty range)" : slice.content();
-        JsonObject details = JsonObject.builder()
+        Map<String, Object> details = JsonMaps.builder()
                 .put("outputId", slice.outputId())
                 .put("mode", "readLines")
                 .put("startLine", slice.startLine())

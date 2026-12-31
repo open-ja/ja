@@ -11,10 +11,9 @@ import com.networknt.schema.SchemaValidatorsConfig;
 import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -29,7 +28,6 @@ import java.util.Set;
  */
 public final class NetworkntJsonSchemaValidator implements JsonSchemaValidator {
     private final ObjectMapper objectMapper;
-    private final JacksonJsonCodec codec;
     private final JsonSchemaFactory schemaFactory;
     private final SchemaValidatorsConfig validatorsConfig;
 
@@ -38,7 +36,6 @@ public final class NetworkntJsonSchemaValidator implements JsonSchemaValidator {
         objectMapper = new ObjectMapper()
                 .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
-        codec = new JacksonJsonCodec(objectMapper);
         schemaFactory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
         validatorsConfig = SchemaValidatorsConfig.builder()
                 .typeLoose(false)
@@ -48,12 +45,12 @@ public final class NetworkntJsonSchemaValidator implements JsonSchemaValidator {
 
     /** Returns sorted validation messages so model feedback and tests are deterministic. */
     @Override
-    public List<String> validate(JsonObject schema, JsonObject arguments) {
+    public List<String> validate(Map<String, Object> schema, Map<String, Object> arguments) {
         Objects.requireNonNull(schema, "schema");
         Objects.requireNonNull(arguments, "arguments");
         try {
-            JsonNode schemaNode = objectMapper.readTree(codec.toJson(schema));
-            JsonNode argumentNode = objectMapper.readTree(codec.toJson(arguments));
+            JsonNode schemaNode = objectMapper.valueToTree(schema);
+            JsonNode argumentNode = objectMapper.valueToTree(arguments);
             JsonSchema validationSchema = schemaFactory.getSchema(schemaNode, validatorsConfig);
             Set<ValidationMessage> messages = validationSchema.validate(argumentNode);
             return messages.stream().map(ValidationMessage::getMessage).sorted().toList();

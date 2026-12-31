@@ -8,13 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,7 +24,7 @@ import org.junit.jupiter.api.Test;
 class StructuredOutputDiagnosticTest {
     private final JacksonStructuredOutputDecoder decoder = new JacksonStructuredOutputDecoder();
     private final StructuredOutputCoordinator coordinator = new StructuredOutputCoordinator();
-    private final OutputContract<JsonObject> schemaContract =
+    private final OutputContract<Map<String, Object>> schemaContract =
             OutputContracts.json("report", strictSchema());
 
     /** Verifies correction payload shape and the eight-violation cap. */
@@ -38,22 +37,24 @@ class StructuredOutputDiagnosticTest {
         }
 
         String prompt = StructuredOutputDiagnostics.formatCorrectionPrompt(violations);
-        JsonObject parsed = decoder.parseStrictObject(prompt);
-        assertEquals("OUTPUT_SCHEMA_VIOLATION", parsed.getString("error"));
-        JsonArray entries = parsed.getArray("violations");
+        Map<String, Object> parsed = decoder.parseStrictObject(prompt);
+        assertEquals("OUTPUT_SCHEMA_VIOLATION", JsonMaps.getString(parsed, "error"));
+        List<Object> entries = JsonMaps.getList(parsed, "violations");
         assertEquals(8, entries.size());
-        JsonObject first = (JsonObject) entries.get(0);
-        assertEquals("/p0", first.getString("path"));
-        assertEquals("required", first.getString("code"));
-        assertEquals("Required property is missing.", first.getString("message"));
-        JsonObject last = (JsonObject) entries.get(7);
-        assertEquals("/p7", last.getString("path"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> first = (Map<String, Object>) entries.get(0);
+        assertEquals("/p0", JsonMaps.getString(first, "path"));
+        assertEquals("required", JsonMaps.getString(first, "code"));
+        assertEquals("Required property is missing.", JsonMaps.getString(first, "message"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> last = (Map<String, Object>) entries.get(7);
+        assertEquals("/p7", JsonMaps.getString(last, "path"));
 
         assertEquals(prompt, coordinator.formatCorrectionPrompt(violations));
-        JsonObject emptyPrompt = decoder.parseStrictObject(
+        Map<String, Object> emptyPrompt = decoder.parseStrictObject(
                 StructuredOutputDiagnostics.formatCorrectionPrompt(null));
-        assertEquals(0, emptyPrompt.getArray("violations").size());
-        assertEquals("OUTPUT_SCHEMA_VIOLATION", emptyPrompt.getString("error"));
+        assertEquals(0, JsonMaps.getList(emptyPrompt, "violations").size());
+        assertEquals("OUTPUT_SCHEMA_VIOLATION", JsonMaps.getString(emptyPrompt, "error"));
     }
 
     /** Verifies secrets are redacted before truncation and every diagnostic message stays bounded. */
@@ -89,11 +90,12 @@ class StructuredOutputDiagnosticTest {
         assertFalse(prompt.contains("x".repeat(300)));
         assertTrue(prompt.length() < 2500);
 
-        JsonObject parsed = decoder.parseStrictObject(prompt);
-        JsonArray entries = parsed.getArray("violations");
+        Map<String, Object> parsed = decoder.parseStrictObject(prompt);
+        List<Object> entries = JsonMaps.getList(parsed, "violations");
         for (int index = 0; index < entries.size(); index++) {
-            JsonObject entry = (JsonObject) entries.get(index);
-            assertTrue(entry.getString("message").length() <= 256);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> entry = (Map<String, Object>) entries.get(index);
+            assertTrue(JsonMaps.getString(entry, "message").length() <= 256);
         }
     }
 
@@ -104,7 +106,7 @@ class StructuredOutputDiagnosticTest {
         String raw = "{\"title\":\"MODEL_SECRET_VALUE\",\"count\":\"not-an-int-SECRET\","
                 + "\"extra\":\"sk-live-extra-secret\"}";
 
-        ValidationOutcome<JsonObject> outcome = validator.validate(schemaContract, raw);
+        ValidationOutcome<Map<String, Object>> outcome = validator.validate(schemaContract, raw);
         String prompt = StructuredOutputDiagnostics.formatCorrectionPrompt(
                 invalidOutcome(outcome).violations());
 
@@ -123,10 +125,10 @@ class StructuredOutputDiagnosticTest {
     void fallbackEligibilityMatrixCoversErrorCodesAndCapabilities() {
         ModelCapabilities withTools = ModelCapabilities.builderDefaults();
         ModelCapabilities withoutTools = ModelCapabilities.textOnly();
-        OutputContract<JsonObject> auto = schemaContract;
-        OutputContract<JsonObject> nativeOnly =
+        OutputContract<Map<String, Object>> auto = schemaContract;
+        OutputContract<Map<String, Object>> nativeOnly =
                 schemaContract.withStrategy(OutputStrategyMode.NATIVE_JSON_SCHEMA);
-        OutputContract<JsonObject> toolOnly =
+        OutputContract<Map<String, Object>> toolOnly =
                 schemaContract.withStrategy(OutputStrategyMode.TOOL_FALLBACK);
 
         JaException unsupportedFormat = JaException.unsupportedResponseFormat(
@@ -172,15 +174,14 @@ class StructuredOutputDiagnosticTest {
     }
 
     /** Returns a closed object schema used for diagnostics tests. */
-    private static JsonObject strictSchema() {
-        return JsonObject.builder()
+    private static Map<String, Object> strictSchema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .put("count", JsonObject.builder().put("type", "integer").build())
+                .put("properties", JsonMaps.builder()
+                        .put("title", JsonMaps.of("type", "string"))
+                        .put("count", JsonMaps.of("type", "integer"))
                         .build())
-                .put("required", JsonArray.of(
-                        new JsonString("title"), new JsonString("count")))
+                .put("required", List.of("title", "count"))
                 .put("additionalProperties", false)
                 .build();
     }

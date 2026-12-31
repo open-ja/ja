@@ -37,9 +37,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -890,9 +888,9 @@ class EventDeliveryTest {
                 .filter(frame -> "stream.gap".equals(frame.event()))
                 .findFirst()
                 .orElseThrow();
-        JsonObject gapData = (JsonObject) JSON_CODEC.parse(gapFrame.data());
-        assertEquals("stream_epoch_changed", ((JsonString) gapData.get("reason")).value());
-        assertEquals(3L, ((JsonNumber) gapData.get("highWatermark")).value().longValueExact());
+        Map<String, Object> gapData = JSON_CODEC.parseObject(gapFrame.data());
+        assertEquals("stream_epoch_changed", JsonMaps.getString(gapData, "reason"));
+        assertEquals(3L, JsonMaps.getLong(gapData, "highWatermark"));
     }
 
     /**
@@ -929,7 +927,7 @@ class EventDeliveryTest {
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
                 .enqueueText("first-turn-reply")
-                .enqueueToolCall("call-approve", "needs_approval", JsonObject.empty())
+                .enqueueToolCall("call-approve", "needs_approval", Map.of())
                 .enqueueText("unreachable");
 
         SessionKey sessionKey = new SessionKey("t", "u", "s-lookup");
@@ -1017,8 +1015,8 @@ class EventDeliveryTest {
 
     /** Reads a top-level string field from a serialized wire JSON payload. */
     private static String jsonString(String json, String field) {
-        JsonObject object = (JsonObject) JSON_CODEC.parse(json);
-        return ((JsonString) object.get(field)).value();
+        Map<String, Object> object = JSON_CODEC.parseObject(json);
+        return JsonMaps.getString(object, field);
     }
 
     /** Bounded spin helper avoiding flaky fixed sleeps. */
@@ -1065,7 +1063,7 @@ class EventDeliveryTest {
         private void append(RunKey runKey, String eventType) {
             long cursor = events.size() + 1L;
             events.add(new JournalEvent(
-                    runKey, cursor, eventType, null, JsonObject.empty(), Instant.now()));
+                    runKey, cursor, eventType, null, Map.of(), Instant.now()));
         }
 
         private void setState(RunKey runKey, RunState nextState) {

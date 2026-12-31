@@ -21,12 +21,7 @@ import io.github.kongweiguang.ja.agent.subrun.SubRunEventRelay;
 import io.github.kongweiguang.ja.agent.subrun.SubRunParentScope;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
@@ -286,43 +281,43 @@ final class RuntimeSubRunBridge {
      * condition is not already satisfied.
      */
     Optional<ChildWaitRequest> resolveChildWait(RunKey parentRun, ToolCall call) {
-        JsonObject arguments = call.arguments();
+        Map<String, Object> arguments = call.arguments();
         if (arguments == null) {
             return Optional.empty();
         }
-        for (String field : arguments.fields().keySet()) {
+        for (String field : arguments.keySet()) {
             if (!WAIT_SUBTASKS_FIELDS.contains(field)) {
                 return Optional.empty();
             }
         }
-        JsonValue idsValue = arguments.get("childRunIds");
-        if (!(idsValue instanceof JsonArray idsArray)
-                || idsArray.size() == 0
-                || idsArray.size() > MAX_CHILD_WAIT_IDS) {
+        Object idsValue = arguments.get("childRunIds");
+        if (!(idsValue instanceof List<?> idsList)
+                || idsList.isEmpty()
+                || idsList.size() > MAX_CHILD_WAIT_IDS) {
             return Optional.empty();
         }
         LinkedHashSet<String> childRunIds = new LinkedHashSet<>();
-        for (JsonValue element : idsArray.values()) {
-            if (!(element instanceof JsonString idString) || idString.value().isBlank()) {
+        for (Object element : idsList) {
+            if (!(element instanceof String idString) || idString.isBlank()) {
                 return Optional.empty();
             }
-            childRunIds.add(idString.value());
+            childRunIds.add(idString);
         }
         boolean requireAll = true;
         if (arguments.containsKey("requireAll")) {
-            if (!(arguments.get("requireAll") instanceof JsonBoolean flag)) {
+            if (!(arguments.get("requireAll") instanceof Boolean flag)) {
                 return Optional.empty();
             }
-            requireAll = flag.value();
+            requireAll = flag;
         }
         int timeoutSeconds = DEFAULT_CHILD_WAIT_TIMEOUT_SECONDS;
         if (arguments.containsKey("timeoutSeconds")) {
-            if (!(arguments.get("timeoutSeconds") instanceof JsonNumber number)) {
+            if (!(arguments.get("timeoutSeconds") instanceof Number number)) {
                 return Optional.empty();
             }
             try {
-                timeoutSeconds = number.intValueExact();
-            } catch (ArithmeticException overflow) {
+                timeoutSeconds = JsonMaps.toBigDecimal(number).intValueExact();
+            } catch (ArithmeticException | JaException overflow) {
                 return Optional.empty();
             }
             if (timeoutSeconds <= 0 || timeoutSeconds > MAX_CHILD_WAIT_TIMEOUT_SECONDS) {

@@ -2,16 +2,11 @@
 package io.github.kongweiguang.ja.protocol.anthropic;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -78,7 +73,7 @@ public record AnthropicMessagesRequest(
         if (json == null || json.isBlank()) {
             throw JaException.invalidArgument("Request JSON cannot be blank");
         }
-        JsonObject root = parseRequestObject(json, codec);
+        Map<String, Object> root = parseRequestObject(json, codec);
         return fromJson(root);
     }
 
@@ -89,7 +84,7 @@ public record AnthropicMessagesRequest(
      * @param root parsed JSON root object
      * @return immutable parsed request
      */
-    public static AnthropicMessagesRequest fromJson(JsonObject root) {
+    public static AnthropicMessagesRequest fromJson(Map<String, Object> root) {
         Objects.requireNonNull(root, "root");
         String model = optionalString(root, "model");
         Integer maxTokens = optionalInt(root, "max_tokens");
@@ -115,7 +110,7 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses raw JSON into an object while normalizing malformed input as HTTP 400 invalid input. */
-    private static JsonObject parseRequestObject(String json, JsonCodec codec) {
+    private static Map<String, Object> parseRequestObject(String json, JsonCodec codec) {
         try {
             return codec.parseObject(json);
         } catch (JaException error) {
@@ -124,20 +119,17 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses {@code system} from either a plain string or an array of text blocks. */
-    private static String parseSystem(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static String parseSystem(Object value) {
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
-        if (value instanceof JsonArray array) {
+        if (value instanceof List<?> array) {
             List<String> parts = new ArrayList<>();
-            for (int index = 0; index < array.size(); index++) {
-                JsonValue element = array.get(index);
-                if (!(element instanceof JsonObject block)) {
-                    throw JaException.invalidArgument("Anthropic system block must be an object");
-                }
+            for (Object element : array) {
+                Map<String, Object> block = asObject(element, "Anthropic system block must be an object");
                 String type = requireString(block, "type");
                 if (!"text".equals(type)) {
                     throw JaException.invalidArgument(
@@ -154,16 +146,13 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses the required {@code messages} array of user and assistant turns. */
-    private static List<MessageItem> parseMessages(JsonValue value) {
-        if (!(value instanceof JsonArray array) || array.size() == 0) {
+    private static List<MessageItem> parseMessages(Object value) {
+        if (!(value instanceof List<?> array) || array.isEmpty()) {
             throw JaException.invalidArgument("Anthropic messages must be a non-empty array");
         }
         List<MessageItem> items = new ArrayList<>(array.size());
-        for (int index = 0; index < array.size(); index++) {
-            JsonValue element = array.get(index);
-            if (!(element instanceof JsonObject messageObj)) {
-                throw JaException.invalidArgument("Anthropic message entry must be an object");
-            }
+        for (Object element : array) {
+            Map<String, Object> messageObj = asObject(element, "Anthropic message entry must be an object");
             String role = requireString(messageObj, "role");
             if (!"user".equals(role) && !"assistant".equals(role)) {
                 throw JaException.invalidArgument("Unsupported Anthropic message role: " + role);
@@ -175,27 +164,24 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses {@code content} as either a plain string or an ordered array of typed blocks. */
-    private static List<ContentPart> parseContentParts(JsonValue value) {
-        if (value instanceof JsonString string) {
-            return List.of(new TextPart(string.value()));
+    private static List<ContentPart> parseContentParts(Object value) {
+        if (value instanceof String string) {
+            return List.of(new TextPart(string));
         }
-        if (!(value instanceof JsonArray array)) {
+        if (!(value instanceof List<?> array)) {
             throw JaException.invalidArgument(
                     "Anthropic message content must be a string or array of content blocks");
         }
         List<ContentPart> parts = new ArrayList<>(array.size());
-        for (int index = 0; index < array.size(); index++) {
-            JsonValue element = array.get(index);
-            if (!(element instanceof JsonObject block)) {
-                throw JaException.invalidArgument("Anthropic content block must be an object");
-            }
+        for (Object element : array) {
+            Map<String, Object> block = asObject(element, "Anthropic content block must be an object");
             parts.add(parseContentBlock(block));
         }
         return parts;
     }
 
     /** Parses one typed Anthropic content block into its sealed {@link ContentPart} representation. */
-    private static ContentPart parseContentBlock(JsonObject block) {
+    private static ContentPart parseContentBlock(Map<String, Object> block) {
         String type = requireString(block, "type");
         return switch (type) {
             case "text" -> new TextPart(requireString(block, "text"));
@@ -217,8 +203,8 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses an Anthropic {@code image} content block carrying base64 or URL source metadata. */
-    private static ImagePart parseImagePart(JsonObject block) {
-        JsonObject source = requireObject(block, "source");
+    private static ImagePart parseImagePart(Map<String, Object> block) {
+        Map<String, Object> source = requireObject(block, "source");
         String sourceType = requireString(source, "type");
         if ("base64".equals(sourceType)) {
             String mediaType = requireString(source, "media_type");
@@ -233,8 +219,8 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses an Anthropic {@code document} content block supporting base64, plain text, or URL. */
-    private static DocumentPart parseDocumentPart(JsonObject block) {
-        JsonObject source = requireObject(block, "source");
+    private static DocumentPart parseDocumentPart(Map<String, Object> block) {
+        Map<String, Object> source = requireObject(block, "source");
         String sourceType = requireString(source, "type");
         String title = optionalString(block, "title");
         if ("base64".equals(sourceType) || "text".equals(sourceType)) {
@@ -251,39 +237,40 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses an assistant {@code tool_use} block. */
-    private static ToolUsePart parseToolUsePart(JsonObject block) {
+    private static ToolUsePart parseToolUsePart(Map<String, Object> block) {
         String id = requireString(block, "id");
         String name = requireString(block, "name");
-        JsonValue inputValue = block.get("input");
-        JsonObject input;
-        if (inputValue == null || inputValue instanceof JsonNull) {
-            input = JsonObject.empty();
-        } else if (inputValue instanceof JsonObject obj) {
-            input = obj;
+        Object inputValue = block.get("input");
+        Map<String, Object> input;
+        if (inputValue == null) {
+            input = JsonMaps.empty();
         } else {
-            throw JaException.invalidArgument("Anthropic tool_use input must be a JSON object");
+            input = asObject(inputValue, "Anthropic tool_use input must be a JSON object");
         }
         return new ToolUsePart(id, name, input);
     }
 
     /** Parses a user {@code tool_result} block whose content may be a string or text block array. */
-    private static ToolResultPart parseToolResultPart(JsonObject block) {
+    private static ToolResultPart parseToolResultPart(Map<String, Object> block) {
         String toolUseId = requireString(block, "tool_use_id");
         boolean isError = optionalBoolean(block, "is_error", false);
-        JsonValue contentValue = block.get("content");
+        Object contentValue = block.get("content");
         String contentText;
-        if (contentValue == null || contentValue instanceof JsonNull) {
+        if (contentValue == null) {
             contentText = "";
-        } else if (contentValue instanceof JsonString string) {
-            contentText = string.value();
-        } else if (contentValue instanceof JsonArray array) {
+        } else if (contentValue instanceof String string) {
+            contentText = string;
+        } else if (contentValue instanceof List<?> array) {
             StringBuilder combined = new StringBuilder();
-            for (int index = 0; index < array.size(); index++) {
-                JsonValue element = array.get(index);
-                if (element instanceof JsonObject inner && "text".equals(optionalString(inner, "type"))) {
-                    String text = optionalString(inner, "text");
-                    if (text != null) {
-                        combined.append(text);
+            for (Object element : array) {
+                if (element instanceof Map<?, ?> map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> inner = (Map<String, Object>) map;
+                    if ("text".equals(optionalString(inner, "type"))) {
+                        String text = optionalString(inner, "text");
+                        if (text != null) {
+                            combined.append(text);
+                        }
                     }
                 }
             }
@@ -296,51 +283,46 @@ public record AnthropicMessagesRequest(
     }
 
     /** Parses optional {@code stop_sequences} string array. */
-    private static List<String> parseStopSequences(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static List<String> parseStopSequences(Object value) {
+        if (value == null) {
             return List.of();
         }
-        if (!(value instanceof JsonArray array)) {
+        if (!(value instanceof List<?> array)) {
             throw JaException.invalidArgument("Anthropic stop_sequences must be an array");
         }
         List<String> sequences = new ArrayList<>(array.size());
-        for (int index = 0; index < array.size(); index++) {
-            JsonValue element = array.get(index);
-            if (!(element instanceof JsonString string)) {
+        for (Object element : array) {
+            if (!(element instanceof String string)) {
                 throw JaException.invalidArgument(
                         "Anthropic stop_sequences elements must be strings");
             }
-            sequences.add(string.value());
+            sequences.add(string);
         }
         return sequences;
     }
 
     /** Parses optional Anthropic {@code thinking} configuration object. */
-    private static ThinkingConfig parseThinking(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static ThinkingConfig parseThinking(Object value) {
+        if (value == null) {
             return null;
         }
-        if (!(value instanceof JsonObject object)) {
-            throw JaException.invalidArgument("Anthropic thinking must be an object");
-        }
+        Map<String, Object> object = asObject(value, "Anthropic thinking must be an object");
         String type = requireString(object, "type");
         Integer budgetTokens = optionalInt(object, "budget_tokens");
         return new ThinkingConfig(type, budgetTokens);
     }
 
     /** Extracts optional {@code metadata.user_id} string when present. */
-    private static String parseUserId(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static String parseUserId(Object value) {
+        if (value == null) {
             return null;
         }
-        if (!(value instanceof JsonObject metadata)) {
-            throw JaException.invalidArgument("Anthropic metadata must be an object");
-        }
+        Map<String, Object> metadata = asObject(value, "Anthropic metadata must be an object");
         return optionalString(metadata, "user_id");
     }
 
     /** Reads a required non-blank string field. */
-    private static String requireString(JsonObject object, String key) {
+    private static String requireString(Map<String, Object> object, String key) {
         String value = optionalString(object, key);
         if (value == null || value.isBlank()) {
             throw JaException.invalidArgument("Anthropic field '" + key + "' is required");
@@ -349,35 +331,39 @@ public record AnthropicMessagesRequest(
     }
 
     /** Reads an optional string field, rejecting non-string values. */
-    private static String optionalString(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    private static String optionalString(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
         throw JaException.invalidArgument("Anthropic field '" + key + "' must be a string");
     }
 
     /** Reads a required nested object field. */
-    private static JsonObject requireObject(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value instanceof JsonObject nested) {
-            return nested;
+    private static Map<String, Object> requireObject(Map<String, Object> object, String key) {
+        return asObject(object.get(key), "Anthropic field '" + key + "' must be an object");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asObject(Object value, String errorMessage) {
+        if (value instanceof Map<?, ?> nested) {
+            return (Map<String, Object>) nested;
         }
-        throw JaException.invalidArgument("Anthropic field '" + key + "' must be an object");
+        throw JaException.invalidArgument(errorMessage);
     }
 
     /** Reads an optional exact integer field. */
-    private static Integer optionalInt(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    private static Integer optionalInt(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonNumber number) {
+        if (value instanceof Number number) {
             try {
-                return number.value().intValueExact();
+                return JsonMaps.toBigDecimal(number).intValueExact();
             } catch (ArithmeticException error) {
                 throw JaException.invalidArgument(
                         "Anthropic field '" + key + "' must be an integer");
@@ -387,25 +373,25 @@ public record AnthropicMessagesRequest(
     }
 
     /** Reads an optional finite double field. */
-    private static Double optionalDouble(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    private static Double optionalDouble(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonNumber number) {
-            return number.value().doubleValue();
+        if (value instanceof Number number) {
+            return number.doubleValue();
         }
         throw JaException.invalidArgument("Anthropic field '" + key + "' must be a number");
     }
 
     /** Reads an optional boolean field with an explicit default value. */
-    private static boolean optionalBoolean(JsonObject object, String key, boolean defaultValue) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    private static boolean optionalBoolean(Map<String, Object> object, String key, boolean defaultValue) {
+        Object value = object.get(key);
+        if (value == null) {
             return defaultValue;
         }
-        if (value instanceof JsonBoolean bool) {
-            return bool.value();
+        if (value instanceof Boolean bool) {
+            return bool;
         }
         throw JaException.invalidArgument("Anthropic field '" + key + "' must be a boolean");
     }
@@ -519,12 +505,12 @@ public record AnthropicMessagesRequest(
      * @param name invoked tool name
      * @param input JSON object arguments
      */
-    public record ToolUsePart(String id, String name, JsonObject input) implements ContentPart {
+    public record ToolUsePart(String id, String name, Map<String, Object> input) implements ContentPart {
         /** Rejects null identity fields and defaults null input to an empty JSON object. */
         public ToolUsePart {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(name, "name");
-            input = input == null ? JsonObject.empty() : input;
+            input = input == null ? JsonMaps.empty() : JsonMaps.copyObject(input);
         }
     }
 

@@ -2,11 +2,8 @@
 package io.github.kongweiguang.ja.ai.provider;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -87,12 +84,12 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
     @Override
     protected HttpRequestSpec buildRequest(CompletionRequest request, String credential) {
         CompatibilityProfile compatibility = request.model().compatibility();
-        JsonObject.Builder body = OpenAiProviderSupport.newStreamBody(request);
+        JsonMaps.Builder body = OpenAiProviderSupport.newStreamBody(request);
 
         // Trailing system/developer placement keeps both systemPrompt and prior history byte-stable
         // across turns so prefix caches are not invalidated by volatile per-turn context.
         String systemRole = compatibility.useDeveloperRole() ? "developer" : "system";
-        List<JsonValue> messages = new ArrayList<>();
+        List<Object> messages = new ArrayList<>();
         if (request.systemPrompt() != null) {
             messages.add(OpenAiProviderSupport.roleMessage(systemRole, request.systemPrompt()));
         }
@@ -103,23 +100,23 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
         if (dynamicContext != null && !dynamicContext.isBlank()) {
             messages.add(OpenAiProviderSupport.roleMessage(systemRole, dynamicContext));
         }
-        body.put("messages", new JsonArray(messages));
+        body.put("messages", messages);
 
         if (!request.tools().isEmpty()) {
             body.put("tools", OpenAiProviderSupport.encodeTools(request.tools(), true));
         }
         if (request.responseFormat() != null) {
-            body.put("response_format", JsonObject.builder()
+            body.put("response_format", JsonMaps.builder()
                     .put("type", "json_schema")
                     .put("json_schema", OpenAiProviderSupport.jsonSchemaObject(request.responseFormat()))
                     .build());
         }
-        JsonValue toolChoice = OpenAiProviderSupport.encodeToolChoice(request.toolChoice(), true);
+        Object toolChoice = OpenAiProviderSupport.encodeToolChoice(request.toolChoice(), true);
         if (toolChoice != null) {
             body.put("tool_choice", toolChoice);
         }
         if (compatibility.supportsStreamUsage()) {
-            body.put("stream_options", JsonObject.builder().put("include_usage", true).build());
+            body.put("stream_options", JsonMaps.builder().put("include_usage", true).build());
         }
         if (compatibility.supportsReasoningEffort()
                 && request.thinkingLevel() != ThinkingLevel.OFF) {
@@ -137,23 +134,23 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
     }
 
     /** Converts one domain message to its OpenAI chat representation. */
-    private JsonObject toMessage(Message message, CompatibilityProfile compatibility) {
+    private Map<String, Object> toMessage(Message message, CompatibilityProfile compatibility) {
         if (message instanceof SystemMessage system) {
             return OpenAiProviderSupport.roleMessage(
                     compatibility.useDeveloperRole() ? "developer" : "system",
                     ProviderRequestSupport.renderSystem(system));
         }
         if (message instanceof UserMessage user) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "user")
                     .put("content", OpenAiProviderSupport.encodeUserContent(user.content(), false))
                     .build();
         }
         if (message instanceof AssistantMessage assistant) {
-            JsonObject.Builder converted = JsonObject.builder().put("role", "assistant");
+            JsonMaps.Builder converted = JsonMaps.builder().put("role", "assistant");
             String text = ProviderRequestSupport.text(assistant.content());
             if (text.isEmpty()) {
-                converted.putNull("content");
+                converted.put("content", null);
             } else {
                 converted.put("content", text);
             }
@@ -162,25 +159,25 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
                 converted.put(compatibility.reasoningContentField(), assistant.thinking());
             }
             if (assistant.hasToolCalls()) {
-                List<JsonValue> calls = new ArrayList<>();
+                List<Object> calls = new ArrayList<>();
                 for (ToolCall call : assistant.toolCalls()) {
                     OpenAiProviderSupport.validateReplayable(call);
-                    calls.add(JsonObject.builder()
+                    calls.add(JsonMaps.builder()
                             .put("id", call.id())
                             .put("type", "function")
-                            .put("function", JsonObject.builder()
+                            .put("function", JsonMaps.builder()
                                     .put("name", call.name())
                                     .put("arguments", codec().toJson(call.arguments()))
                                     .build())
                             .build());
                 }
-                converted.put("tool_calls", new JsonArray(calls));
+                converted.put("tool_calls", calls);
             }
             return converted.build();
         }
         if (message instanceof ToolResultMessage result) {
             ProviderRequestSupport.rejectToolResultAttachments(result.content(), "OpenAI");
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "tool")
                     .put("tool_call_id", result.toolCallId())
                     .put("name", result.toolName())
@@ -216,15 +213,15 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
             if (event.data().isBlank()) {
                 return;
             }
-            JsonObject root = codec().parseObject(event.data());
+            Map<String, Object> root = codec().parseObject(event.data());
             raiseProviderError(root);
             readMetadata(root, false);
-            JsonArray choices = ProviderRequestSupport.array(root, "choices");
-            if (choices == null || choices.size() == 0) {
+            List<Object> choices = ProviderRequestSupport.array(root, "choices");
+            if (choices == null || choices.isEmpty()) {
                 return;
             }
-            JsonObject choice = ProviderRequestSupport.objectAt(choices, 0);
-            JsonObject delta = ProviderRequestSupport.object(choice, "delta");
+            Map<String, Object> choice = ProviderRequestSupport.objectAt(choices, 0);
+            Map<String, Object> delta = ProviderRequestSupport.object(choice, "delta");
             if (delta != null) {
                 String reasoningField = request.model().compatibility().reasoningContentField();
                 if (reasoningField != null) {
@@ -237,7 +234,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
                 if (text != null && !text.isEmpty()) {
                     appendText(text);
                 }
-                JsonArray toolCalls = ProviderRequestSupport.array(delta, "tool_calls");
+                List<Object> toolCalls = ProviderRequestSupport.array(delta, "tool_calls");
                 if (toolCalls != null) {
                     appendToolCalls(toolCalls);
                 }
@@ -277,13 +274,13 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
         }
 
         /** Routes interleaved tool fragments by provider index rather than arrival order alone. */
-        private void appendToolCalls(JsonArray calls) {
+        private void appendToolCalls(List<Object> calls) {
             closeText();
             closeThinking();
             for (int index = 0; index < calls.size(); index++) {
-                JsonObject call = ProviderRequestSupport.objectAt(calls, index);
+                Map<String, Object> call = ProviderRequestSupport.objectAt(calls, index);
                 int providerIndex = providerIndex(call);
-                JsonObject function = ProviderRequestSupport.object(call, "function");
+                Map<String, Object> function = ProviderRequestSupport.object(call, "function");
                 OpenAiProviderSupport.ToolAssembly assembly = toolsByProviderIndex.get(providerIndex);
                 if (assembly == null) {
                     String id = function == null ? "" : Objects.toString(
@@ -319,7 +316,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
         }
 
         /** Parses a non-negative provider tool index and reports overflow as a protocol failure. */
-        private static int providerIndex(JsonObject call) {
+        private static int providerIndex(Map<String, Object> call) {
             try {
                 int index = Math.toIntExact(ProviderRequestSupport.longValue(call, "index"));
                 if (index < 0) {
@@ -344,9 +341,8 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
         }
 
         /** Raises an error payload even when a gateway returned HTTP 200. */
-        private void raiseProviderError(JsonObject root) {
-            JsonValue error = root.get("error");
-            if (error == null || error instanceof JsonNull) {
+        private void raiseProviderError(Map<String, Object> root) {
+            if (root.get("error") == null) {
                 return;
             }
             throw OpenAiProviderSupport.classifyError(root, codec(), "OpenAI stream error: ", null);

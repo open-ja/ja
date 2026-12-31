@@ -6,11 +6,12 @@ import io.github.kongweiguang.ja.agent.delivery.LiveRunEvent;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.time.Clock;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -117,7 +118,7 @@ public final class SubRunEventRelay implements AutoCloseable {
         if (closed.get() || event == null) {
             return;
         }
-        JsonObject summary = summarize(event);
+        Map<String, Object> summary = summarize(event);
         if (summary == null) {
             return;
         }
@@ -143,38 +144,38 @@ public final class SubRunEventRelay implements AutoCloseable {
      * Builds a bounded, sanitized summary payload for forwarded child event types, or returns
      * {@code null} when the event is intentionally excluded from parent forwarding.
      */
-    private static JsonObject summarize(AgentEvent event) {
+    private static Map<String, Object> summarize(AgentEvent event) {
         return switch (event) {
             case AgentEvent.MessageDelta delta -> summarizeDelta(delta);
-            case AgentEvent.ToolExecutionStart start -> JsonObject.builder()
+            case AgentEvent.ToolExecutionStart start -> JsonMaps.builder()
                     .put("toolCallId", start.toolCallId())
                     .put("toolName", start.toolName())
                     .put("attempt", start.attempt())
                     .build();
-            case AgentEvent.ToolExecutionEnd end -> JsonObject.builder()
+            case AgentEvent.ToolExecutionEnd end -> JsonMaps.builder()
                     .put("toolCallId", end.toolCallId())
                     .put("toolName", end.toolName())
                     .put("isError", end.result().isError())
                     .build();
-            case AgentEvent.SuspensionOpened opened -> JsonObject.builder()
+            case AgentEvent.SuspensionOpened opened -> JsonMaps.builder()
                     .put("batchId", opened.batch().batchId())
                     .put("itemCount", opened.batch().items().size())
                     .build();
-            case AgentEvent.SuspensionItemResolved resolved -> JsonObject.builder()
+            case AgentEvent.SuspensionItemResolved resolved -> JsonMaps.builder()
                     .put("batchId", resolved.batchId())
                     .put("itemId", resolved.item().itemId())
                     .put("state", resolved.item().state().name())
                     .build();
-            case AgentEvent.RunPaused paused -> JsonObject.builder()
+            case AgentEvent.RunPaused paused -> JsonMaps.builder()
                     .put("actor", paused.actor())
                     .put("reason", SensitiveDataSanitizer.sanitizeDiagnostic(
                             paused.reason(), MAX_DIAGNOSTIC_CHARS))
                     .build();
-            case AgentEvent.RunCompleted completed -> JsonObject.builder()
+            case AgentEvent.RunCompleted completed -> JsonMaps.builder()
                     .put("terminalState", completed.result().state().name())
                     .build();
             case AgentEvent.RunFailed failed -> {
-                JsonObject.Builder builder = JsonObject.builder()
+                JsonMaps.Builder builder = JsonMaps.builder()
                         .put("terminalState", failed.terminalState().name());
                 if (failed.error() != null && failed.error().code() != null) {
                     builder.put("errorCode", failed.error().code());
@@ -186,9 +187,9 @@ public final class SubRunEventRelay implements AutoCloseable {
     }
 
     /** Extracts a compact text summary from assistant streaming deltas without large partials. */
-    private static JsonObject summarizeDelta(AgentEvent.MessageDelta deltaEvent) {
+    private static Map<String, Object> summarizeDelta(AgentEvent.MessageDelta deltaEvent) {
         AssistantMessageEvent delta = deltaEvent.delta();
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("attemptId", deltaEvent.attemptId());
         if (delta instanceof AssistantMessageEvent.TextDelta textDelta) {
             builder.put("deltaType", "text");

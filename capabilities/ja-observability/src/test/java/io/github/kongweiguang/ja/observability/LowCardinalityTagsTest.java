@@ -27,7 +27,7 @@ import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
@@ -244,7 +244,7 @@ class LowCardinalityTagsTest {
                             "stop",
                             null),
                     new AgentEvent.ToolExecutionStart(
-                            key, toolCallId, unlistedMcpTool, "exec-" + i, 0, JsonObject.empty()),
+                            key, toolCallId, unlistedMcpTool, "exec-" + i, 0, JsonMaps.empty()),
                     new AgentEvent.ToolExecutionEnd(
                             key, toolCallId, unlistedMcpTool, "exec-" + i, ToolResult.text("ok")),
                     new AgentEvent.ToolOutcomeUnknown(

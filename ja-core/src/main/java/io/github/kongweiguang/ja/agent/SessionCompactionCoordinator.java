@@ -38,13 +38,14 @@ import io.github.kongweiguang.ja.agent.context.ContextUsage;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -199,7 +200,7 @@ final class SessionCompactionCoordinator {
             ExecutionFence initialFence = new ExecutionFence(
                     session.deps.instanceId(), 0L, nowBeforeReserve.plus(session.deps.leaseDuration()));
             RunAccounting initialAccounting = RunAccounting.ZERO.withUnknownUsage();
-            JsonObject inProgressMetadata = SessionCompactionSupport.encodeManualCompactionMetadata(
+            Map<String, Object> inProgressMetadata = SessionCompactionSupport.encodeManualCompactionMetadata(
                     request.trigger(), "IN_PROGRESS", null, false);
             StoredRun startRun = new StoredRun(
                     compactionRunKey,
@@ -236,7 +237,7 @@ final class SessionCompactionCoordinator {
                     OutputProgress.none(),
                     PendingQueues.empty(),
                     List.of());
-            JsonObject startedPayload = JsonObject.builder()
+            Map<String, Object> startedPayload = JsonMaps.builder()
                     .put("trigger", request.trigger().name())
                     .put("status", "IN_PROGRESS")
                     .build();
@@ -511,7 +512,7 @@ final class SessionCompactionCoordinator {
                                 null));
             }
         }
-        JsonObject meta = SessionCompactionSupport.isManualCompactionMetadata(stored.terminalResultJson())
+        Map<String, Object> meta = SessionCompactionSupport.isManualCompactionMetadata(stored.terminalResultJson())
                 ? stored.terminalResultJson()
                 : null;
         boolean deadlineExceeded = meta != null && SessionCompactionSupport.optionalJsonBoolean(meta, "deadlineExceeded");

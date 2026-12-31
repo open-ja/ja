@@ -14,8 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -90,31 +90,31 @@ class ProviderMultimodalTest {
                 completions(server).withCapabilities(fullCapabilities()));
         await(provider, request);
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        JsonArray blocks = userBlocks(body.getArray("messages").get(0));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        List<Object> blocks = userBlocks(JsonMaps.getList(body, "messages").get(0));
         assertEquals(4, blocks.size());
-        assertEquals("Analyze", ((JsonObject) blocks.get(0)).getString("text"));
+        assertEquals("Analyze", JsonMaps.getString(ProviderRequestSupport.objectAt(blocks, 0), "text"));
 
-        JsonObject file = (JsonObject) blocks.get(1);
-        assertEquals("file", file.getString("type"));
-        JsonObject filePayload = file.getObject("file");
-        assertEquals("report.pdf", filePayload.getString("filename"));
+        Map<String, Object> file = ProviderRequestSupport.objectAt(blocks, 1);
+        assertEquals("file", JsonMaps.getString(file, "type"));
+        Map<String, Object> filePayload = JsonMaps.getObject(file, "file");
+        assertEquals("report.pdf", JsonMaps.getString(filePayload, "filename"));
         assertEquals(
                 "data:application/pdf;base64," + pdfBase64(),
-                filePayload.getString("file_data"));
+                JsonMaps.getString(filePayload, "file_data"));
 
-        JsonObject documentText = (JsonObject) blocks.get(2);
-        assertEquals("text", documentText.getString("type"));
+        Map<String, Object> documentText = ProviderRequestSupport.objectAt(blocks, 2);
+        assertEquals("text", JsonMaps.getString(documentText, "type"));
         assertEquals(
                 "<document filename=\"notes.txt\" mime=\"text/plain\">\n"
                         + DOCUMENT_TEXT + "\n</document>",
-                documentText.getString("text"));
+                JsonMaps.getString(documentText, "text"));
 
-        JsonObject image = (JsonObject) blocks.get(3);
-        assertEquals("image_url", image.getString("type"));
+        Map<String, Object> image = ProviderRequestSupport.objectAt(blocks, 3);
+        assertEquals("image_url", JsonMaps.getString(image, "type"));
         assertEquals(
                 "data:image/png;base64," + IMAGE_BASE64,
-                image.getObject("image_url").getString("url"));
+                JsonMaps.getString(JsonMaps.getObject(image, "image_url"), "url"));
     }
 
     /** Verifies OpenAI Responses encodes input_file, delimited input_text, and input_image blocks. */
@@ -130,33 +130,33 @@ class ProviderMultimodalTest {
                 responses(server).withCapabilities(fullCapabilities()));
         await(provider, request);
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        JsonObject userItem = (JsonObject) body.getArray("input").get(0);
-        JsonArray blocks = userItem.getArray("content");
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> userItem = ProviderRequestSupport.objectAt(JsonMaps.getList(body, "input"), 0);
+        List<Object> blocks = JsonMaps.getList(userItem, "content");
         assertEquals(4, blocks.size());
-        JsonObject textBlock = (JsonObject) blocks.get(0);
-        assertEquals("input_text", textBlock.getString("type"));
-        assertEquals("Analyze", textBlock.getString("text"));
+        Map<String, Object> textBlock = ProviderRequestSupport.objectAt(blocks, 0);
+        assertEquals("input_text", JsonMaps.getString(textBlock, "type"));
+        assertEquals("Analyze", JsonMaps.getString(textBlock, "text"));
 
-        JsonObject file = (JsonObject) blocks.get(1);
-        assertEquals("input_file", file.getString("type"));
-        assertEquals("report.pdf", file.getString("filename"));
+        Map<String, Object> file = ProviderRequestSupport.objectAt(blocks, 1);
+        assertEquals("input_file", JsonMaps.getString(file, "type"));
+        assertEquals("report.pdf", JsonMaps.getString(file, "filename"));
         assertEquals(
                 "data:application/pdf;base64," + pdfBase64(),
-                file.getString("file_data"));
+                JsonMaps.getString(file, "file_data"));
 
-        JsonObject documentText = (JsonObject) blocks.get(2);
-        assertEquals("input_text", documentText.getString("type"));
+        Map<String, Object> documentText = ProviderRequestSupport.objectAt(blocks, 2);
+        assertEquals("input_text", JsonMaps.getString(documentText, "type"));
         assertEquals(
                 "<document filename=\"notes.txt\" mime=\"text/plain\">\n"
                         + DOCUMENT_TEXT + "\n</document>",
-                documentText.getString("text"));
+                JsonMaps.getString(documentText, "text"));
 
-        JsonObject image = (JsonObject) blocks.get(3);
-        assertEquals("input_image", image.getString("type"));
+        Map<String, Object> image = ProviderRequestSupport.objectAt(blocks, 3);
+        assertEquals("input_image", JsonMaps.getString(image, "type"));
         assertEquals(
                 "data:image/png;base64," + IMAGE_BASE64,
-                image.getString("image_url"));
+                JsonMaps.getString(image, "image_url"));
     }
 
     /** Verifies Anthropic encodes base64 PDF, native text document, and base64 image blocks. */
@@ -176,35 +176,35 @@ class ProviderMultimodalTest {
                 anthropic(server).withCapabilities(fullCapabilities()));
         await(provider, request);
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        JsonArray blocks = userBlocks(body.getArray("messages").get(0));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        List<Object> blocks = userBlocks(JsonMaps.getList(body, "messages").get(0));
         assertEquals(4, blocks.size());
-        JsonObject textBlock = (JsonObject) blocks.get(0);
-        assertEquals("text", textBlock.getString("type"));
-        assertEquals("Analyze", textBlock.getString("text"));
+        Map<String, Object> textBlock = ProviderRequestSupport.objectAt(blocks, 0);
+        assertEquals("text", JsonMaps.getString(textBlock, "type"));
+        assertEquals("Analyze", JsonMaps.getString(textBlock, "text"));
 
-        JsonObject pdf = (JsonObject) blocks.get(1);
-        assertEquals("document", pdf.getString("type"));
-        assertEquals("report.pdf", pdf.getString("title"));
-        JsonObject pdfSource = pdf.getObject("source");
-        assertEquals("base64", pdfSource.getString("type"));
-        assertEquals("application/pdf", pdfSource.getString("media_type"));
-        assertEquals(pdfBase64(), pdfSource.getString("data"));
+        Map<String, Object> pdf = ProviderRequestSupport.objectAt(blocks, 1);
+        assertEquals("document", JsonMaps.getString(pdf, "type"));
+        assertEquals("report.pdf", JsonMaps.getString(pdf, "title"));
+        Map<String, Object> pdfSource = JsonMaps.getObject(pdf, "source");
+        assertEquals("base64", JsonMaps.getString(pdfSource, "type"));
+        assertEquals("application/pdf", JsonMaps.getString(pdfSource, "media_type"));
+        assertEquals(pdfBase64(), JsonMaps.getString(pdfSource, "data"));
 
-        JsonObject document = (JsonObject) blocks.get(2);
-        assertEquals("document", document.getString("type"));
-        assertEquals("notes.txt", document.getString("title"));
-        JsonObject textSource = document.getObject("source");
-        assertEquals("text", textSource.getString("type"));
-        assertEquals("text/plain", textSource.getString("media_type"));
-        assertEquals(DOCUMENT_TEXT, textSource.getString("data"));
+        Map<String, Object> document = ProviderRequestSupport.objectAt(blocks, 2);
+        assertEquals("document", JsonMaps.getString(document, "type"));
+        assertEquals("notes.txt", JsonMaps.getString(document, "title"));
+        Map<String, Object> textSource = JsonMaps.getObject(document, "source");
+        assertEquals("text", JsonMaps.getString(textSource, "type"));
+        assertEquals("text/plain", JsonMaps.getString(textSource, "media_type"));
+        assertEquals(DOCUMENT_TEXT, JsonMaps.getString(textSource, "data"));
 
-        JsonObject image = (JsonObject) blocks.get(3);
-        assertEquals("image", image.getString("type"));
-        JsonObject imageSource = image.getObject("source");
-        assertEquals("base64", imageSource.getString("type"));
-        assertEquals("image/png", imageSource.getString("media_type"));
-        assertEquals(IMAGE_BASE64, imageSource.getString("data"));
+        Map<String, Object> image = ProviderRequestSupport.objectAt(blocks, 3);
+        assertEquals("image", JsonMaps.getString(image, "type"));
+        Map<String, Object> imageSource = JsonMaps.getObject(image, "source");
+        assertEquals("base64", JsonMaps.getString(imageSource, "type"));
+        assertEquals("image/png", JsonMaps.getString(imageSource, "media_type"));
+        assertEquals(IMAGE_BASE64, JsonMaps.getString(imageSource, "data"));
     }
 
     /** Verifies provider ceilings narrow model declarations and never expand conservative routes. */
@@ -322,8 +322,9 @@ class ProviderMultimodalTest {
     }
 
     /** Extracts the user content array from a JSON message object. */
-    private static JsonArray userBlocks(io.github.kongweiguang.ja.ai.json.JsonValue message) {
-        return ((JsonObject) message).getArray("content");
+    @SuppressWarnings("unchecked")
+    private static List<Object> userBlocks(Object message) {
+        return JsonMaps.getList((Map<String, Object>) message, "content");
     }
 
     /** Waits for a streamed request to finish so its HTTP request can be inspected. */

@@ -8,14 +8,12 @@ import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
@@ -31,6 +29,7 @@ import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -97,7 +96,7 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
     private Object[] bindArguments(
             Method method,
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         CancellationToken effectiveCancellation =
@@ -123,8 +122,8 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
             }
             // Match JavaTypeSchemaGenerator so @JsonProperty aliases bind to the advertised schema name.
             String name = parameterName(parameter);
-            JsonValue value = arguments.get(name);
-            if (value == null || value instanceof JsonNull) {
+            Object value = arguments.get(name);
+            if (value == null) {
                 if (type.isPrimitive()) {
                     throw JaException.invalidArgument("Missing primitive parameter: " + name);
                 }
@@ -149,7 +148,7 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
     }
 
     /** Uses Jackson 2 only at the reflection boundary for Records, POJOs, and scalar values. */
-    private Object convert(JsonValue value, Type targetType, String parameterName) {
+    private Object convert(Object value, Type targetType, String parameterName) {
         if (targetType instanceof Class<?> clazz && clazz.isInstance(value)) {
             return value;
         }
@@ -186,8 +185,9 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
         if (value instanceof String text) {
             return ToolResult.text(text);
         }
-        if (value instanceof JsonValue json) {
-            return ToolResult.of(List.of(TextContent.of(codec.toJson(json))), json, false);
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> details = JsonMaps.copyObject(map);
+            return ToolResult.of(List.of(TextContent.of(codec.toJson(details))), details, false);
         }
         if (value instanceof ContentBlock block) {
             return ToolResult.of(List.of(block), null, false);
@@ -196,11 +196,14 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
             List<ContentBlock> content = list.stream().map(ContentBlock.class::cast).toList();
             return ToolResult.of(content, null, false);
         }
-        String json = codec.serialize(value);
-        JsonValue details;
+        String json = codec.toJson(value);
+        Map<String, Object> details = null;
         try {
-            details = codec.parse(json);
-        } catch (JaException error) {
+            Object parsed = codec.parse(json);
+            if (parsed instanceof Map<?, ?> map) {
+                details = JsonMaps.copyObject(map);
+            }
+        } catch (JaException ignored) {
             details = null;
         }
         return ToolResult.of(List.of(TextContent.of(json)), details, false);
@@ -238,7 +241,7 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
         @Override
         public CompletionStage<ToolResult> execute(
                 ToolCallContext context,
-                JsonObject arguments,
+                Map<String, Object> arguments,
                 CancellationToken cancellation,
                 ToolUpdateSink updates) {
             if (flags.executionTarget() == ToolExecutionTarget.EXTERNAL) {

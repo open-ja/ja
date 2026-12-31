@@ -35,7 +35,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
@@ -95,7 +95,7 @@ class StdioMcpClientTest {
                     .enqueueToolCall(
                             "call-stdio-1",
                             discovered.getFirst().definition().name(),
-                            JsonObject.builder().put("text", "hello").build());
+                            JsonMaps.builder().put("text", "hello").build());
             try (AgentRuntime runtime = AgentRuntime.builder()
                     .model(ModelRef.mock("test-model"))
                     .providerRegistry(new ProviderRegistry(List.of(provider)))
@@ -172,7 +172,7 @@ class StdioMcpClientTest {
                 TIMEOUT);
         try (transport; StdioMcpClient client = new StdioMcpClient(config, transport)) {
             CompletableFuture<Throwable> first = capture(
-                    () -> client.callTool("echo", JsonObject.empty(), CancellationToken.none()));
+                    () -> client.callTool("echo", JsonMaps.empty(), CancellationToken.none()));
             awaitMethod(tempDir, "initialize", 1);
 
             // Hold the notification writer after the child publishes its initialize response.
@@ -191,7 +191,7 @@ class StdioMcpClientTest {
             assertEquals(0, countMethod(tempDir, "tools/call"));
 
             McpCallResult recovered =
-                    client.callTool("echo", JsonObject.empty(), CancellationToken.none());
+                    client.callTool("echo", JsonMaps.empty(), CancellationToken.none());
             assertEquals("stdio-ok", text(recovered));
             assertEquals(2, launchCount(tempDir));
             assertEquals(2, countMethod(tempDir, "initialize"));
@@ -214,7 +214,7 @@ class StdioMcpClientTest {
             CompletableFuture<Throwable> first;
             try {
                 first = capture(
-                        () -> client.callTool("echo", JsonObject.empty(), CancellationToken.none()));
+                        () -> client.callTool("echo", JsonMaps.empty(), CancellationToken.none()));
                 waitUntil(() -> transport.writeLock.hasQueuedThreads(), 3L);
                 restartAndWait(client, tempDir, 1);
             } finally {
@@ -227,7 +227,7 @@ class StdioMcpClientTest {
             assertEquals(0, countMethod(tempDir, "tools/call"));
 
             McpCallResult recovered =
-                    client.callTool("echo", JsonObject.empty(), CancellationToken.none());
+                    client.callTool("echo", JsonMaps.empty(), CancellationToken.none());
             assertEquals("stdio-ok", text(recovered));
             assertEquals(2, launchCount(tempDir));
             assertEquals(2, countMethod(tempDir, "initialize"));
@@ -364,7 +364,7 @@ class StdioMcpClientTest {
             restartAndWait(client, tempDir, 1);
 
             McpCallResult result =
-                    client.callTool("debit", JsonObject.empty(), CancellationToken.none());
+                    client.callTool("debit", JsonMaps.empty(), CancellationToken.none());
             assertEquals("debit-ok", text(result));
             assertEquals(2, launchCount(tempDir));
             assertEquals(1, readSideEffects(tempDir).size());
@@ -381,7 +381,7 @@ class StdioMcpClientTest {
             try (AutoCloseable ignored = client.onToolsListChanged(changed::countDown)) {
                 restartAndWait(client, tempDir, 1);
                 McpCallResult result =
-                        client.callTool("debit", JsonObject.empty(), CancellationToken.none());
+                        client.callTool("debit", JsonMaps.empty(), CancellationToken.none());
                 assertEquals("debit-ok", text(result));
                 assertTrue(changed.await(3L, TimeUnit.SECONDS));
                 assertEquals(1, readSideEffects(tempDir).size());
@@ -397,7 +397,7 @@ class StdioMcpClientTest {
                 tempDir, "padded-initialize-id", Duration.ofMillis(600L))) {
             McpTransportException failure = assertThrows(
                     McpTransportException.class,
-                    () -> client.callTool("echo", JsonObject.empty(), CancellationToken.none()));
+                    () -> client.callTool("echo", JsonMaps.empty(), CancellationToken.none()));
             assertEquals(DispatchState.NOT_SENT, failure.dispatchState());
             assertEquals(JaErrorCode.NETWORK_TIMEOUT, failure.errorCode());
             assertEquals(1, countMethod(tempDir, "initialize"));
@@ -420,13 +420,13 @@ class StdioMcpClientTest {
 
                 assertTrue(transport.isAlive());
                 assertTrue(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
-                JsonObject ping = JsonObject.builder()
+                Map<String, Object> ping = JsonMaps.builder()
                         .put("jsonrpc", "2.0")
                         .put("id", 99L)
                         .put("method", "ping")
-                        .put("params", JsonObject.empty())
+                        .put("params", JsonMaps.empty())
                         .build();
-                JsonObject response = transport.sendRequest(
+                Map<String, Object> response = transport.sendRequest(
                         ping,
                         Map.of(),
                         McpRequestContext.of(config.id()),
@@ -456,7 +456,7 @@ class StdioMcpClientTest {
                 }
             })) {
                 McpCallResult result =
-                        client.callTool("echo", JsonObject.empty(), CancellationToken.none());
+                        client.callTool("echo", JsonMaps.empty(), CancellationToken.none());
                 assertEquals("stdio-ok", text(result));
                 assertTrue(listenerDone.await(3L, TimeUnit.SECONDS));
                 assertNull(listenerFailure.get());
@@ -496,7 +496,7 @@ class StdioMcpClientTest {
         try (StdioMcpClient client = newClient(tempDir, "normal", TIMEOUT)) {
             McpTransportException failure = assertThrows(
                     McpTransportException.class,
-                    () -> client.callTool(" ", JsonObject.empty(), CancellationToken.none()));
+                    () -> client.callTool(" ", JsonMaps.empty(), CancellationToken.none()));
             assertEquals(DispatchState.NOT_SENT, failure.dispatchState());
             assertEquals(JaErrorCode.INVALID_ARGUMENT, failure.errorCode());
             assertEquals(0, launchCount(tempDir));
@@ -513,7 +513,7 @@ class StdioMcpClientTest {
                 McpTransportException failure = assertThrows(
                         McpTransportException.class,
                         () -> client.callTool(
-                                "debit", JsonObject.empty(), CancellationToken.none()));
+                                "debit", JsonMaps.empty(), CancellationToken.none()));
                 assertEquals(DispatchState.NOT_SENT, failure.dispatchState());
                 assertTrue(failure.getMessage().contains("drifted or vanished"));
                 assertTrue(changed.await(3L, TimeUnit.SECONDS));
@@ -585,7 +585,7 @@ class StdioMcpClientTest {
                 CancellationToken.none(),
                 ToolUpdateSink.noop());
         return adapter.execute(
-                        context, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                        context, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .get(5L, TimeUnit.SECONDS);
     }

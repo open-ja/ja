@@ -48,11 +48,10 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolOutcomeUnknownException;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
-import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.spi.ModelProvider;
 import io.github.kongweiguang.ja.ai.spi.ProviderRegistry;
@@ -63,6 +62,7 @@ import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -204,7 +204,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("approve_me")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-1", "approve_me", JsonObject.empty())
+                .enqueueToolCall("call-1", "approve_me", Map.of())
                 .enqueueText("approved");
         SessionKey key = new SessionKey("tenant", "user", "hitl-same-jvm");
 
@@ -244,7 +244,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("approve_jsonl")))
                 .build());
         Phase9TestFixtures.ScriptedProvider firstProvider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-jsonl", "approve_jsonl", JsonObject.empty());
+                .enqueueToolCall("call-jsonl", "approve_jsonl", Map.of());
         SessionKey key = new SessionKey("tenant", "user", "jsonl-restart");
         String runId;
         try (AgentRuntime runtime = runtime(
@@ -357,7 +357,7 @@ class DynamicProfileIntegrationTest {
                         .build())
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-tighten", "tighten_tool", JsonObject.empty())
+                .enqueueToolCall("call-tighten", "tighten_tool", Map.of())
                 .enqueueText("after-rejection");
         InMemoryAgentStore store = new InMemoryAgentStore(clock);
         SessionKey key = new SessionKey("t", "u", "tighten");
@@ -412,10 +412,9 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("redact_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-redact", "redact_tool", JsonObject.builder()
-                        .put("secret", JsonString.of("raw-secret"))
-                        .put("rawField", JsonString.of("raw-value"))
-                        .build());
+                .enqueueToolCall("call-redact", "redact_tool", JsonMaps.of(
+                        "secret", "raw-secret",
+                        "rawField", "raw-value"));
         SessionKey key = new SessionKey("t", "u", "redaction");
 
         try (AgentRuntime runtime = AgentRuntime.builder()
@@ -427,10 +426,9 @@ class DynamicProfileIntegrationTest {
                 .guardrail((context, currentTool, arguments) ->
                         new GuardrailDecision.AskApproval(
                                 "review-reason",
-                                JsonObject.builder()
-                                        .put("secret", JsonString.of("raw-secret"))
-                                        .put("rawField", JsonString.of("raw-value"))
-                                        .build()))
+                                JsonMaps.of(
+                                        "secret", "raw-secret",
+                                        "rawField", "raw-value")))
                 .autoRecovery(false)
                 .build()) {
             AgentSession session = runtime.openSession(key);
@@ -544,7 +542,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("delete_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-delete", "delete_tool", JsonObject.empty())
+                .enqueueToolCall("call-delete", "delete_tool", Map.of())
                 .enqueueText("must-not-run");
         SessionKey key = new SessionKey("t", "u", "delete");
 
@@ -572,7 +570,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("revoke_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-revoke", "revoke_tool", JsonObject.empty())
+                .enqueueToolCall("call-revoke", "revoke_tool", Map.of())
                 .enqueueText("must-not-run");
         SessionKey key = new SessionKey("t", "u", "revoke-scope");
 
@@ -606,7 +604,7 @@ class DynamicProfileIntegrationTest {
                 .build());
         SwitchableResolver resolver = new SwitchableResolver(registry);
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-history", "history_tool", JsonObject.empty())
+                .enqueueToolCall("call-history", "history_tool", Map.of())
                 .enqueueText("recovered");
         InMemoryAgentStore store = new InMemoryAgentStore();
         SessionKey key = new SessionKey("t", "u", "history");
@@ -626,7 +624,7 @@ class DynamicProfileIntegrationTest {
         // that the same durable run can recover after the registry becomes healthy again.
         SwitchableResolver transientResolver = new SwitchableResolver(registry);
         Phase9TestFixtures.ScriptedProvider transientProvider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-transient", "history_tool", JsonObject.empty())
+                .enqueueToolCall("call-transient", "history_tool", Map.of())
                 .enqueueText("recovered");
         InMemoryAgentStore transientStore = new InMemoryAgentStore();
         SessionKey transientKey = new SessionKey("t", "u", "transient");
@@ -683,7 +681,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("unknown_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-unknown", "unknown_tool", JsonObject.empty())
+                .enqueueToolCall("call-unknown", "unknown_tool", Map.of())
                 .enqueueText("must-not-run");
         InMemoryAgentStore store = new InMemoryAgentStore();
         SessionKey key = new SessionKey("t", "u", "unknown");
@@ -734,7 +732,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("required_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-required", "required_tool", JsonObject.empty())
+                .enqueueToolCall("call-required", "required_tool", Map.of())
                 .enqueueText("after-rejection");
         SessionKey key = new SessionKey("t", "u", "required");
 
@@ -745,7 +743,7 @@ class DynamicProfileIntegrationTest {
                 .store(new InMemoryAgentStore())
                 .tool(tool)
                 .guardrail((context, currentTool, arguments) ->
-                        new GuardrailDecision.AskApproval("initial-review", JsonObject.empty()))
+                        new GuardrailDecision.AskApproval("initial-review", Map.of()))
                 .autoRecovery(false)
                 .build()) {
             AgentSession session = runtime.openSession(key);
@@ -783,7 +781,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("turn_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-turn", "turn_tool", JsonObject.empty())
+                .enqueueToolCall("call-turn", "turn_tool", Map.of())
                 .enqueueText("must-not-run");
         SessionKey key = new SessionKey("t", "u", "turn");
 
@@ -816,7 +814,7 @@ class DynamicProfileIntegrationTest {
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
                 .enqueueText("parent-done")
-                .enqueueToolCall("child-call", "child_approval", JsonObject.empty())
+                .enqueueToolCall("child-call", "child_approval", Map.of())
                 .enqueueText("child-done");
         SessionKey key = new SessionKey("t", "u", "child-recovery");
 
@@ -937,7 +935,7 @@ class DynamicProfileIntegrationTest {
                 .toolScope(AccessScope.only(Set.of("catalog_tool")))
                 .build());
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-catalog", "catalog_tool", JsonObject.empty())
+                .enqueueToolCall("call-catalog", "catalog_tool", Map.of())
                 .enqueueText("must-not-run");
         SessionKey key = new SessionKey("t", "u", "catalog-revoke");
 

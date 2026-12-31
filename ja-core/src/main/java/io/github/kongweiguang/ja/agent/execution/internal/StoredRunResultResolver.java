@@ -16,10 +16,7 @@ import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -251,25 +248,25 @@ public final class StoredRunResultResolver {
     }
 
     /** Replaces persisted binary attachment blocks with safe markers during result restoration. */
-    private static JsonValue omitAttachments(JsonValue payload) {
-        if (!(payload instanceof JsonObject object)) {
+    private static Object omitAttachments(Object payload) {
+        if (!(payload instanceof Map<?, ?> object)) {
             return payload;
         }
-        JsonValue content = object.get("content");
-        if (!(content instanceof JsonArray array)) {
+        Object content = object.get("content");
+        if (!(content instanceof List<?> array)) {
             return object;
         }
         boolean modified = false;
-        List<JsonValue> blocks = new ArrayList<>(array.size());
-        for (JsonValue value : array.values()) {
-            if (value instanceof JsonObject block) {
-                JsonValue typeValue = block.get("type");
-                String type = typeValue instanceof JsonString s ? s.value() : null;
+        List<Object> blocks = new ArrayList<>(array.size());
+        for (Object value : array) {
+            if (value instanceof Map<?, ?> block) {
+                Object typeValue = block.get("type");
+                String type = typeValue instanceof String s ? s : null;
                 if ("attachment".equals(type) || "image".equals(type) || "document".equals(type)) {
-                    JsonValue mimeValue = block.get("mimeType");
-                    String mime = mimeValue instanceof JsonString s ? s.value() : null;
+                    Object mimeValue = block.get("mimeType");
+                    String mime = mimeValue instanceof String s ? s : null;
                     String safeMime = mime == null || mime.isBlank() ? "unknown" : mime.strip();
-                    blocks.add(JsonObject.builder()
+                    blocks.add(JsonMaps.builder()
                             .put("type", "text")
                             .put("text", "[omitted attachment: " + safeMime + "]")
                             .build());
@@ -282,12 +279,13 @@ public final class StoredRunResultResolver {
         if (!modified) {
             return object;
         }
-        JsonObject.Builder builder = JsonObject.builder();
-        for (Map.Entry<String, JsonValue> field : object.fields().entrySet()) {
-            if ("content".equals(field.getKey())) {
-                builder.put("content", JsonArray.of(blocks));
+        JsonMaps.Builder builder = JsonMaps.builder();
+        for (Map.Entry<?, ?> field : object.entrySet()) {
+            String key = String.valueOf(field.getKey());
+            if ("content".equals(key)) {
+                builder.put("content", blocks);
             } else {
-                builder.put(field.getKey(), field.getValue());
+                builder.put(key, field.getValue());
             }
         }
         return builder.build();

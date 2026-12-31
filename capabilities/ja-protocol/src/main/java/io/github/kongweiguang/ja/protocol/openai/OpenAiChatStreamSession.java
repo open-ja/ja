@@ -9,9 +9,8 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -153,7 +152,7 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
                 turnHasToolCalls = true;
                 markContentEmitted();
                 frames.add(deltaChunk(newDeltaBuilder()
-                        .put("tool_calls", JsonArray.of(toolCallEntry(openAiIndex, d.toolCallId(), d.toolName(), "")))
+                        .put("tool_calls", List.of(toolCallEntry(openAiIndex, d.toolCallId(), d.toolName(), "")))
                         .build()));
             }
             case AssistantMessageEvent.ToolCallDelta d -> {
@@ -168,7 +167,7 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
                 toolArgsEmittedByContentIndex.add(d.contentIndex());
                 markContentEmitted();
                 frames.add(deltaChunk(newDeltaBuilder()
-                        .put("tool_calls", JsonArray.of(toolCallDelta(openAiIndex, d.delta()))).build()));
+                        .put("tool_calls", List.of(toolCallDelta(openAiIndex, d.delta()))).build()));
             }
             case AssistantMessageEvent.ToolCallEnd d -> handleToolCallEnd(d, frames);
             case AssistantMessageEvent.Done d -> {
@@ -195,14 +194,14 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
         markContentEmitted();
         if (existingIndex != null) {
             frames.add(deltaChunk(newDeltaBuilder()
-                    .put("tool_calls", JsonArray.of(toolCallDelta(existingIndex, encodedArgs))).build()));
+                    .put("tool_calls", List.of(toolCallDelta(existingIndex, encodedArgs))).build()));
             return;
         }
         int openAiIndex = nextToolIndex++;
         toolIndexByContentIndex.put(end.contentIndex(), openAiIndex);
         turnHasToolCalls = true;
         frames.add(deltaChunk(newDeltaBuilder().put("tool_calls",
-                JsonArray.of(toolCallEntry(openAiIndex, toolCall.id(), toolCall.name(), encodedArgs))).build()));
+                List.of(toolCallEntry(openAiIndex, toolCall.id(), toolCall.name(), encodedArgs))).build()));
     }
 
     @Override
@@ -220,7 +219,7 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
                 turnHasToolCalls = true;
                 markContentEmitted();
                 frames.add(deltaChunk(newDeltaBuilder().put("tool_calls",
-                        JsonArray.of(toolCallEntry(openAiIndex, call.id(), call.name(), encodeToolArguments(call))))
+                        List.of(toolCallEntry(openAiIndex, call.id(), call.name(), encodeToolArguments(call))))
                         .build()));
             }
         }
@@ -247,12 +246,12 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
         }
         if (!finished) {
             finished = true;
-            frames.add(dataFrame(chunkEnvelope(JsonArray.of(JsonObject.builder()
-                    .put("index", 0L).put("delta", JsonObject.empty()).put("finish_reason", finishReason)
+            frames.add(dataFrame(chunkEnvelope(List.of(JsonMaps.builder()
+                    .put("index", 0L).put("delta", JsonMaps.empty()).put("finish_reason", finishReason)
                     .build()), null)));
             if (includeUsage()) {
                 frames.add(dataFrame(chunkEnvelope(
-                        JsonArray.of(), OpenAiChatProtocolAdapter.encodeUsage(resolveFinalUsage()))));
+                        List.of(), OpenAiChatProtocolAdapter.encodeUsage(resolveFinalUsage()))));
             }
         }
         markTerminated();
@@ -260,22 +259,22 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
     }
 
     private String encodeToolArguments(ToolCall toolCall) {
-        return toolCall.arguments().size() == 0 ? "{}" : toJson(toolCall.arguments());
+        return toolCall.arguments().isEmpty() ? "{}" : toJson(toolCall.arguments());
     }
 
-    private static JsonObject toolCallEntry(int index, String id, String name, String arguments) {
-        return JsonObject.builder().put("index", index).put("id", id).put("type", "function")
-                .put("function", JsonObject.builder().put("name", name).put("arguments", arguments).build())
+    private static Map<String, Object> toolCallEntry(int index, String id, String name, String arguments) {
+        return JsonMaps.builder().put("index", index).put("id", id).put("type", "function")
+                .put("function", JsonMaps.builder().put("name", name).put("arguments", arguments).build())
                 .build();
     }
 
-    private static JsonObject toolCallDelta(int index, String arguments) {
-        return JsonObject.builder().put("index", index)
-                .put("function", JsonObject.builder().put("arguments", arguments).build()).build();
+    private static Map<String, Object> toolCallDelta(int index, String arguments) {
+        return JsonMaps.builder().put("index", index)
+                .put("function", JsonMaps.builder().put("arguments", arguments).build()).build();
     }
 
-    private JsonObject.Builder newDeltaBuilder() {
-        JsonObject.Builder delta = JsonObject.builder();
+    private JsonMaps.Builder newDeltaBuilder() {
+        JsonMaps.Builder delta = JsonMaps.builder();
         if (!roleEmitted) {
             delta.put("role", "assistant");
             roleEmitted = true;
@@ -283,13 +282,13 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
         return delta;
     }
 
-    private WireFrame deltaChunk(JsonObject delta) {
-        return dataFrame(chunkEnvelope(JsonArray.of(JsonObject.builder()
-                .put("index", 0L).put("delta", delta).putNull("finish_reason").build()), null));
+    private WireFrame deltaChunk(Map<String, Object> delta) {
+        return dataFrame(chunkEnvelope(List.of(JsonMaps.builder()
+                .put("index", 0L).put("delta", delta).put("finish_reason", null).build()), null));
     }
 
-    private JsonObject chunkEnvelope(JsonArray choices, JsonObject usage) {
-        JsonObject.Builder root = JsonObject.builder()
+    private Map<String, Object> chunkEnvelope(List<Object> choices, Map<String, Object> usage) {
+        JsonMaps.Builder root = JsonMaps.builder()
                 .put("id", completionId).put("object", "chat.completion.chunk")
                 .put("created", createdEpochSec).put("model", modelId()).put("choices", choices);
         if (usage != null) {

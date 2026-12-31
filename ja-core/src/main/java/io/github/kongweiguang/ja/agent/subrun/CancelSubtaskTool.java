@@ -12,12 +12,11 @@ import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -78,7 +77,7 @@ public final class CancelSubtaskTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -95,17 +94,17 @@ public final class CancelSubtaskTool implements AgentTool {
         }
         String reason = "Cancelled by parent run";
         if (arguments.containsKey("reason")) {
-            JsonValue reasonValue = arguments.get("reason");
-            if (!(reasonValue instanceof JsonString reasonString)) {
+            Object reasonValue = arguments.get("reason");
+            if (!(reasonValue instanceof String reasonString)) {
                 return SubRunToolSupport.error(
                         "Invalid cancel_subtask arguments: 'reason' must be a string");
             }
-            if (reasonString.value().length() > MAX_REASON_LENGTH) {
+            if (reasonString.length() > MAX_REASON_LENGTH) {
                 return SubRunToolSupport.error(
                         "Invalid cancel_subtask arguments: 'reason' must not exceed 512 characters");
             }
-            if (!reasonString.value().isBlank()) {
-                reason = reasonString.value();
+            if (!reasonString.isBlank()) {
+                reason = reasonString;
             }
         }
         try {
@@ -123,7 +122,7 @@ public final class CancelSubtaskTool implements AgentTool {
                     "subrun:" + parentRun.runId(),
                     reason);
             CancelResult result = executor.cancelChild(parentRun, cancelRequest);
-            JsonObject payload = JsonObject.builder()
+            Map<String, Object> payload = JsonMaps.builder()
                     .put("childSessionId", childRunKey.sessionId())
                     .put("childRunId", childRunKey.runId())
                     .put("state", result.state().name())
@@ -140,21 +139,21 @@ public final class CancelSubtaskTool implements AgentTool {
     }
 
     /** Builds the minimal cancellation schema targeting only a parent-owned child run id. */
-    private static JsonObject cancelSchema() {
-        JsonObject properties = JsonObject.builder()
-                .put("childRunId", JsonObject.builder()
+    private static Map<String, Object> cancelSchema() {
+        Map<String, Object> properties = JsonMaps.builder()
+                .put("childRunId", JsonMaps.builder()
                         .put("type", "string")
                         .put("minLength", 1)
                         .build())
-                .put("reason", JsonObject.builder()
+                .put("reason", JsonMaps.builder()
                         .put("type", "string")
                         .put("maxLength", MAX_REASON_LENGTH)
                         .build())
                 .build();
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
-                .put("required", JsonArray.of(new JsonString("childRunId")))
+                .put("required", List.of("childRunId"))
                 .put("additionalProperties", false)
                 .build();
     }

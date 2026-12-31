@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -40,7 +40,7 @@ class MockModelProviderTest {
         MockModelProvider provider = new MockModelProvider(CODEC)
                 .enqueueThinking("Think")
                 .enqueueText("Hel", "lo")
-                .enqueueToolCall("call-1", "weather", JsonObject.builder().put("city", "Paris").build())
+                .enqueueToolCall("call-1", "weather", JsonMaps.of("city", "Paris"))
                 .enqueueUsage(new Usage(1, 2, 0, 0, 1, 3));
         EventStream<AssistantMessageEvent, AssistantMessage> stream = provider.stream(
                 CompletionRequest.of(ModelRef.mock("mock-model"), "Hello"), CancellationToken.none());
@@ -51,7 +51,7 @@ class MockModelProviderTest {
 
         assertEquals("Think", message.thinking());
         assertEquals("Hello", message.text());
-        assertEquals("Paris", message.toolCalls().get(0).arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(message.toolCalls().get(0).arguments(), "city"));
         assertEquals(StopReason.TOOL_USE, message.stopReason());
         assertEquals(3, message.usage().totalTokens());
         assertInstanceOf(AssistantMessageEvent.Start.class, collector.payloads().get(0));

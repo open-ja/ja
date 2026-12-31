@@ -34,9 +34,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
@@ -67,7 +65,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                 .returnsText("refunded:O-1")
                 .build();
         ScriptedModelScenario scenario = new ScriptedModelScenario()
-                .respondToolCall("c-1", "refund_order", JsonObject.builder().put("id", "O-1").build())
+                .respondToolCall("c-1", "refund_order", JsonMaps.builder().put("id", "O-1").build())
                 .respondText("Refund completed.");
 
         List<AgentEvent> events;
@@ -109,7 +107,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                 .returnsText("refunded:O-2")
                 .build();
         ScriptedModelScenario scenario = new ScriptedModelScenario()
-                .respondToolCall("c-2", "refund_order", JsonObject.builder().put("id", "O-2").build())
+                .respondToolCall("c-2", "refund_order", JsonMaps.builder().put("id", "O-2").build())
                 .respondText("Refund was denied.");
 
         try (AgentRuntime runtime = AgentRuntime.builder()
@@ -135,14 +133,14 @@ final class ApprovalScenarioAndFaultInjectionTest {
     /** Verifies {@link ApprovalScenario#submitInput} completes a built-in {@code ask_user} suspension. */
     @Test
     void approvalScenarioSubmitInputDrivesAskUserTool() throws Exception {
-        JsonObject inputSchema = JsonObject.builder()
+        Map<String, Object> inputSchema = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("reason", JsonObject.builder().put("type", "string").build())
+                .put("properties", JsonMaps.builder()
+                        .put("reason", JsonMaps.builder().put("type", "string").build())
                         .build())
-                .put("required", JsonArray.of(JsonString.of("reason")))
+                .put("required", List.of("reason"))
                 .build();
-        JsonObject askArgs = JsonObject.builder()
+        Map<String, Object> askArgs = JsonMaps.builder()
                 .put("title", "Refund reason")
                 .put("schema", inputSchema)
                 .build();
@@ -162,7 +160,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
             approvals.awaitSuspended(run.runId(), Duration.ofSeconds(5L));
             approvals.submitInput(
                     run.runId(),
-                    JsonObject.builder().put("reason", "damaged item").build(),
+                    JsonMaps.builder().put("reason", "damaged item").build(),
                     "customer-1");
 
             AgentResult<String> result = run.result().toCompletableFuture().get(10L, TimeUnit.SECONDS);
@@ -381,7 +379,7 @@ final class ApprovalScenarioAndFaultInjectionTest {
                         0,
                         null,
                         new ExternalCallRequest(
-                                "tc-1", "ext_fn", JsonObject.empty(), "remote", "ek-1", now.plusSeconds(60L)),
+                                "tc-1", "ext_fn", JsonMaps.empty(), "remote", "ek-1", now.plusSeconds(60L)),
                         now.plusSeconds(60L),
                         ItemState.PENDING,
                         null,

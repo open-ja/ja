@@ -7,7 +7,6 @@ import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.EntryBatch;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
@@ -35,7 +34,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
@@ -141,7 +140,7 @@ final class PrepareToolsPhase {
                 : List.of(RunCommitSupport.milestoneDraft(
                         "tool.batch_prepared",
                         segment.checkpoint.assistantEntryId(),
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("batchId", prepared.batchId())
                                 .put("intentCount", prepared.intents().size())
                                 .build()));
@@ -282,9 +281,9 @@ final class PrepareToolsPhase {
                 continue;
             }
             if (item.answer() instanceof ChildWaitResult childWait) {
-                JsonObject summary = SubRunToolSupport.encodeChildWaitResult(childWait);
+                Map<String, Object> summary = SubRunToolSupport.encodeChildWaitResult(childWait);
                 ToolResult waitResult = ToolResult.of(
-                        List.of(TextContent.of(StructuredOutputJson.canonical(summary))),
+                        List.of(TextContent.of(JsonMaps.canonical(summary))),
                         summary,
                         false);
                 ToolIntent succeeded = persistDirectResolution(segment, intent, waitResult, now);
@@ -340,7 +339,7 @@ final class PrepareToolsPhase {
             if (item.answer() instanceof InputSubmission input
                     && AskUserTool.TOOL_NAME.equals(intent.toolName())) {
                 ToolResult userResult = ToolResult.of(
-                        List.of(TextContent.of(StructuredOutputJson.canonical(input.values()))),
+                        List.of(TextContent.of(JsonMaps.canonical(input.values()))),
                         input.values(),
                         false);
                 ToolIntent succeeded = persistDirectResolution(segment, intent, userResult, now);

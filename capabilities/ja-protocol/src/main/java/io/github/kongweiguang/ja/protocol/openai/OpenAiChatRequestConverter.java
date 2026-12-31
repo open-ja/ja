@@ -7,13 +7,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -72,7 +67,7 @@ public final class OpenAiChatRequestConverter {
         if (rawJson == null || rawJson.isBlank()) {
             throw JaException.invalidArgument("OpenAI chat request body cannot be blank");
         }
-        JsonObject root;
+        Map<String, Object> root;
         try {
             root = codec.parseObject(rawJson);
         } catch (JaException error) {
@@ -81,23 +76,23 @@ public final class OpenAiChatRequestConverter {
             }
             throw error;
         }
-        String model = root.getString("model");
-        List<OpenAiChatRequest.Message> messages = parseMessages(root.getArray("messages"));
-        boolean stream = Boolean.TRUE.equals(root.getBoolean("stream"));
+        String model = JsonMaps.getString(root, "model");
+        List<OpenAiChatRequest.Message> messages = parseMessages(JsonMaps.getList(root, "messages"));
+        boolean stream = Boolean.TRUE.equals(JsonMaps.getBoolean(root, "stream"));
         boolean includeUsage = false;
-        JsonObject streamOptions = root.getObject("stream_options");
+        Map<String, Object> streamOptions = JsonMaps.getObject(root, "stream_options");
         if (streamOptions != null) {
-            includeUsage = Boolean.TRUE.equals(streamOptions.getBoolean("include_usage"));
+            includeUsage = Boolean.TRUE.equals(JsonMaps.getBoolean(streamOptions, "include_usage"));
         }
-        Double temperature = parseOptionalDouble(root, "temperature");
-        Integer maxTokens = root.getInt("max_completion_tokens");
+        Double temperature = JsonMaps.getDouble(root, "temperature");
+        Integer maxTokens = JsonMaps.getInt(root, "max_completion_tokens");
         if (maxTokens == null) {
-            maxTokens = root.getInt("max_tokens");
+            maxTokens = JsonMaps.getInt(root, "max_tokens");
         }
         List<String> stop = parseStop(root.get("stop"));
-        String reasoningEffort = root.getString("reasoning_effort");
-        String user = root.getString("user");
-        JsonObject responseFormat = root.getObject("response_format");
+        String reasoningEffort = JsonMaps.getString(root, "reasoning_effort");
+        String user = JsonMaps.getString(root, "user");
+        Map<String, Object> responseFormat = JsonMaps.getObject(root, "response_format");
         return new OpenAiChatRequest(
                 model,
                 messages,
@@ -251,45 +246,40 @@ public final class OpenAiChatRequestConverter {
     }
 
     /** Parses the required {@code messages} array into structured message records. */
-    private static List<OpenAiChatRequest.Message> parseMessages(JsonArray array) {
-        if (array == null || array.size() == 0) {
+    private static List<OpenAiChatRequest.Message> parseMessages(List<Object> array) {
+        if (array == null || array.isEmpty()) {
             throw JaException.invalidArgument("Field 'messages' must be a non-empty array");
         }
         List<OpenAiChatRequest.Message> messages = new ArrayList<>(array.size());
         for (int index = 0; index < array.size(); index++) {
-            JsonValue item = array.get(index);
-            if (!(item instanceof JsonObject object)) {
-                throw JaException.invalidArgument("messages[" + index + "] must be a JSON object");
-            }
-            String role = object.getString("role");
+            Map<String, Object> object = asObject(array.get(index), "messages[" + index + "] must be a JSON object");
+            String role = JsonMaps.getString(object, "role");
             List<OpenAiChatRequest.ContentPart> parts = parseContentParts(object.get("content"));
-            List<OpenAiChatRequest.ToolCallRef> toolCalls = parseToolCalls(object.getArray("tool_calls"));
-            String toolCallId = object.getString("tool_call_id");
-            String name = object.getString("name");
+            List<OpenAiChatRequest.ToolCallRef> toolCalls = parseToolCalls(JsonMaps.getList(object, "tool_calls"));
+            String toolCallId = JsonMaps.getString(object, "tool_call_id");
+            String name = JsonMaps.getString(object, "name");
             messages.add(new OpenAiChatRequest.Message(role, parts, toolCalls, toolCallId, name));
         }
         return messages;
     }
 
     /** Parses either string or structured-array message {@code content}. */
-    private static List<OpenAiChatRequest.ContentPart> parseContentParts(JsonValue content) {
-        if (content == null || content instanceof JsonNull) {
+    private static List<OpenAiChatRequest.ContentPart> parseContentParts(Object content) {
+        if (content == null) {
             return List.of();
         }
-        if (content instanceof JsonString text) {
-            return List.of(OpenAiChatRequest.ContentPart.text(text.value()));
+        if (content instanceof String text) {
+            return List.of(OpenAiChatRequest.ContentPart.text(text));
         }
-        if (content instanceof JsonArray array) {
+        if (content instanceof List<?> array) {
             List<OpenAiChatRequest.ContentPart> parts = new ArrayList<>(array.size());
             for (int index = 0; index < array.size(); index++) {
-                JsonValue item = array.get(index);
-                if (!(item instanceof JsonObject partObj)) {
-                    throw JaException.invalidArgument(
-                            "Message content part at index " + index + " must be a JSON object");
-                }
-                String type = partObj.getString("type");
+                Map<String, Object> partObj = asObject(
+                        array.get(index),
+                        "Message content part at index " + index + " must be a JSON object");
+                String type = JsonMaps.getString(partObj, "type");
                 if ("text".equals(type)) {
-                    String text = partObj.getString("text");
+                    String text = JsonMaps.getString(partObj, "text");
                     if (text == null) {
                         throw JaException.invalidArgument("Text content part requires 'text'");
                     }
@@ -307,78 +297,69 @@ public final class OpenAiChatRequestConverter {
     }
 
     /** Parses an {@code image_url} object or string shorthand into a content part. */
-    private static OpenAiChatRequest.ContentPart parseImageUrlPart(JsonValue imageValue) {
-        if (imageValue instanceof JsonString url) {
-            return OpenAiChatRequest.ContentPart.imageUrl(url.value(), null);
+    private static OpenAiChatRequest.ContentPart parseImageUrlPart(Object imageValue) {
+        if (imageValue instanceof String url) {
+            return OpenAiChatRequest.ContentPart.imageUrl(url, null);
         }
-        if (imageValue instanceof JsonObject imageObject) {
-            String url = imageObject.getString("url");
-            String detail = imageObject.getString("detail");
+        if (imageValue instanceof Map<?, ?> map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> imageObject = (Map<String, Object>) map;
+            String url = JsonMaps.getString(imageObject, "url");
+            String detail = JsonMaps.getString(imageObject, "detail");
             return OpenAiChatRequest.ContentPart.imageUrl(url, detail);
         }
         throw JaException.invalidArgument("Field 'image_url' must be an object or string");
     }
 
     /** Parses optional assistant {@code tool_calls} entries. */
-    private static List<OpenAiChatRequest.ToolCallRef> parseToolCalls(JsonArray array) {
-        if (array == null || array.size() == 0) {
+    private static List<OpenAiChatRequest.ToolCallRef> parseToolCalls(List<Object> array) {
+        if (array == null || array.isEmpty()) {
             return List.of();
         }
         List<OpenAiChatRequest.ToolCallRef> calls = new ArrayList<>(array.size());
         for (int index = 0; index < array.size(); index++) {
-            JsonValue item = array.get(index);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument("tool_calls[" + index + "] must be a JSON object");
-            }
-            JsonObject function = obj.getObject("function");
+            Map<String, Object> obj = asObject(array.get(index), "tool_calls[" + index + "] must be a JSON object");
+            Map<String, Object> function = JsonMaps.getObject(obj, "function");
             if (function == null) {
                 throw JaException.invalidArgument(
                         "tool_calls[" + index + "] requires a 'function' object");
             }
             calls.add(new OpenAiChatRequest.ToolCallRef(
-                    obj.getString("id"),
-                    obj.getString("type"),
-                    function.getString("name"),
-                    function.getString("arguments")));
+                    JsonMaps.getString(obj, "id"),
+                    JsonMaps.getString(obj, "type"),
+                    JsonMaps.getString(function, "name"),
+                    JsonMaps.getString(function, "arguments")));
         }
         return calls;
     }
 
     /** Parses optional {@code stop} as either a single string or a list of strings. */
-    private static List<String> parseStop(JsonValue stopValue) {
-        if (stopValue == null || stopValue instanceof JsonNull) {
+    private static List<String> parseStop(Object stopValue) {
+        if (stopValue == null) {
             return List.of();
         }
-        if (stopValue instanceof JsonString single) {
-            return List.of(single.value());
+        if (stopValue instanceof String single) {
+            return List.of(single);
         }
-        if (stopValue instanceof JsonArray array) {
+        if (stopValue instanceof List<?> array) {
             List<String> stops = new ArrayList<>(array.size());
             for (int index = 0; index < array.size(); index++) {
-                JsonValue element = array.get(index);
-                if (!(element instanceof JsonString str)) {
+                Object element = array.get(index);
+                if (!(element instanceof String str)) {
                     throw JaException.invalidArgument("stop[" + index + "] must be a string");
                 }
-                stops.add(str.value());
+                stops.add(str);
             }
             return stops;
         }
         throw JaException.invalidArgument("Field 'stop' must be a string or array of strings");
     }
 
-    /** Parses an optional decimal number field without losing validation on wrong JSON types. */
-    private static Double parseOptionalDouble(JsonObject root, String field) {
-        JsonValue value = root.get(field);
-        if (value == null || value instanceof JsonNull) {
-            return null;
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asObject(Object item, String errorMessage) {
+        if (item instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
         }
-        if (value instanceof JsonNumber number) {
-            double result = number.value().doubleValue();
-            if (!Double.isFinite(result)) {
-                throw JaException.invalidArgument("JSON field '" + field + "' must be finite");
-            }
-            return result;
-        }
-        throw JaException.invalidArgument("JSON field '" + field + "' must be number");
+        throw JaException.invalidArgument(errorMessage);
     }
 }

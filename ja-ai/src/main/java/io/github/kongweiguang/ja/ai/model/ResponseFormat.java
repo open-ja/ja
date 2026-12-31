@@ -2,7 +2,8 @@
 package io.github.kongweiguang.ja.ai.model;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
  * @param schema inline JSON Schema whose root type is {@code object}
  * @param strict whether providers should enforce strict schema adherence
  */
-public record ResponseFormat(String name, JsonObject schema, boolean strict) {
+public record ResponseFormat(String name, Map<String, Object> schema, boolean strict) {
     private static final Pattern VALID_NAME = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
 
     /** Validates the format name and object-root schema at construction. */
@@ -29,7 +30,8 @@ public record ResponseFormat(String name, JsonObject schema, boolean strict) {
         if (schema == null) {
             throw JaException.invalidArgument("responseFormat schema is required");
         }
-        String rootType = schema.getString("type");
+        schema = JsonMaps.copyObject(schema);
+        String rootType = JsonMaps.getString(schema, "type");
         if (!"object".equals(rootType)) {
             throw JaException.invalidArgument("responseFormat schema root type must be object");
         }

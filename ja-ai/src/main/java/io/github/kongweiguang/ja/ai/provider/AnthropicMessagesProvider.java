@@ -5,12 +5,8 @@ import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
@@ -112,14 +108,14 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         PromptCachePolicy cachePolicy = ProviderRequestSupport.cachePolicy(request);
-        JsonObject cacheControl = cachePolicy.isEnabled() ? cacheControl(cachePolicy) : null;
+        Map<String, Object> cacheControl = cachePolicy.isEnabled() ? cacheControl(cachePolicy) : null;
 
         List<String> stableSystemParts = new ArrayList<>();
         if (request.systemPrompt() != null && !request.systemPrompt().isBlank()) {
             stableSystemParts.add(request.systemPrompt());
         }
         List<Message> nonSystemMessages = new ArrayList<>();
-        List<JsonObject> messageObjects = new ArrayList<>();
+        List<Map<String, Object>> messageObjects = new ArrayList<>();
         for (Message message : request.messages()) {
             if (message instanceof SystemMessage system) {
                 String rendered = ProviderRequestSupport.renderSystem(system);
@@ -138,23 +134,23 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
             applyHistoryCacheBreakpoint(nonSystemMessages, messageObjects, cacheControl);
         }
 
-        JsonObject.Builder body = JsonObject.builder()
+        JsonMaps.Builder body = JsonMaps.builder()
                 .put("model", request.model().model())
                 .put("max_tokens", maxTokens)
                 .put("stream", true)
-                .put("messages", new JsonArray(new ArrayList<JsonValue>(messageObjects)));
-        JsonValue systemValue = encodeSystem(
+                .put("messages", messageObjects);
+        Object systemValue = encodeSystem(
                 stableSystemParts, request.dynamicContextPrompt(), cachePolicy, cacheControl);
         if (systemValue != null) {
             body.put("system", systemValue);
         }
         if (!request.tools().isEmpty()) {
-            List<JsonValue> tools = new ArrayList<>();
+            List<Object> tools = new ArrayList<>();
             int toolBreakpointIndex =
                     resolveToolCacheBreakpointIndex(cachePolicy, request.tools().size());
             for (int index = 0; index < request.tools().size(); index++) {
                 ToolDefinition tool = request.tools().get(index);
-                JsonObject.Builder toolBuilder = JsonObject.builder()
+                JsonMaps.Builder toolBuilder = JsonMaps.builder()
                         .put("name", tool.name())
                         .put("description", tool.description())
                         .put("input_schema", tool.parameters());
@@ -163,16 +159,16 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                 }
                 tools.add(toolBuilder.build());
             }
-            body.put("tools", new JsonArray(tools));
+            body.put("tools", tools);
         }
-        JsonValue toolChoice = encodeToolChoice(request.toolChoice());
+        Object toolChoice = encodeToolChoice(request.toolChoice());
         if (toolChoice != null) {
             body.put("tool_choice", toolChoice);
         }
         if (request.responseFormat() != null) {
             ResponseFormat format = request.responseFormat();
-            body.put("output_config", JsonObject.builder()
-                    .put("format", JsonObject.builder()
+            body.put("output_config", JsonMaps.builder()
+                    .put("format", JsonMaps.builder()
                             .put("type", "json_schema")
                             .put("schema", format.schema())
                             .build())
@@ -182,7 +178,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
             body.put("temperature", request.temperature());
         }
         if (thinkingBudget > 0) {
-            body.put("thinking", JsonObject.builder()
+            body.put("thinking", JsonMaps.builder()
                     .put("type", "enabled")
                     .put("budget_tokens", thinkingBudget)
                     .build());
@@ -204,30 +200,30 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
     }
 
     /** Converts one non-system domain message to Anthropic format. */
-    private JsonObject toMessage(Message message) {
+    private Map<String, Object> toMessage(Message message) {
         if (message instanceof UserMessage user) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "user")
                     .put("content", userContent(user.content()))
                     .build();
         }
         if (message instanceof AssistantMessage assistant) {
-            List<JsonValue> content = new ArrayList<>();
+            List<Object> content = new ArrayList<>();
             for (ContentBlock block : assistant.content()) {
                 if (block instanceof TextContent text) {
-                    content.add(JsonObject.builder()
+                    content.add(JsonMaps.builder()
                             .put("type", "text")
                             .put("text", text.text())
                             .build());
                 } else if (block instanceof ThinkingContent thinking) {
                     if (thinking.redacted()) {
-                        content.add(JsonObject.builder()
+                        content.add(JsonMaps.builder()
                                 .put("type", "redacted_thinking")
                                 .put("data", Objects.toString(
                                         thinking.thinkingSignature(), thinking.thinking()))
                                 .build());
                     } else {
-                        JsonObject.Builder converted = JsonObject.builder()
+                        JsonMaps.Builder converted = JsonMaps.builder()
                                 .put("type", "thinking")
                                 .put("thinking", thinking.thinking());
                         if (thinking.thinkingSignature() != null) {
@@ -240,7 +236,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                         throw JaException.invalidArgument(
                                 "Cannot replay invalid tool call arguments: " + call.id());
                     }
-                    content.add(JsonObject.builder()
+                    content.add(JsonMaps.builder()
                             .put("type", "tool_use")
                             .put("id", call.id())
                             .put("name", call.name())
@@ -250,21 +246,21 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                     throw JaException.invalidArgument("Unsupported Anthropic assistant content block");
                 }
             }
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "assistant")
-                    .put("content", new JsonArray(content))
+                    .put("content", content)
                     .build();
         }
         if (message instanceof ToolResultMessage result) {
             ProviderRequestSupport.rejectToolResultAttachments(result.content(), "Anthropic");
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "user")
-                    .put("content", new JsonArray(List.of(JsonObject.builder()
+                    .put("content", List.of(JsonMaps.builder()
                             .put("type", "tool_result")
                             .put("tool_use_id", result.toolCallId())
                             .put("content", ProviderRequestSupport.text(result.content()))
                             .put("is_error", result.isError())
-                            .build())))
+                            .build()))
                     .build();
         }
         throw JaException.internalError("Unsupported Anthropic message type", null);
@@ -294,8 +290,8 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
      * <p>Extended retention only attaches {@code ttl: "1h"} when explicitly requested so standard
      * ephemeral breakpoints stay minimal and compatible with default Anthropic caching behavior.
      */
-    private static JsonObject cacheControl(PromptCachePolicy policy) {
-        JsonObject.Builder control = JsonObject.builder().put("type", "ephemeral");
+    private static Map<String, Object> cacheControl(PromptCachePolicy policy) {
+        JsonMaps.Builder control = JsonMaps.builder().put("type", "ephemeral");
         if (policy.mode() == PromptCachePolicy.Mode.EXTENDED
                 && "1h".equals(policy.retention())) {
             control.put("ttl", "1h");
@@ -311,11 +307,11 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
      * separate text blocks lets Anthropic cache only the stable prefix so per-turn context never
      * busts the cache.
      */
-    private static JsonValue encodeSystem(
+    private static Object encodeSystem(
             List<String> stableParts,
             String dynamicContextPrompt,
             PromptCachePolicy cachePolicy,
-            JsonObject cacheControl) {
+            Map<String, Object> cacheControl) {
         boolean hasStable = !stableParts.isEmpty();
         boolean hasDynamic = dynamicContextPrompt != null && !dynamicContextPrompt.isBlank();
         if (!hasStable && !hasDynamic) {
@@ -323,9 +319,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
         String stableText = hasStable ? String.join("\n\n", stableParts) : null;
         if (cachePolicy.isEnabled() && (cachePolicy.cacheSystemPrompt() || hasDynamic)) {
-            List<JsonValue> blocks = new ArrayList<>();
+            List<Object> blocks = new ArrayList<>();
             if (hasStable) {
-                JsonObject.Builder stableBlock = JsonObject.builder()
+                JsonMaps.Builder stableBlock = JsonMaps.builder()
                         .put("type", "text")
                         .put("text", stableText);
                 if (cachePolicy.cacheSystemPrompt()) {
@@ -334,17 +330,17 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                 blocks.add(stableBlock.build());
             }
             if (hasDynamic) {
-                blocks.add(JsonObject.builder()
+                blocks.add(JsonMaps.builder()
                         .put("type", "text")
                         .put("text", dynamicContextPrompt)
                         .build());
             }
-            return new JsonArray(blocks);
+            return blocks;
         }
         if (hasStable && hasDynamic) {
-            return new JsonString(stableText + "\n\n" + dynamicContextPrompt);
+            return stableText + "\n\n" + dynamicContextPrompt;
         }
-        return new JsonString(hasStable ? stableText : dynamicContextPrompt);
+        return hasStable ? stableText : dynamicContextPrompt;
     }
 
     /**
@@ -355,7 +351,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
      * protocol ceiling while preserving reuse across multi-turn conversations.
      */
     private static void applyHistoryCacheBreakpoint(
-            List<Message> sourceMessages, List<JsonObject> encodedMessages, JsonObject cacheControl) {
+            List<Message> sourceMessages,
+            List<Map<String, Object>> encodedMessages,
+            Map<String, Object> cacheControl) {
         if (encodedMessages.size() < 2) {
             return;
         }
@@ -364,7 +362,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
             if (!(source instanceof UserMessage) && !(source instanceof ToolResultMessage)) {
                 continue;
             }
-            JsonObject updated = attachCacheControlToLastBlock(
+            Map<String, Object> updated = attachCacheControlToLastBlock(
                     encodedMessages.get(index), cacheControl);
             if (updated != null) {
                 encodedMessages.set(index, updated);
@@ -377,43 +375,46 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
      * Attaches {@code cache_control} to the last cacheable block of a serialized message,
      * promoting plain-string user text into a single text content block when required.
      */
-    private static JsonObject attachCacheControlToLastBlock(
-            JsonObject message, JsonObject cacheControl) {
-        JsonValue content = message.get("content");
-        if (content instanceof JsonString text) {
-            if (text.value().isBlank()) {
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> attachCacheControlToLastBlock(
+            Map<String, Object> message, Map<String, Object> cacheControl) {
+        Object content = message.get("content");
+        if (content instanceof String text) {
+            if (text.isBlank()) {
                 return null;
             }
-            JsonObject block = JsonObject.builder()
+            Map<String, Object> block = JsonMaps.builder()
                     .put("type", "text")
-                    .put("text", text.value())
+                    .put("text", text)
                     .put("cache_control", cacheControl)
                     .build();
-            return withField(message, "content", new JsonArray(List.of(block)));
+            return withField(message, "content", List.of(block));
         }
-        if (content instanceof JsonArray array && array.size() > 0) {
+        if (content instanceof List<?> array && !array.isEmpty()) {
             for (int targetIndex = array.size() - 1; targetIndex >= 0; targetIndex--) {
-                if (!(array.get(targetIndex) instanceof JsonObject block)) {
+                if (!(array.get(targetIndex) instanceof Map<?, ?> rawBlock)) {
                     continue;
                 }
-                if ("text".equals(block.getString("type"))) {
-                    String text = block.getString("text");
+                Map<String, Object> block = (Map<String, Object>) rawBlock;
+                if ("text".equals(JsonMaps.getString(block, "type"))) {
+                    String text = JsonMaps.getString(block, "text");
                     if (text == null || text.isBlank()) {
                         continue;
                     }
                 }
-                List<JsonValue> updatedBlocks = new ArrayList<>(array.values());
+                List<Object> updatedBlocks = new ArrayList<>(array);
                 updatedBlocks.set(targetIndex, withField(block, "cache_control", cacheControl));
-                return withField(message, "content", new JsonArray(updatedBlocks));
+                return withField(message, "content", updatedBlocks);
             }
         }
         return null;
     }
 
     /** Returns a copy of {@code object} with {@code key} inserted or replaced in field order. */
-    private static JsonObject withField(JsonObject object, String key, JsonValue value) {
-        JsonObject.Builder copy = JsonObject.builder();
-        object.fields().forEach((fieldKey, fieldValue) -> copy.put(fieldKey, fieldValue));
+    private static Map<String, Object> withField(
+            Map<String, Object> object, String key, Object value) {
+        JsonMaps.Builder copy = JsonMaps.builder();
+        object.forEach(copy::put);
         copy.put(key, value);
         return copy.build();
     }
@@ -425,18 +426,18 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
      * modes use Anthropic's any/tool forms, and callers must also omit extended thinking because
      * Anthropic rejects forced tool choice combined with thinking.
      */
-    private static JsonValue encodeToolChoice(ToolChoice toolChoice) {
+    private static Object encodeToolChoice(ToolChoice toolChoice) {
         if (toolChoice instanceof ToolChoice.Auto) {
             return null;
         }
         if (toolChoice instanceof ToolChoice.None) {
-            return JsonObject.builder().put("type", "none").build();
+            return JsonMaps.builder().put("type", "none").build();
         }
         if (toolChoice instanceof ToolChoice.Required) {
-            return JsonObject.builder().put("type", "any").build();
+            return JsonMaps.builder().put("type", "any").build();
         }
         if (toolChoice instanceof ToolChoice.Named named) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("type", "tool")
                     .put("name", named.name())
                     .build();
@@ -450,11 +451,11 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
     }
 
     /** Encodes PDFs as base64 documents and text files as Anthropic native text documents. */
-    private static JsonObject documentBlock(DocumentContent document) {
+    private static Map<String, Object> documentBlock(DocumentContent document) {
         if ("application/pdf".equals(document.mimeType())) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("type", "document")
-                    .put("source", JsonObject.builder()
+                    .put("source", JsonMaps.builder()
                             .put("type", "base64")
                             .put("media_type", "application/pdf")
                             .put("data", document.base64Data())
@@ -462,9 +463,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                     .put("title", document.fileName())
                     .build();
         }
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "document")
-                .put("source", JsonObject.builder()
+                .put("source", JsonMaps.builder()
                         .put("type", "text")
                         .put("media_type", "text/plain")
                         .put("data", ProviderRequestSupport.decodeTextDocument(document))
@@ -474,29 +475,29 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
     }
 
     /** Converts user text, images, and documents to Anthropic content blocks. */
-    private static JsonValue userContent(List<ContentBlock> content) {
+    private static Object userContent(List<ContentBlock> content) {
         if (content.size() == 1 && content.get(0) instanceof TextContent text) {
-            return new JsonString(text.text());
+            return text.text();
         }
-        List<JsonValue> values = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
         for (ContentBlock block : content) {
             if (block instanceof TextContent text) {
-                values.add(JsonObject.builder()
+                values.add(JsonMaps.builder()
                         .put("type", "text")
                         .put("text", text.text())
                         .build());
             } else if (block instanceof ImageContent image) {
-                JsonObject source = image.isUrl()
-                        ? JsonObject.builder()
+                Map<String, Object> source = image.isUrl()
+                        ? JsonMaps.builder()
                                 .put("type", "url")
                                 .put("url", image.url())
                                 .build()
-                        : JsonObject.builder()
+                        : JsonMaps.builder()
                                 .put("type", "base64")
                                 .put("media_type", image.mimeType())
                                 .put("data", image.base64Data())
                                 .build();
-                values.add(JsonObject.builder()
+                values.add(JsonMaps.builder()
                         .put("type", "image")
                         .put("source", source)
                         .build());
@@ -506,7 +507,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                 throw JaException.invalidArgument("Unsupported Anthropic user content block");
             }
         }
-        return new JsonArray(values);
+        return values;
     }
 
     /** Indexed SSE parser for Anthropic content blocks and cumulative message usage. */
@@ -537,7 +538,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                 return;
             }
             String rawEvent = event.data();
-            JsonObject root = codec().parseObject(rawEvent);
+            Map<String, Object> root = codec().parseObject(rawEvent);
             String type = ProviderRequestSupport.string(root, "type");
             if (type == null) {
                 type = event.event();
@@ -602,21 +603,21 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Reads message identity and initial input/cache usage. */
-        private void startMessage(JsonObject root) {
-            JsonObject message = ProviderRequestSupport.object(root, "message");
+        private void startMessage(Map<String, Object> root) {
+            Map<String, Object> message = ProviderRequestSupport.object(root, "message");
             if (message == null) {
                 throw JaException.protocolError("message_start is missing message");
             }
             responseId = ProviderRequestSupport.string(message, "id");
             accumulator.updateResponseId(responseId);
-            JsonObject usage = ProviderRequestSupport.object(message, "usage");
+            Map<String, Object> usage = ProviderRequestSupport.object(message, "usage");
             if (usage != null) {
                 readUsage(usage);
             }
         }
 
         /** Starts a text, thinking, redacted-thinking, or tool-use block at its provider index. */
-        private void startBlock(JsonObject root, String rawEvent) {
+        private void startBlock(Map<String, Object> root, String rawEvent) {
             int providerIndex = index(root);
             // P1-05B: Reject duplicate content_block_start for an already-allocated index
             // BEFORE creating any second assembly or emitting events. A duplicate start would
@@ -625,7 +626,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                 throw JaException.protocolError(
                         "Duplicate Anthropic content_block_start for index: " + providerIndex);
             }
-            JsonObject block = ProviderRequestSupport.object(root, "content_block");
+            Map<String, Object> block = ProviderRequestSupport.object(root, "content_block");
             if (block == null) {
                 throw JaException.protocolError("content_block_start is missing content_block");
             }
@@ -663,9 +664,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                 // with streamed input_json_delta fragments into invalid JSON like {}{...}.
                 // The raw input slice is isolated before the lenient event tree is built so
                 // duplicate keys inside tool_use.input remain visible to strict parsing.
-                JsonValue input = block.get("input");
-                if (input != null && !(input instanceof JsonNull)) {
-                    if (!(input instanceof JsonObject)) {
+                Object input = block.get("input");
+                if (input != null) {
+                    if (!(input instanceof Map<?, ?>)) {
                         throw JaException.protocolError(
                                 "Anthropic tool_use input must be a JSON object");
                     }
@@ -675,9 +676,9 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                                 "Anthropic tool_use input could not be isolated for strict parsing");
                     }
                     try {
-                        JsonObject strictInput = codec().parseStrictObject(rawInput);
+                        Map<String, Object> strictInput = codec().parseStrictObject(rawInput);
                         assembly.initialInputRaw = codec().toJson(strictInput);
-                        assembly.initialInputNonEmpty = strictInput.size() > 0;
+                        assembly.initialInputNonEmpty = !strictInput.isEmpty();
                     } catch (JaException error) {
                         // Keep a bounded parse failure on this tool call instead of aborting the
                         // whole stream or silently executing a collapsed duplicate-key object.
@@ -694,7 +695,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Routes a delta by both provider block index and delta type. */
-        private void appendBlockDelta(JsonObject root) {
+        private void appendBlockDelta(Map<String, Object> root) {
             BlockAssembly assembly = requireBlock(root);
             // P1-05B: Reject deltas targeting an already-ended block. A delta arriving after
             // content_block_stop would silently mutate finalized state or resurrect a closed block.
@@ -703,7 +704,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                         "Anthropic content_block_delta targets already-stopped block index: "
                                 + index(root));
             }
-            JsonObject delta = ProviderRequestSupport.object(root, "delta");
+            Map<String, Object> delta = ProviderRequestSupport.object(root, "delta");
             if (delta == null) {
                 throw JaException.protocolError("content_block_delta is missing delta");
             }
@@ -745,8 +746,8 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Reads stop_reason and cumulative output usage from message_delta. */
-        private void appendMessageDelta(JsonObject root) {
-            JsonObject delta = ProviderRequestSupport.object(root, "delta");
+        private void appendMessageDelta(Map<String, Object> root) {
+            Map<String, Object> delta = ProviderRequestSupport.object(root, "delta");
             if (delta != null) {
                 String reason = ProviderRequestSupport.string(delta, "stop_reason");
                 if (reason != null && !reason.isBlank()) {
@@ -754,14 +755,14 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
                     stopReasonReceived = true;
                 }
             }
-            JsonObject usage = ProviderRequestSupport.object(root, "usage");
+            Map<String, Object> usage = ProviderRequestSupport.object(root, "usage");
             if (usage != null) {
                 readUsage(usage);
             }
         }
 
         /** Closes the stream only after a real terminal reason has been observed. */
-        private void terminateMessage(JsonObject root) {
+        private void terminateMessage(Map<String, Object> root) {
             if (!stopReasonReceived) {
                 throw JaException.protocolError(
                         "Anthropic stream reached message_stop without a non-empty stop_reason");
@@ -804,7 +805,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Returns indexed state or rejects an invalid delta association. */
-        private BlockAssembly requireBlock(JsonObject root) {
+        private BlockAssembly requireBlock(Map<String, Object> root) {
             int providerIndex = index(root);
             BlockAssembly block = blocksByIndex.get(providerIndex);
             if (block == null) {
@@ -814,7 +815,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Reads a provider content index with protocol-level overflow handling. */
-        private static int index(JsonObject root) {
+        private static int index(Map<String, Object> root) {
             try {
                 return Math.toIntExact(ProviderRequestSupport.longValue(root, "index"));
             } catch (ArithmeticException error) {
@@ -830,7 +831,7 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Updates only fields present in a cumulative usage object, preserving message_start values. */
-        private void readUsage(JsonObject usage) {
+        private void readUsage(Map<String, Object> usage) {
             inputTokens = ProviderRequestSupport.longOrDefault(usage, "input_tokens", inputTokens);
             outputTokens = ProviderRequestSupport.longOrDefault(usage, "output_tokens", outputTokens);
             cacheReadTokens = ProviderRequestSupport.longOrDefault(
@@ -867,13 +868,16 @@ public final class AnthropicMessagesProvider extends AbstractStreamingProvider {
         }
 
         /** Maps stream error payloads, preserving retryability for overload/rate limits and classifying overflow. */
-        private JaException streamError(JsonObject root) {
-            JsonValue errorValue = root.get("error");
-            JsonObject error = errorValue instanceof JsonObject object ? object : root;
+        @SuppressWarnings("unchecked")
+        private JaException streamError(Map<String, Object> root) {
+            Object errorValue = root.get("error");
+            Map<String, Object> error = errorValue instanceof Map<?, ?> object
+                    ? (Map<String, Object>) object
+                    : root;
             String type = ProviderRequestSupport.optionalString(error, "type");
             String code = ProviderRequestSupport.optionalString(error, "code");
-            String message = errorValue instanceof JsonString string
-                    ? string.value()
+            String message = errorValue instanceof String string
+                    ? string
                     : Objects.toString(
                             ProviderRequestSupport.optionalString(error, "message"), "Anthropic stream error");
             if ("overloaded_error".equals(type)) {

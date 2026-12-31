@@ -10,11 +10,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpResponseSpec;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.mcp.McpRequestContext;
 import io.github.kongweiguang.ja.mcp.McpServerConfig;
 import java.net.URI;
@@ -124,11 +124,11 @@ class OkHttpStreamableTransportTest {
         server.enqueue(new MockResponse().setResponseCode(504).setBody("gateway timeout"));
         server.enqueue(new MockResponse().setResponseCode(400).setBody("bad request"));
         McpServerConfig config = config(server, "status", Duration.ofSeconds(5), false);
-        JsonObject payload = JsonObject.builder()
+        Map<String, Object> payload = JsonMaps.builder()
                 .put("jsonrpc", "2.0")
                 .put("id", 1L)
                 .put("method", "tools/call")
-                .put("params", JsonObject.empty())
+                .put("params", JsonMaps.empty())
                 .build();
 
         try (OkHttpStreamableTransport transport =

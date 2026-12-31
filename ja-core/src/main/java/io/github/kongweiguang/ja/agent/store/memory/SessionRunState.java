@@ -33,7 +33,7 @@ import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -375,7 +375,7 @@ final class SessionRunState {
             String eventType = plan.targetState() == RunState.CANCELLED
                     ? RunTransitionRules.EVENT_RUN_CANCELLED
                     : RunTransitionRules.EVENT_RUN_CANCEL_REQUESTED;
-            JsonObject payload = JsonObject.builder()
+            Map<String, Object> payload = JsonMaps.builder()
                     .put("operationKey", plan.effectiveIntent().operationKey())
                     .put("actor", plan.effectiveIntent().actor())
                     .put("reason", plan.effectiveIntent().reason())
@@ -611,7 +611,7 @@ final class SessionRunState {
     static StoredRun copyRun(
             StoredRun base, RunState state, ExecutionPhase phase, long revision,
             ExecutionFence fence, String firstEntryId, String finalEntryId, RunAccounting accounting,
-            String errorCode, String errorMessage, JsonObject terminalResultJson,
+            String errorCode, String errorMessage, Map<String, Object> terminalResultJson,
             Instant updatedAt, Instant completedAt) {
         return new StoredRun(
                 base.key(), state, phase, revision, fence, firstEntryId, finalEntryId,

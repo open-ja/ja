@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.suspension;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -22,7 +23,7 @@ import java.util.Objects;
 public record ExternalCallRequest(
         String toolCallId,
         String toolName,
-        JsonObject arguments,
+        Map<String, Object> arguments,
         String targetHint,
         String executionKey,
         Instant expiresAt) implements SuspensionRequest {
@@ -30,7 +31,7 @@ public record ExternalCallRequest(
     public ExternalCallRequest {
         toolCallId = SuspensionValidation.requireToolField(toolCallId, "toolCallId");
         toolName = SuspensionValidation.requireToolField(toolName, "toolName");
-        Objects.requireNonNull(arguments, "arguments");
+        arguments = JsonMaps.copyObject(Objects.requireNonNull(arguments, "arguments"));
         targetHint = SuspensionValidation.normalizeOptionalText(
                 targetHint, "targetHint", SuspensionValidation.MAX_TOOL_FIELD_LENGTH);
         executionKey = SuspensionValidation.requireId(executionKey, "executionKey");

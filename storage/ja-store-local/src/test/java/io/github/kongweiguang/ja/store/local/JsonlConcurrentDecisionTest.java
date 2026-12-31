@@ -27,7 +27,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -83,11 +83,11 @@ class JsonlConcurrentDecisionTest {
                 List.of(
                         new SuspensionItem(
                                 "item-0", 0, i0.intentId(),
-                                new ApprovalRequest("tc-0", "approve_a", JsonObject.builder().build(), "first"),
+                                new ApprovalRequest("tc-0", "approve_a", JsonMaps.empty(), "first"),
                                 T0.plusSeconds(3600), ItemState.PENDING, null, null, null, null),
                         new SuspensionItem(
                                 "item-1", 1, i1.intentId(),
-                                new ApprovalRequest("tc-1", "approve_b", JsonObject.builder().build(), "second"),
+                                new ApprovalRequest("tc-1", "approve_b", JsonMaps.empty(), "second"),
                                 T0.plusSeconds(3600), ItemState.PENDING, null, null, null, null)),
                 T0.plusSeconds(1),
                 null);

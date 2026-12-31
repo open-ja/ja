@@ -1,16 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.ai.model;
 
-import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
-import java.math.BigDecimal;
-import java.math.BigInteger;
-import java.util.ArrayList;
-import java.util.Collection;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -40,7 +33,7 @@ public record CompatibilityProfile(
         extraHeaders.forEach((key, value) -> headers.put(
                 Objects.requireNonNull(key, "header name"), Objects.requireNonNull(value, "header value")));
         extraHeaders = Collections.unmodifiableMap(headers);
-        extraBodyParams = Collections.unmodifiableMap(canonicalizeMap(extraBodyParams));
+        extraBodyParams = JsonMaps.canonicalObject(extraBodyParams);
     }
 
     /** Creates a builder with conservative OpenAI-compatible defaults. */
@@ -80,74 +73,6 @@ public record CompatibilityProfile(
                 + ", extraHeaders=" + redactedHeaders
                 + ", extraBodyParams=" + extraBodyParams.keySet()
                 + "]";
-    }
-
-    /** Copies a map into an insertion-ordered map with canonicalized nested values. */
-    private static LinkedHashMap<String, Object> canonicalizeMap(Map<?, ?> source) {
-        LinkedHashMap<String, Object> copy = new LinkedHashMap<>();
-        source.forEach((key, value) -> copy.put(
-                String.valueOf(Objects.requireNonNull(key, "extraBody key")),
-                canonicalizeValue(value)));
-        return copy;
-    }
-
-    /**
-     * Canonicalizes JSON-compatible values so equivalent in-memory and decoded durable graphs
-     * compare equal across {@code equals} and {@code hashCode}.
-     */
-    private static Object canonicalizeValue(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof JsonValue jsonValue) {
-            return jsonValue.toJava();
-        }
-        if (value instanceof Map<?, ?> map) {
-            return Collections.unmodifiableMap(canonicalizeMap(map));
-        }
-        if (value instanceof Collection<?> collection) {
-            List<Object> copy = new ArrayList<>(collection.size());
-            for (Object item : collection) {
-                copy.add(canonicalizeValue(item));
-            }
-            return Collections.unmodifiableList(copy);
-        }
-        if (value instanceof Number number) {
-            return canonicalizeNumber(number);
-        }
-        return value;
-    }
-
-    /** Normalizes finite numeric values to canonical {@link BigDecimal} instances. */
-    private static BigDecimal canonicalizeNumber(Number number) {
-        BigDecimal decimal;
-        if (number instanceof BigDecimal bigDecimal) {
-            decimal = bigDecimal;
-        } else if (number instanceof BigInteger bigInteger) {
-            decimal = new BigDecimal(bigInteger);
-        } else if (number instanceof Integer
-                || number instanceof Long
-                || number instanceof Short
-                || number instanceof Byte) {
-            decimal = BigDecimal.valueOf(number.longValue());
-        } else if (number instanceof Double doubleValue) {
-            if (!Double.isFinite(doubleValue)) {
-                throw JaException.invalidArgument("extraBodyParams numeric value must be finite");
-            }
-            decimal = BigDecimal.valueOf(doubleValue);
-        } else if (number instanceof Float floatValue) {
-            if (!Float.isFinite(floatValue)) {
-                throw JaException.invalidArgument("extraBodyParams numeric value must be finite");
-            }
-            decimal = new BigDecimal(Float.toString(floatValue));
-        } else {
-            try {
-                decimal = new BigDecimal(number.toString());
-            } catch (NumberFormatException error) {
-                throw JaException.invalidArgument("extraBodyParams numeric value must be finite");
-            }
-        }
-        return (BigDecimal) JsonNumber.of(decimal).toJava();
     }
 
     /**

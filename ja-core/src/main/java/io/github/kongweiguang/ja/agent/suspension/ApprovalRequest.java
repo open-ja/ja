@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.suspension;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -17,13 +18,13 @@ import java.util.Objects;
 public record ApprovalRequest(
         String toolCallId,
         String toolName,
-        JsonObject argumentSummary,
+        Map<String, Object> argumentSummary,
         String reason) implements SuspensionRequest {
     /** Validates tool identity bounds, non-null summary, and bounded optional reason. */
     public ApprovalRequest {
         toolCallId = SuspensionValidation.requireToolField(toolCallId, "toolCallId");
         toolName = SuspensionValidation.requireToolField(toolName, "toolName");
-        Objects.requireNonNull(argumentSummary, "argumentSummary");
+        argumentSummary = JsonMaps.copyObject(Objects.requireNonNull(argumentSummary, "argumentSummary"));
         reason = SuspensionValidation.normalizeReason(reason);
     }
 

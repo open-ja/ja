@@ -11,13 +11,12 @@ import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.sandbox.SandboxProvider;
 import io.github.kongweiguang.ja.sandbox.file.FileContent;
 import io.github.kongweiguang.ja.sandbox.file.FileInfo;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
@@ -76,7 +75,7 @@ public final class WriteFileTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -87,7 +86,7 @@ public final class WriteFileTool implements AgentTool {
             String path = SandboxToolSupport.requireString(arguments, "path");
             String text = SandboxToolSupport.requireStringAllowEmpty(arguments, "content");
             FileInfo info = workspace.files().write(path, FileContent.ofUtf8(text), combined);
-            JsonObject details = JsonObject.builder()
+            Map<String, Object> details = JsonMaps.builder()
                     .put("path", info.path())
                     .put("sizeBytes", info.sizeBytes())
                     .put("lastModified", info.lastModified().toString())
@@ -97,21 +96,21 @@ public final class WriteFileTool implements AgentTool {
         });
     }
 
-    private static JsonObject schema() {
-        return JsonObject.builder()
+    private static Map<String, Object> schema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("path", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("path", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("minLength", 1)
                                 .put("description", "Logical workspace path of the file to write")
                                 .build())
-                        .put("content", JsonObject.builder()
+                        .put("content", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("description", "Complete UTF-8 text content to write")
                                 .build())
                         .build())
-                .put("required", JsonArray.of(JsonValue.of("path"), JsonValue.of("content")))
+                .put("required", List.of("path", "content"))
                 .put("additionalProperties", false)
                 .build();
     }

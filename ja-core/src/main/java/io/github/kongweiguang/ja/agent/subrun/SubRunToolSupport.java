@@ -9,12 +9,11 @@ import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -28,7 +27,7 @@ import java.util.concurrent.CompletionStage;
  */
 public final class SubRunToolSupport {
     static final int MAX_SUMMARY_CHARS = 8_000;
-    private static final JacksonJsonCodec JSON = new JacksonJsonCodec();
+    private static final JsonCodec JSON = JacksonJsonCodec.shared();
 
     /** Prevents instantiation. */
     private SubRunToolSupport() {
@@ -41,35 +40,27 @@ public final class SubRunToolSupport {
      * <p>Summary truncation and diagnostic sanitization protect parent context windows and keep
      * raw failure details from leaking across parent/child boundaries.
      */
-    public static JsonObject encodeChildWaitResult(ChildWaitResult result) {
+    public static Map<String, Object> encodeChildWaitResult(ChildWaitResult result) {
         Objects.requireNonNull(result, "result");
-        List<JsonValue> outcomeJson = new ArrayList<>(result.outcomes().size());
+        List<Object> outcomeJson = new ArrayList<>(result.outcomes().size());
         for (ChildOutcomeSummary summary : result.outcomes()) {
-            JsonObject.Builder item = JsonObject.builder()
+            JsonMaps.Builder item = JsonMaps.builder()
                     .put("childSessionId", summary.childKey().sessionId())
                     .put("childRunId", summary.childKey().runId())
                     .put("state", summary.state().name())
-                    .put("summary", boundSummary(summary.summaryText()));
-            if (summary.structuredValue() == null) {
-                item.putNull("structuredValue");
-            } else {
-                item.put("structuredValue", summary.structuredValue());
-            }
-            if (summary.errorMessage() == null) {
-                item.putNull("errorMessage");
-            } else {
-                item.put("errorMessage", sanitize(summary.errorMessage()));
-            }
+                    .put("summary", boundSummary(summary.summaryText()))
+                    .put("structuredValue", summary.structuredValue())
+                    .put("errorMessage", summary.errorMessage() == null ? null : sanitize(summary.errorMessage()));
             outcomeJson.add(item.build());
         }
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("timedOut", result.timedOut())
-                .put("outcomes", JsonArray.of(outcomeJson))
+                .put("outcomes", outcomeJson)
                 .build();
     }
 
     /** Serializes one deterministic JSON object for model-facing tool output. */
-    static String json(JsonObject object) {
+    static String json(Map<String, Object> object) {
         return JSON.toJson(Objects.requireNonNull(object, "object"));
     }
 
@@ -84,8 +75,8 @@ public final class SubRunToolSupport {
     }
 
     /** Returns the first argument field outside the allowed server-defined schema, or null. */
-    static String firstUnknownField(JsonObject arguments, Set<String> allowedFields) {
-        for (String field : arguments.fields().keySet()) {
+    static String firstUnknownField(Map<String, Object> arguments, Set<String> allowedFields) {
+        for (String field : arguments.keySet()) {
             if (!allowedFields.contains(field)) {
                 return field;
             }
@@ -94,12 +85,11 @@ public final class SubRunToolSupport {
     }
 
     /** Extracts a required non-blank string field or returns null when the value is invalid. */
-    static String requiredNonBlankString(JsonObject arguments, String field) {
-        JsonValue value = arguments.get(field);
-        if (!(value instanceof JsonString string)) {
+    static String requiredNonBlankString(Map<String, Object> arguments, String field) {
+        Object value = arguments.get(field);
+        if (!(value instanceof String text)) {
             return null;
         }
-        String text = string.value();
         return text.isBlank() ? null : text;
     }
 

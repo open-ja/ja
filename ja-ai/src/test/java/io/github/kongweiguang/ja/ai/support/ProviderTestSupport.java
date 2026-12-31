@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -89,9 +89,7 @@ public final class ProviderTestSupport {
                 .model(model)
                 .systemPrompt("Be concise")
                 .addMessage(UserMessage.text("Hello"))
-                .addTool(new ToolDefinition("weather", "Gets weather", JsonObject.builder()
-                        .put("type", "object")
-                        .build()))
+                .addTool(new ToolDefinition("weather", "Gets weather", JsonMaps.of("type", "object")))
                 .build();
     }
 

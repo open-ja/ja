@@ -56,8 +56,7 @@ import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidato
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -83,6 +82,7 @@ import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -166,15 +166,15 @@ class DeferredToolSearchRunTest {
                 .enqueueToolCall(
                         "call-search-1",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "invoice billing").put("limit", 1).build())
+                        JsonMaps.of("query", "invoice billing", "limit", 1))
                 .enqueueToolCall(
                         "call-search-2",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "shipping carrier").put("limit", 1).build())
+                        JsonMaps.of("query", "shipping carrier", "limit", 1))
                 .enqueueToolCalls(
                         StopReason.TOOL_USE,
-                        ToolCall.of("call-inv", "zeta_invoice_lookup", JsonObject.empty()),
-                        ToolCall.of("call-ship", "alpha_shipping_track", JsonObject.empty()))
+                        ToolCall.of("call-inv", "zeta_invoice_lookup", Map.of()),
+                        ToolCall.of("call-ship", "alpha_shipping_track", Map.of()))
                 .enqueueText("Invoice and shipment retrieved");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -266,16 +266,16 @@ class DeferredToolSearchRunTest {
         // Part A: blind-calling authorized undiscovered deferred tool returns actionable error,
         // then model recovers by searching and invoking it.
         Phase9TestFixtures.ScriptedProvider recoveryProvider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-blind", "allowed_billing", JsonObject.empty())
+                .enqueueToolCall("call-blind", "allowed_billing", Map.of())
                 .enqueueToolCall(
                         "call-search-secret",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "secret admin wipe").build())
+                        JsonMaps.of("query", "secret admin wipe"))
                 .enqueueToolCall(
                         "call-search-billing",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "billing").build())
-                .enqueueToolCall("call-billing", "allowed_billing", JsonObject.empty())
+                        JsonMaps.of("query", "billing"))
+                .enqueueToolCall("call-billing", "allowed_billing", Map.of())
                 .enqueueText("Recovered after discovery");
 
         try (AgentRuntime runtime = AgentRuntime.builder()
@@ -333,8 +333,8 @@ class DeferredToolSearchRunTest {
                 new NetworkntJsonSchemaValidator(), List.of(), List.of());
         AssistantMessage blindBoth = Phase9TestFixtures.assistantMessage(
                 List.of(
-                        ToolCall.of("c1", "allowed_billing", JsonObject.empty()),
-                        ToolCall.of("c2", "secret_admin_wipe", JsonObject.empty())),
+                        ToolCall.of("c1", "allowed_billing", Map.of()),
+                        ToolCall.of("c2", "secret_admin_wipe", Map.of())),
                 StopReason.TOOL_USE,
                 Usage.ZERO,
                 model);
@@ -365,7 +365,7 @@ class DeferredToolSearchRunTest {
         // and no existence leak.
         Phase9TestFixtures.ScriptedProvider unauthorizedProvider =
                 new Phase9TestFixtures.ScriptedProvider()
-                        .enqueueToolCall("call-secret", "secret_admin_wipe", JsonObject.empty())
+                        .enqueueToolCall("call-secret", "secret_admin_wipe", Map.of())
                         .enqueueText("unreachable");
         try (AgentRuntime runtime = AgentRuntime.builder()
                 .profile(scopedProfile)
@@ -463,13 +463,10 @@ class DeferredToolSearchRunTest {
                         ToolCall.of(
                                 "c-search",
                                 ToolSearchTool.TOOL_NAME,
-                                JsonObject.builder()
-                                        .put("query", "invoice audit")
-                                        .put("limit", 5)
-                                        .build()),
-                        ToolCall.of("c-approve", "approve_action", JsonObject.empty()))
-                .enqueueToolCall("c-inv", "deferred_invoice", JsonObject.empty())
-                .enqueueToolCall("c-aud", "deferred_audit", JsonObject.empty())
+                                JsonMaps.of("query", "invoice audit", "limit", 5)),
+                        ToolCall.of("c-approve", "approve_action", Map.of()))
+                .enqueueToolCall("c-inv", "deferred_invoice", Map.of())
+                .enqueueToolCall("c-aud", "deferred_audit", Map.of())
                 .enqueueText("Completed across suspension, compaction, and narrowing");
 
         InMemoryAgentStore store = new InMemoryAgentStore();
@@ -554,12 +551,12 @@ class DeferredToolSearchRunTest {
                 List.of("zeta_tool", "alpha_tool", "zeta_tool"));
         assertEquals(List.of("zeta_tool", "alpha_tool"), checkpoint.discoveredTools());
 
-        JsonObject encoded = StoreRecordCodec.runCheckpointToJson(checkpoint);
+        Map<String, Object> encoded = StoreRecordCodec.runCheckpointToJson(checkpoint);
         RunCheckpoint decoded = StoreRecordCodec.runCheckpointFromJson(encoded);
         assertEquals(List.of("zeta_tool", "alpha_tool"), decoded.discoveredTools());
 
-        JsonObject.Builder missingDiscovered = JsonObject.builder();
-        encoded.fields().forEach((field, value) -> {
+        JsonMaps.Builder missingDiscovered = JsonMaps.builder();
+        encoded.forEach((field, value) -> {
             if (!"discoveredTools".equals(field)) {
                 missingDiscovered.put(field, value);
             }
@@ -615,7 +612,7 @@ class DeferredToolSearchRunTest {
                 .enqueueToolCall(
                         "call-search-cancel",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "lookup").build())
+                        JsonMaps.of("query", "lookup"))
                 .enqueueText("unreachable");
 
         try (AgentRuntime runtime = AgentRuntime.builder()
@@ -677,8 +674,8 @@ class DeferredToolSearchRunTest {
                         ToolCall.of(
                                 "c-search-plan",
                                 ToolSearchTool.TOOL_NAME,
-                                JsonObject.builder().put("query", "order").put("limit", 10).build()),
-                        ToolCall.of("c-approve-plan", "approve_action", JsonObject.empty()))
+                                JsonMaps.of("query", "order", "limit", 10)),
+                        ToolCall.of("c-approve-plan", "approve_action", Map.of()))
                 .enqueueText("Done after narrowed resume");
 
         InMemoryAgentStore store = new InMemoryAgentStore();
@@ -747,12 +744,12 @@ class DeferredToolSearchRunTest {
                 Set.of("approve_action", ToolSearchTool.TOOL_NAME),
                 false,
                 Set.of("deferred_allowed"));
-        JsonObject encoded = StoreRecordCodec.turnSnapshotToJson(original);
+        Map<String, Object> encoded = StoreRecordCodec.turnSnapshotToJson(original);
         TurnSnapshot decoded = StoreRecordCodec.turnSnapshotFromJson(encoded);
         assertEquals(Set.of("deferred_allowed"), decoded.deferredCandidateTools());
 
-        JsonObject.Builder missingDeferred = JsonObject.builder();
-        encoded.fields().forEach((field, value) -> {
+        JsonMaps.Builder missingDeferred = JsonMaps.builder();
+        encoded.forEach((field, value) -> {
             if (!"deferredCandidateTools".equals(field)) {
                 missingDeferred.put(field, value);
             }
@@ -785,11 +782,11 @@ class DeferredToolSearchRunTest {
                 .enqueueToolCall(
                         "call-search-0",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "billing").put("limit", 1).build())
+                        JsonMaps.of("query", "billing", "limit", 1))
                 .enqueueToolCall(
                         "call-submit-1",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("answer", "done").build());
+                        JsonMaps.of("answer", "done"));
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .enableAskUserTool(false)
@@ -853,7 +850,7 @@ class DeferredToolSearchRunTest {
                 .enqueueToolCall(
                         "call-user-search",
                         ToolSearchTool.TOOL_NAME,
-                        JsonObject.builder().put("query", "anything").build())
+                        JsonMaps.of("query", "anything"))
                 .enqueueText("Custom tool_search finished");
 
         InMemoryAgentStore store = new InMemoryAgentStore();
@@ -913,11 +910,11 @@ class DeferredToolSearchRunTest {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
                 .enqueueToolCalls(
                         StopReason.TOOL_USE,
-                        ToolCall.of("call-blind-hidden", "billing_hidden_by_plan", JsonObject.empty()),
+                        ToolCall.of("call-blind-hidden", "billing_hidden_by_plan", Map.of()),
                         ToolCall.of(
                                 "call-search-billing",
                                 ToolSearchTool.TOOL_NAME,
-                                JsonObject.builder().put("query", "billing").put("limit", 10).build()))
+                                JsonMaps.of("query", "billing", "limit", 10)))
                 .enqueueText("Done without leaking hidden deferred tool");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -972,8 +969,8 @@ class DeferredToolSearchRunTest {
                 new NetworkntJsonSchemaValidator(), List.of(), List.of());
         AssistantMessage blindCalls = Phase9TestFixtures.assistantMessage(
                 List.of(
-                        ToolCall.of("c1", "billing_visible", JsonObject.empty()),
-                        ToolCall.of("c2", "billing_hidden_by_plan", JsonObject.empty())),
+                        ToolCall.of("c1", "billing_visible", Map.of()),
+                        ToolCall.of("c2", "billing_hidden_by_plan", Map.of())),
                 StopReason.TOOL_USE,
                 Usage.ZERO,
                 model);
@@ -1039,10 +1036,7 @@ class DeferredToolSearchRunTest {
                             List.of(ToolCall.of(
                                     "call-search-midturn",
                                     ToolSearchTool.TOOL_NAME,
-                                    JsonObject.builder()
-                                            .put("query", "billing")
-                                            .put("limit", 10)
-                                            .build())),
+                                    JsonMaps.of("query", "billing", "limit", 10))),
                             StopReason.TOOL_USE,
                             Usage.ZERO,
                             req.model());
@@ -1123,14 +1117,15 @@ class DeferredToolSearchRunTest {
                 .get();
 
         assertEquals(1, captured.size());
-        JsonObject body = new JacksonJsonCodec().parseObject(captured.getFirst().body());
-        JsonArray tools = (JsonArray) body.get("tools");
+        Map<String, Object> body = new JacksonJsonCodec().parseObject(captured.getFirst().body());
+        List<Object> tools = JsonMaps.getList(body, "tools");
         assertNotNull(tools);
         assertEquals(sourceRequest.tools().size(), tools.size());
         for (int index = 0; index < tools.size(); index++) {
-            JsonObject toolObj = (JsonObject) tools.get(index);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> toolObj = (Map<String, Object>) tools.get(index);
             if (index == expectedIndex) {
-                assertEquals(expectedToolName, toolObj.getString("name"));
+                assertEquals(expectedToolName, JsonMaps.getString(toolObj, "name"));
                 assertNotNull(toolObj.get("cache_control"));
             } else {
                 assertNull(
@@ -1147,7 +1142,7 @@ class DeferredToolSearchRunTest {
 
     /** Creates an eager read-only test tool. */
     private static AgentTool eagerTool(
-            String name, String description, Function<JsonObject, String> fn) {
+            String name, String description, Function<Map<String, Object>, String> fn) {
         return Tools.define(
                 name,
                 description,
@@ -1166,7 +1161,7 @@ class DeferredToolSearchRunTest {
             String name,
             String description,
             Set<String> tags,
-            Function<JsonObject, String> fn) {
+            Function<Map<String, Object>, String> fn) {
         return Tools.define(
                 name,
                 description,

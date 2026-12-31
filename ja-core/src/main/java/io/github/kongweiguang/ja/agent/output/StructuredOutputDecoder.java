@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.output;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import java.util.Map;
 
 /**
  * Dependency-inversion port for strict JSON parsing, strict Java decoding, and canonical serialization.
@@ -16,10 +16,10 @@ public interface StructuredOutputDecoder {
      * Parses raw candidate JSON strictly and requires an object root without duplicate keys or trailing tokens.
      *
      * @param rawJson raw candidate JSON text
-     * @return immutable domain JSON object
+     * @return immutable JSON object map
      * @throws StructuredOutputParseException when parsing, duplicate detection, root typing, or token checks fail
      */
-    JsonObject parseStrictObject(String rawJson);
+    Map<String, Object> parseStrictObject(String rawJson);
 
     /**
      * Decodes a validated JSON object into the requested concrete reference type.
@@ -27,10 +27,10 @@ public interface StructuredOutputDecoder {
      * @param jsonObject parsed candidate object
      * @param resultType concrete target type
      * @param <T> target type
-     * @return decoded value, or the original object when {@code resultType == JsonObject.class}
+     * @return decoded value, or an immutable copy of the map when {@code resultType == Map.class}
      * @throws StructuredOutputParseException when strict binding or coercion rules reject the value
      */
-    <T> T decode(JsonObject jsonObject, Class<T> resultType);
+    <T> T decode(Map<String, Object> jsonObject, Class<T> resultType);
 
     /**
      * Serializes a JSON object into compact deterministic canonical JSON.
@@ -38,5 +38,5 @@ public interface StructuredOutputDecoder {
      * @param jsonObject validated candidate object
      * @return canonical JSON text
      */
-    String toCanonicalJson(JsonObject jsonObject);
+    String toCanonicalJson(Map<String, Object> jsonObject);
 }

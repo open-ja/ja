@@ -16,8 +16,7 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -29,6 +28,7 @@ import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -52,12 +52,10 @@ class AgentEventWireCodecAndSettingsTest {
         ToolCall signedCall = new ToolCall(
                 "call-1",
                 "search",
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("query", "ja")
                         .put("thoughtSignature", "secret-arg-sig")
-                        .put("nested", JsonObject.builder()
-                                .put("thinking_signature", "secret-nested-sig")
-                                .build())
+                        .put("nested", JsonMaps.of("thinking_signature", "secret-nested-sig"))
                         .build(),
                 null,
                 "secret-tool-thought-sig");
@@ -77,8 +75,9 @@ class AgentEventWireCodecAndSettingsTest {
 
         WireFrame liveFrame = codec.eventFrame(
                 new AgentEvent.MessageEnd(RUN_KEY, "att-1", message), 3L, 9L, 4L, DeliveryMode.LIVE);
-        JsonObject liveRoot = (JsonObject) JSON_CODEC.parse(liveFrame.data());
-        assertEquals("LIVE", ((JsonString) liveRoot.get("deliveryMode")).value());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> liveRoot = (Map<String, Object>) JSON_CODEC.parse(liveFrame.data());
+        assertEquals("LIVE", JsonMaps.getString(liveRoot, "deliveryMode"));
         assertFalse(liveFrame.data().contains("thoughtSignature"));
         assertFalse(liveFrame.data().contains("thinkingSignature"));
         assertFalse(liveFrame.data().contains("thinking_signature"));
@@ -93,15 +92,16 @@ class AgentEventWireCodecAndSettingsTest {
                 5L,
                 "tool.execution_end",
                 null,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("toolCallId", "call-1")
                         .put("thoughtSignature", "journal-secret-sig")
                         .put("thinkingSignature", "journal-thinking-sig")
                         .build(),
                 Instant.now());
         WireFrame replayFrame = codec.journalFrame(journalEvent, 9L, DeliveryMode.REPLAY);
-        JsonObject replayRoot = (JsonObject) JSON_CODEC.parse(replayFrame.data());
-        assertEquals("REPLAY", ((JsonString) replayRoot.get("deliveryMode")).value());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> replayRoot = (Map<String, Object>) JSON_CODEC.parse(replayFrame.data());
+        assertEquals("REPLAY", JsonMaps.getString(replayRoot, "deliveryMode"));
         assertFalse(replayFrame.data().contains("thoughtSignature"));
         assertFalse(replayFrame.data().contains("thinkingSignature"));
         assertFalse(replayFrame.data().contains("journal-secret-sig"));

@@ -3,7 +3,7 @@ package io.github.kongweiguang.ja.agent.middleware;
 
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import java.util.Map;
 
 /**
  * Functional permission and argument-policy boundary evaluated before every tool execution.
@@ -16,5 +16,5 @@ public interface ToolGuardrail {
      * Evaluates the current immutable tool arguments and returns an allow, deny, transform,
      * approval, or user-input decision before any side effect occurs.
      */
-    GuardrailDecision evaluate(ToolCallContext context, AgentTool tool, JsonObject arguments);
+    GuardrailDecision evaluate(ToolCallContext context, AgentTool tool, Map<String, Object> arguments);
 }

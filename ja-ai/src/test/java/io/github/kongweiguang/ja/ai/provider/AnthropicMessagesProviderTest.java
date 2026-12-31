@@ -16,10 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -124,7 +122,7 @@ class AnthropicMessagesProviderTest {
         ThinkingContent thinking = (ThinkingContent) message.content().get(0);
         assertEquals("sig-1", thinking.thinkingSignature());
         ToolCall call = message.toolCalls().get(0);
-        assertEquals("Paris", call.arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(call.arguments(), "city"));
         assertEquals(StopReason.TOOL_USE, message.stopReason());
         assertEquals(10, message.usage().inputTokens());
         assertEquals(5, message.usage().outputTokens());
@@ -136,12 +134,15 @@ class AnthropicMessagesProviderTest {
         assertEquals("test-key", recorded.getHeader("x-api-key"));
         assertEquals("2023-06-01", recorded.getHeader("anthropic-version"));
         assertEquals("/v1/messages", recorded.getPath());
-        var body = CODEC.parseObject(recorded.getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
         assertFalse(body.containsKey("stream_options"));
-        assertEquals("Be concise", body.getString("system"));
-        assertEquals("object", body.getArray("tools").get(0) instanceof io.github.kongweiguang.ja.ai.json.JsonObject tool
-                ? tool.getObject("input_schema").getString("type")
-                : null);
+        assertEquals("Be concise", JsonMaps.getString(body, "system"));
+        assertEquals("object",
+                JsonMaps.getString(
+                        JsonMaps.getObject(
+                                ProviderRequestSupport.objectAt(JsonMaps.getList(body, "tools"), 0),
+                                "input_schema"),
+                        "type"));
         collector.close();
     }
 
@@ -396,10 +397,10 @@ class AnthropicMessagesProviderTest {
                 .build();
 
         awaitCompletion(req);
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
 
-        JsonString system = assertInstanceOf(JsonString.class, body.get("system"));
-        assertEquals("Be concise", system.value());
+        String system = assertInstanceOf(String.class, body.get("system"));
+        assertEquals("Be concise", system);
         assertEquals(0, countCacheControl(body));
     }
 
@@ -416,7 +417,7 @@ class AnthropicMessagesProviderTest {
                 .dynamicContextPrompt("Current time: 2026-12-22T06:00:00Z")
                 .addMessage(UserMessage.text("Check weather"))
                 .addMessage(assistantMessage(
-                        ToolCall.of("call-1", "alpha", JsonObject.empty()), StopReason.TOOL_USE))
+                        ToolCall.of("call-1", "alpha", Map.of()), StopReason.TOOL_USE))
                 .addMessage(ToolResultMessage.text("call-1", "alpha", "Sunny"))
                 .addMessage(UserMessage.text("Summarize"))
                 .addTool(toolDefinition("alpha"))
@@ -425,41 +426,40 @@ class AnthropicMessagesProviderTest {
                 .build();
 
         awaitCompletion(req);
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
 
-        JsonArray system = assertInstanceOf(JsonArray.class, body.get("system"));
+        List<Object> system = JsonMaps.getList(body, "system");
         assertEquals(2, system.size());
-        JsonObject stableBlock = assertInstanceOf(JsonObject.class, system.get(0));
-        assertEquals("text", stableBlock.getString("type"));
-        assertEquals("Stable instructions", stableBlock.getString("text"));
-        JsonObject systemControl = stableBlock.getObject("cache_control");
-        assertEquals("ephemeral", systemControl.getString("type"));
+        Map<String, Object> stableBlock = ProviderRequestSupport.objectAt(system, 0);
+        assertEquals("text", JsonMaps.getString(stableBlock, "type"));
+        assertEquals("Stable instructions", JsonMaps.getString(stableBlock, "text"));
+        Map<String, Object> systemControl = JsonMaps.getObject(stableBlock, "cache_control");
+        assertEquals("ephemeral", JsonMaps.getString(systemControl, "type"));
         assertNull(systemControl.get("ttl"));
-        JsonObject dynamicBlock = assertInstanceOf(JsonObject.class, system.get(1));
-        assertEquals("text", dynamicBlock.getString("type"));
-        assertEquals("Current time: 2026-12-22T06:00:00Z", dynamicBlock.getString("text"));
+        Map<String, Object> dynamicBlock = ProviderRequestSupport.objectAt(system, 1);
+        assertEquals("text", JsonMaps.getString(dynamicBlock, "type"));
+        assertEquals("Current time: 2026-12-22T06:00:00Z", JsonMaps.getString(dynamicBlock, "text"));
         assertFalse(dynamicBlock.containsKey("cache_control"));
 
-        JsonArray tools = body.getArray("tools");
+        List<Object> tools = JsonMaps.getList(body, "tools");
         assertEquals(2, tools.size());
-        assertFalse(assertInstanceOf(JsonObject.class, tools.get(0)).containsKey("cache_control"));
-        JsonObject lastToolControl = assertInstanceOf(JsonObject.class, tools.get(1))
-                .getObject("cache_control");
-        assertEquals("ephemeral", lastToolControl.getString("type"));
+        assertFalse(ProviderRequestSupport.objectAt(tools, 0).containsKey("cache_control"));
+        Map<String, Object> lastToolControl = JsonMaps.getObject(
+                ProviderRequestSupport.objectAt(tools, 1), "cache_control");
+        assertEquals("ephemeral", JsonMaps.getString(lastToolControl, "type"));
         assertNull(lastToolControl.get("ttl"));
 
-        JsonArray messages = body.getArray("messages");
+        List<Object> messages = JsonMaps.getList(body, "messages");
         assertEquals(4, messages.size());
-        assertInstanceOf(JsonString.class,
-                assertInstanceOf(JsonObject.class, messages.get(0)).get("content"));
+        assertInstanceOf(String.class, ProviderRequestSupport.objectAt(messages, 0).get("content"));
         assertFalse(containsCacheControl(messages.get(1)));
-        JsonArray toolResultContent = assertInstanceOf(JsonObject.class, messages.get(2))
-                .getArray("content");
-        JsonObject toolResultControl = assertInstanceOf(JsonObject.class, toolResultContent.get(0))
-                .getObject("cache_control");
-        assertEquals("ephemeral", toolResultControl.getString("type"));
-        assertEquals("Summarize", assertInstanceOf(JsonString.class,
-                assertInstanceOf(JsonObject.class, messages.get(3)).get("content")).value());
+        List<Object> toolResultContent = JsonMaps.getList(
+                ProviderRequestSupport.objectAt(messages, 2), "content");
+        Map<String, Object> toolResultControl = JsonMaps.getObject(
+                ProviderRequestSupport.objectAt(toolResultContent, 0), "cache_control");
+        assertEquals("ephemeral", JsonMaps.getString(toolResultControl, "type"));
+        assertEquals("Summarize", assertInstanceOf(String.class,
+                ProviderRequestSupport.objectAt(messages, 3).get("content")));
         assertEquals(3, countCacheControl(body));
     }
 
@@ -482,32 +482,36 @@ class AnthropicMessagesProviderTest {
                 .build();
 
         awaitCompletion(req);
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
 
-        JsonObject stableBlock = assertInstanceOf(JsonObject.class,
-                body.getArray("system").get(0));
-        assertEquals("ephemeral", stableBlock.getObject("cache_control").getString("type"));
-        assertEquals("1h", stableBlock.getObject("cache_control").getString("ttl"));
-        assertFalse(assertInstanceOf(JsonObject.class, body.getArray("system").get(1))
+        Map<String, Object> stableBlock = ProviderRequestSupport.objectAt(
+                JsonMaps.getList(body, "system"), 0);
+        assertEquals("ephemeral", JsonMaps.getString(
+                JsonMaps.getObject(stableBlock, "cache_control"), "type"));
+        assertEquals("1h", JsonMaps.getString(
+                JsonMaps.getObject(stableBlock, "cache_control"), "ttl"));
+        assertFalse(ProviderRequestSupport.objectAt(JsonMaps.getList(body, "system"), 1)
                 .containsKey("cache_control"));
 
-        JsonObject toolControl = assertInstanceOf(JsonObject.class, body.getArray("tools").get(0))
-                .getObject("cache_control");
-        assertEquals("ephemeral", toolControl.getString("type"));
-        assertEquals("1h", toolControl.getString("ttl"));
+        Map<String, Object> toolControl = JsonMaps.getObject(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(body, "tools"), 0), "cache_control");
+        assertEquals("ephemeral", JsonMaps.getString(toolControl, "type"));
+        assertEquals("1h", JsonMaps.getString(toolControl, "ttl"));
 
-        JsonArray messages = body.getArray("messages");
-        JsonArray firstUserContent = assertInstanceOf(JsonObject.class, messages.get(0))
-                .getArray("content");
+        List<Object> messages = JsonMaps.getList(body, "messages");
+        List<Object> firstUserContent = JsonMaps.getList(
+                ProviderRequestSupport.objectAt(messages, 0), "content");
         assertEquals(1, firstUserContent.size());
-        JsonObject firstUserBlock = assertInstanceOf(JsonObject.class, firstUserContent.get(0));
-        assertEquals("text", firstUserBlock.getString("type"));
-        assertEquals("Earlier question", firstUserBlock.getString("text"));
-        assertEquals("ephemeral", firstUserBlock.getObject("cache_control").getString("type"));
-        assertEquals("1h", firstUserBlock.getObject("cache_control").getString("ttl"));
+        Map<String, Object> firstUserBlock = ProviderRequestSupport.objectAt(firstUserContent, 0);
+        assertEquals("text", JsonMaps.getString(firstUserBlock, "type"));
+        assertEquals("Earlier question", JsonMaps.getString(firstUserBlock, "text"));
+        assertEquals("ephemeral", JsonMaps.getString(
+                JsonMaps.getObject(firstUserBlock, "cache_control"), "type"));
+        assertEquals("1h", JsonMaps.getString(
+                JsonMaps.getObject(firstUserBlock, "cache_control"), "ttl"));
         assertFalse(containsCacheControl(messages.get(1)));
-        assertEquals("Follow up", assertInstanceOf(JsonString.class,
-                assertInstanceOf(JsonObject.class, messages.get(2)).get("content")).value());
+        assertEquals("Follow up", assertInstanceOf(String.class,
+                ProviderRequestSupport.objectAt(messages, 2).get("content")));
         assertEquals(3, countCacheControl(body));
     }
 
@@ -526,10 +530,10 @@ class AnthropicMessagesProviderTest {
                 .build();
 
         awaitCompletion(req);
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
 
-        assertInstanceOf(JsonArray.class, body.get("system"));
-        assertTrue(assertInstanceOf(JsonObject.class, body.getArray("tools").get(0))
+        assertInstanceOf(List.class, body.get("system"));
+        assertTrue(ProviderRequestSupport.objectAt(JsonMaps.getList(body, "tools"), 0)
                 .containsKey("cache_control"));
         assertFalse(containsCacheControl(body.get("messages")));
         assertEquals(2, countCacheControl(body));
@@ -583,9 +587,7 @@ class AnthropicMessagesProviderTest {
 
     /** Builds a minimal tool definition for request-encoding assertions. */
     private static ToolDefinition toolDefinition(String name) {
-        return new ToolDefinition(name, name + " tool", JsonObject.builder()
-                .put("type", "object")
-                .build());
+        return new ToolDefinition(name, name + " tool", JsonMaps.of("type", "object"));
     }
 
     /** Builds a synthetic assistant message for multi-turn request fixtures. */
@@ -605,22 +607,22 @@ class AnthropicMessagesProviderTest {
     }
 
     /** Returns whether any nested JSON object carries a {@code cache_control} field. */
-    private static boolean containsCacheControl(JsonValue value) {
+    private static boolean containsCacheControl(Object value) {
         return countCacheControl(value) > 0;
     }
 
     /** Counts every {@code cache_control} field across a serialized JSON request tree. */
-    private static int countCacheControl(JsonValue value) {
-        if (value instanceof JsonObject object) {
+    private static int countCacheControl(Object value) {
+        if (value instanceof Map<?, ?> object) {
             int count = object.containsKey("cache_control") ? 1 : 0;
-            for (JsonValue nested : object.fields().values()) {
+            for (Object nested : object.values()) {
                 count += countCacheControl(nested);
             }
             return count;
         }
-        if (value instanceof JsonArray array) {
+        if (value instanceof List<?> array) {
             int count = 0;
-            for (JsonValue nested : array.values()) {
+            for (Object nested : array) {
                 count += countCacheControl(nested);
             }
             return count;

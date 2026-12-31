@@ -12,7 +12,6 @@ import io.github.kongweiguang.ja.agent.middleware.ContentGuardDecision;
 import io.github.kongweiguang.ja.agent.middleware.InputGuardContext;
 import io.github.kongweiguang.ja.agent.middleware.OutputGuardContext;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -24,6 +23,7 @@ import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
@@ -99,7 +99,7 @@ class PiiRedactionGuardrailTest {
         assertEquals("Contact [redacted-email]", ((TextContent) updatedUser.content().get(1)).text());
 
         ThinkingContent thinking = new ThinkingContent("internal note", "think-sig", false);
-        ToolCall toolCall = ToolCall.of("call-1", "lookup", JsonObject.empty());
+        ToolCall toolCall = ToolCall.of("call-1", "lookup", Map.of());
         AssistantMessage assistantMsg = new AssistantMessage(
                 List.of(thinking, new TextContent("Reach alice@corp.io", "sig-a1"), toolCall),
                 "openai-chat", "openai", "gpt-4o", "resp-99",

@@ -10,11 +10,11 @@ import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -70,7 +70,7 @@ public final class GetSubtaskResultTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -115,22 +115,15 @@ public final class GetSubtaskResultTool implements AgentTool {
                         "Subtask result not found for the current parent run");
             }
             ChildRunResult<?> result = found.get();
-            JsonObject.Builder payload = JsonObject.builder()
+            JsonMaps.Builder payload = JsonMaps.builder()
                     .put("childSessionId", result.childRunKey().sessionId())
                     .put("childRunId", result.childRunKey().runId())
                     .put("state", result.terminalState().name())
                     .put("summary", SubRunToolSupport.boundSummary(result.summaryText()))
                     .put("totalTokens", result.usage().totalTokens());
-            if (result.value() instanceof JsonObject structured) {
-                payload.put("structuredValue", structured);
-            } else {
-                payload.putNull("structuredValue");
-            }
-            if (result.failure() == null) {
-                payload.putNull("errorMessage");
-            } else {
-                payload.put("errorMessage", SubRunToolSupport.safeMessage(result.failure()));
-            }
+            payload.put("structuredValue", result.value() instanceof Map<?, ?> structured ? structured : null);
+            payload.put("errorMessage",
+                    result.failure() == null ? null : SubRunToolSupport.safeMessage(result.failure()));
             return SubRunToolSupport.text(SubRunToolSupport.json(payload.build()));
         } catch (RuntimeException error) {
             return SubRunToolSupport.error(
@@ -139,21 +132,21 @@ public final class GetSubtaskResultTool implements AgentTool {
     }
 
     /** Builds the minimal lookup schema with required {@code childRunId} and optional {@code childSessionId}. */
-    private static JsonObject getSubtaskSchema() {
-        JsonObject properties = JsonObject.builder()
-                .put("childSessionId", JsonObject.builder()
+    private static Map<String, Object> getSubtaskSchema() {
+        Map<String, Object> properties = JsonMaps.builder()
+                .put("childSessionId", JsonMaps.builder()
                         .put("type", "string")
                         .put("minLength", 1)
                         .build())
-                .put("childRunId", JsonObject.builder()
+                .put("childRunId", JsonMaps.builder()
                         .put("type", "string")
                         .put("minLength", 1)
                         .build())
                 .build();
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
-                .put("required", JsonArray.of(new JsonString("childRunId")))
+                .put("required", List.of("childRunId"))
                 .put("additionalProperties", false)
                 .build();
     }

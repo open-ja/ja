@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.suspension;
 
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
@@ -10,10 +9,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.nio.charset.StandardCharsets;
@@ -90,7 +86,7 @@ public final class AskUserTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         throw new IllegalStateException(
@@ -106,28 +102,29 @@ public final class AskUserTool implements AgentTool {
      * @return validated interactive input request ready for suspension persistence
      * @throws JaException when required fields are missing or the schema violates safety bounds
      */
-    public static InputRequest parseRequest(JsonObject arguments, JsonSchemaValidator validator) {
+    public static InputRequest parseRequest(Map<String, Object> arguments, JsonSchemaValidator validator) {
         Objects.requireNonNull(arguments, "arguments");
         Objects.requireNonNull(validator, "validator");
-        JsonValue titleValue = arguments.get("title");
-        if (!(titleValue instanceof JsonString titleString) || titleString.value().isBlank()) {
+        Object titleValue = arguments.get("title");
+        if (!(titleValue instanceof String titleString) || titleString.isBlank()) {
             throw JaException.invalidArgument("ask_user requires a non-blank string 'title'");
         }
         String description = "";
-        JsonValue descriptionValue = arguments.get("description");
-        if (descriptionValue instanceof JsonString descriptionString) {
-            description = descriptionString.value();
+        Object descriptionValue = arguments.get("description");
+        if (descriptionValue instanceof String descriptionString) {
+            description = descriptionString;
         }
-        JsonValue schemaValue = arguments.get("schema");
-        if (!(schemaValue instanceof JsonObject schemaObject)) {
+        Object schemaValue = arguments.get("schema");
+        if (!(schemaValue instanceof Map<?, ?> rawSchema)) {
             throw JaException.invalidArgument("ask_user requires a JSON object 'schema'");
         }
+        Map<String, Object> schemaObject = JsonMaps.copyObject(rawSchema);
         List<String> errors = validateInputSchema(schemaObject, validator);
         if (!errors.isEmpty()) {
             throw JaException.invalidArgument(
                     "Invalid ask_user input schema: " + String.join("; ", errors));
         }
-        return new InputRequest(titleString.value(), description, schemaObject);
+        return new InputRequest(titleString, description, schemaObject);
     }
 
     /**
@@ -139,19 +136,19 @@ public final class AskUserTool implements AgentTool {
      * @return deterministic list of violation messages; empty means the schema is accepted
      */
     public static List<String> validateInputSchema(
-            JsonObject schema, JsonSchemaValidator validator) {
+            Map<String, Object> schema, JsonSchemaValidator validator) {
         Objects.requireNonNull(schema, "schema");
         Objects.requireNonNull(validator, "validator");
         List<String> errors = new ArrayList<>();
-        String canonical = StructuredOutputJson.canonical(schema);
+        String canonical = JsonMaps.canonical(schema);
         int byteSize = canonical.getBytes(StandardCharsets.UTF_8).length;
         if (byteSize > MAX_SCHEMA_BYTES) {
             errors.add("Input schema exceeds maximum size of " + MAX_SCHEMA_BYTES + " bytes");
             return List.copyOf(errors);
         }
-        JsonValue rootType = schema.get("type");
-        if (!(rootType instanceof JsonString rootTypeString)
-                || !"object".equals(rootTypeString.value())) {
+        Object rootType = schema.get("type");
+        if (!(rootType instanceof String rootTypeString)
+                || !"object".equals(rootTypeString)) {
             errors.add("Input schema root 'type' must be 'object'");
         }
         int[] fieldCount = new int[1];
@@ -163,7 +160,7 @@ public final class AskUserTool implements AgentTool {
             try {
                 // Trigger schema compilation through the configured validator port; validation errors
                 // against an empty probe object are expected when required fields are declared.
-                validator.validate(schema, JsonObject.empty());
+                validator.validate(schema, Map.of());
             } catch (RuntimeException error) {
                 String message = error.getMessage() == null || error.getMessage().isBlank()
                         ? error.getClass().getSimpleName()
@@ -184,7 +181,7 @@ public final class AskUserTool implements AgentTool {
      * @return deterministic list of violation messages; empty means accepted
      */
     public static List<String> validateInputValues(
-            JsonObject schema, JsonObject values, JsonSchemaValidator validator) {
+            Map<String, Object> schema, Map<String, Object> values, JsonSchemaValidator validator) {
         Objects.requireNonNull(schema, "schema");
         Objects.requireNonNull(values, "values");
         Objects.requireNonNull(validator, "validator");
@@ -201,7 +198,7 @@ public final class AskUserTool implements AgentTool {
 
     /** Walks schema nodes recursively while enforcing depth, refs, enums, and whitelisted types. */
     private static void validateSchemaNode(
-            JsonObject node,
+            Map<?, ?> node,
             String path,
             int depth,
             boolean rootNode,
@@ -211,26 +208,25 @@ public final class AskUserTool implements AgentTool {
             errors.add("Schema nesting depth exceeds maximum of " + MAX_SCHEMA_DEPTH + " at " + path);
             return;
         }
-        JsonValue refValue = node.get("$ref");
-        if (refValue != null) {
-            validateLocalRef(refValue, path, errors);
+        if (node.containsKey("$ref")) {
+            validateLocalRef(node.get("$ref"), path, errors);
         }
         if (!rootNode) {
-            validateFieldType(node.get("type"), path, errors);
+            validateFieldType(node.containsKey("type"), node.get("type"), path, errors);
         }
-        JsonValue enumValue = node.get("enum");
-        if (enumValue instanceof JsonArray enumArray && enumArray.size() > MAX_ENUM_VALUES) {
+        Object enumValue = node.get("enum");
+        if (enumValue instanceof List<?> enumArray && enumArray.size() > MAX_ENUM_VALUES) {
             errors.add("Enum at " + path + " exceeds maximum of " + MAX_ENUM_VALUES + " entries");
         }
-        JsonValue propertiesValue = node.get("properties");
-        if (propertiesValue != null) {
-            if (!(propertiesValue instanceof JsonObject properties)) {
+        if (node.containsKey("properties")) {
+            Object propertiesValue = node.get("properties");
+            if (!(propertiesValue instanceof Map<?, ?> properties)) {
                 errors.add("'properties' at " + path + " must be a JSON object");
             } else {
-                for (Map.Entry<String, JsonValue> entry : properties.fields().entrySet()) {
+                for (Map.Entry<?, ?> entry : properties.entrySet()) {
                     fieldCount[0]++;
                     String childPath = path + ".properties." + entry.getKey();
-                    if (entry.getValue() instanceof JsonObject childObject) {
+                    if (entry.getValue() instanceof Map<?, ?> childObject) {
                         validateSchemaNode(childObject, childPath, depth + 1, false, fieldCount, errors);
                     } else {
                         errors.add("Property schema at " + childPath + " must be a JSON object");
@@ -238,10 +234,10 @@ public final class AskUserTool implements AgentTool {
                 }
             }
         }
-        JsonValue itemsValue = node.get("items");
-        if (itemsValue != null) {
+        if (node.containsKey("items")) {
+            Object itemsValue = node.get("items");
             String itemPath = path + ".items";
-            if (itemsValue instanceof JsonObject itemObject) {
+            if (itemsValue instanceof Map<?, ?> itemObject) {
                 validateSchemaNode(itemObject, itemPath, depth + 1, false, fieldCount, errors);
             } else {
                 errors.add("'items' at " + itemPath + " must be a JSON object");
@@ -250,16 +246,16 @@ public final class AskUserTool implements AgentTool {
     }
 
     /** Restricts non-root schema field types to the safe interactive-form whitelist. */
-    private static void validateFieldType(JsonValue typeValue, String path, List<String> errors) {
-        if (typeValue == null) {
+    private static void validateFieldType(
+            boolean declaredKey, Object typeValue, String path, List<String> errors) {
+        if (!declaredKey) {
             errors.add("Field schema at " + path + " must declare an allowed 'type'");
             return;
         }
-        if (!(typeValue instanceof JsonString typeString)) {
+        if (!(typeValue instanceof String declared)) {
             errors.add("Field 'type' at " + path + " must be a string");
             return;
         }
-        String declared = typeString.value();
         if (!ALLOWED_TYPES.contains(declared)) {
             errors.add("Unsupported field type '" + declared + "' at " + path
                     + "; allowed types are " + ALLOWED_TYPES);
@@ -267,12 +263,11 @@ public final class AskUserTool implements AgentTool {
     }
 
     /** Rejects external or non-pointer JSON references to prevent SSRF or unbounded resolution. */
-    private static void validateLocalRef(JsonValue refValue, String path, List<String> errors) {
-        if (!(refValue instanceof JsonString refString)) {
+    private static void validateLocalRef(Object refValue, String path, List<String> errors) {
+        if (!(refValue instanceof String target)) {
             errors.add("'$ref' at " + path + " must be a string");
             return;
         }
-        String target = refString.value();
         if (target.contains("://") || !target.startsWith("#/")) {
             errors.add("'$ref' at " + path + " must be a local JSON pointer (#/...)");
         }
@@ -280,23 +275,23 @@ public final class AskUserTool implements AgentTool {
 
     /** Constructs the canonical model-facing tool definition for {@code ask_user}. */
     private static ToolDefinition buildDefinition() {
-        JsonObject parameters = JsonObject.builder()
+        Map<String, Object> parameters = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("title", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("minLength", 1)
                                 .put("maxLength", MAX_TITLE_LENGTH)
                                 .build())
-                        .put("description", JsonObject.builder()
+                        .put("description", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("maxLength", MAX_DESCRIPTION_LENGTH)
                                 .build())
-                        .put("schema", JsonObject.builder()
+                        .put("schema", JsonMaps.builder()
                                 .put("type", "object")
                                 .build())
                         .build())
-                .put("required", JsonArray.of(JsonString.of("title"), JsonString.of("schema")))
+                .put("required", List.of("title", "schema"))
                 .put("additionalProperties", false)
                 .build();
         return new ToolDefinition(

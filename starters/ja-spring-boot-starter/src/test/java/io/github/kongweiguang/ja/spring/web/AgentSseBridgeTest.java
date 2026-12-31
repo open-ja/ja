@@ -29,7 +29,7 @@ import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
@@ -66,9 +66,9 @@ class AgentSseBridgeTest {
         InMemoryLiveEventChannel channel = new InMemoryLiveEventChannel();
         EventDelivery delivery = delivery(journal, channel);
 
-        journal.append(new JournalEvent(RUN_KEY, 1L, "run.started", "e1", JsonObject.empty(), NOW));
+        journal.append(new JournalEvent(RUN_KEY, 1L, "run.started", "e1", JsonMaps.empty(), NOW));
         journal.append(new JournalEvent(
-                RUN_KEY, 2L, "turn.started", "e2", JsonObject.builder().put("turnIndex", 1).build(), NOW));
+                RUN_KEY, 2L, "turn.started", "e2", JsonMaps.builder().put("turnIndex", 1).build(), NOW));
 
         try (TestSseBridge bridge = new TestSseBridge(delivery, Duration.ofSeconds(15L))) {
             assertThat(bridge.delivery()).isSameAs(delivery);

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.ai.model;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -12,11 +13,12 @@ import java.util.Objects;
  * @param description model-facing description
  * @param parameters JSON Schema object
  */
-public record ToolDefinition(String name, String description, JsonObject parameters) {
+public record ToolDefinition(String name, String description, Map<String, Object> parameters) {
     /** Rejects incomplete tool schemas before any network request. */
     public ToolDefinition {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(description, "description");
         Objects.requireNonNull(parameters, "parameters");
+        parameters = JsonMaps.copyObject(parameters);
     }
 }

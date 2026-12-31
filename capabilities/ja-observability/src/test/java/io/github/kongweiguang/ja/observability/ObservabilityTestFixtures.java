@@ -18,7 +18,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -149,7 +149,7 @@ final class ObservabilityTestFixtures {
                 itemId,
                 ordinal,
                 "intent-" + itemId,
-                new ApprovalRequest("call-" + itemId, toolName, JsonObject.empty(), "needs review"),
+                new ApprovalRequest("call-" + itemId, toolName, JsonMaps.empty(), "needs review"),
                 expiresAt,
                 ItemState.PENDING,
                 null,
@@ -170,7 +170,7 @@ final class ObservabilityTestFixtures {
                 itemId,
                 ordinal,
                 "intent-" + itemId,
-                new ApprovalRequest("call-" + itemId, toolName, JsonObject.empty(), "needs review"),
+                new ApprovalRequest("call-" + itemId, toolName, JsonMaps.empty(), "needs review"),
                 EXPIRES,
                 state,
                 state == ItemState.EXPIRED || state == ItemState.CANCELLED
@@ -187,7 +187,7 @@ final class ObservabilityTestFixtures {
                 itemId,
                 ordinal,
                 "intent-" + itemId,
-                new InputRequest("Refund Reason", "Select reason", JsonObject.empty()),
+                new InputRequest("Refund Reason", "Select reason", JsonMaps.empty()),
                 EXPIRES,
                 ItemState.PENDING,
                 null,
@@ -202,10 +202,10 @@ final class ObservabilityTestFixtures {
                 itemId,
                 ordinal,
                 "intent-" + itemId,
-                new InputRequest("Refund Reason", "Select reason", JsonObject.empty()),
+                new InputRequest("Refund Reason", "Select reason", JsonMaps.empty()),
                 EXPIRES,
                 ItemState.ANSWERED,
-                new InputSubmission(JsonObject.empty()),
+                new InputSubmission(JsonMaps.empty()),
                 "user-1",
                 "op-" + itemId,
                 decidedAt);

@@ -4,7 +4,7 @@ package io.github.kongweiguang.ja.agent.session;
 import io.github.kongweiguang.ja.agent.context.CompactionPayload;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Message;
 import java.time.Instant;
 import java.util.Objects;
@@ -27,14 +27,14 @@ public record SessionEntry(
         String parentId,
         long revision,
         EntryType type,
-        JsonValue payload,
+        Object payload,
         Instant createdAt) {
     /** Rejects incomplete node identity and negative revisions. */
     public SessionEntry {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(sessionId, "sessionId");
         Objects.requireNonNull(type, "type");
-        Objects.requireNonNull(payload, "payload");
+        payload = JsonMaps.copyValue(Objects.requireNonNull(payload, "payload"));
         Objects.requireNonNull(createdAt, "createdAt");
         if (revision < 0) {
             throw new IllegalArgumentException("revision cannot be negative");

@@ -3,12 +3,8 @@ package io.github.kongweiguang.ja.ai.provider.google;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -146,11 +142,11 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
     @Override
     protected HttpRequestSpec buildRequest(CompletionRequest request, String credential) {
         CompatibilityProfile compatibility = request.model().compatibility();
-        List<JsonValue> systemParts = new ArrayList<>();
+        List<Object> systemParts = new ArrayList<>();
         addSystemPart(systemParts, request.systemPrompt());
         addSystemPart(systemParts, request.dynamicContextPrompt());
 
-        List<JsonValue> contents = new ArrayList<>();
+        List<Object> contents = new ArrayList<>();
         for (Message message : request.messages()) {
             if (message instanceof SystemMessage system) {
                 addSystemPart(systemParts, ProviderRequestSupport.renderSystem(system));
@@ -162,21 +158,21 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
             throw JaException.invalidArgument("Gemini requires at least one non-system message");
         }
 
-        JsonObject.Builder body = JsonObject.builder()
-                .put("contents", new JsonArray(contents));
+        JsonMaps.Builder body = JsonMaps.builder()
+                .put("contents", contents);
         if (!systemParts.isEmpty()) {
-            body.put("systemInstruction", JsonObject.builder()
-                    .put("parts", new JsonArray(systemParts))
+            body.put("systemInstruction", JsonMaps.builder()
+                    .put("parts", systemParts)
                     .build());
         }
         if (!request.tools().isEmpty()) {
             body.put("tools", encodeTools(request.tools()));
         }
-        JsonObject toolConfig = encodeToolConfig(request.toolChoice(), !request.tools().isEmpty());
+        Map<String, Object> toolConfig = encodeToolConfig(request.toolChoice(), !request.tools().isEmpty());
         if (toolConfig != null) {
             body.put("toolConfig", toolConfig);
         }
-        JsonObject generationConfig = encodeGenerationConfig(request);
+        Map<String, Object> generationConfig = encodeGenerationConfig(request);
         if (generationConfig != null) {
             body.put("generationConfig", generationConfig);
         }
@@ -197,22 +193,22 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
     }
 
     /** Appends a non-blank text part to {@code systemInstruction.parts}. */
-    private static void addSystemPart(List<JsonValue> parts, String text) {
+    private static void addSystemPart(List<Object> parts, String text) {
         if (text != null && !text.isBlank()) {
-            parts.add(JsonObject.builder().put("text", text).build());
+            parts.add(JsonMaps.builder().put("text", text).build());
         }
     }
 
     /** Converts one non-system domain message to a Gemini {@code Content} object. */
-    private JsonObject toContent(Message message) {
+    private Map<String, Object> toContent(Message message) {
         if (message instanceof UserMessage user) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "user")
                     .put("parts", encodeUserParts(user.content()))
                     .build();
         }
         if (message instanceof AssistantMessage assistant) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "model")
                     .put("parts", encodeAssistantParts(assistant.content()))
                     .build();
@@ -221,30 +217,30 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
             ProviderRequestSupport.rejectToolResultAttachments(result.content(), "Gemini");
             String text = ProviderRequestSupport.text(result.content());
             String payloadKey = result.isError() ? "error" : "result";
-            JsonObject.Builder responseBuilder = JsonObject.builder()
+            JsonMaps.Builder responseBuilder = JsonMaps.builder()
                     .put("name", result.toolName())
-                    .put("response", JsonObject.builder()
+                    .put("response", JsonMaps.builder()
                             .put(payloadKey, text)
                             .build());
             if (!result.toolCallId().isBlank()) {
                 responseBuilder.put("id", result.toolCallId());
             }
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("role", "user")
-                    .put("parts", new JsonArray(List.of(JsonObject.builder()
+                    .put("parts", List.of(JsonMaps.builder()
                             .put("functionResponse", responseBuilder.build())
-                            .build())))
+                            .build()))
                     .build();
         }
         throw JaException.internalError("Unsupported Gemini message type", null);
     }
 
     /** Maps user text, images, PDFs, and text documents to Gemini content parts. */
-    private static JsonArray encodeUserParts(List<ContentBlock> content) {
-        List<JsonValue> parts = new ArrayList<>();
+    private static List<Object> encodeUserParts(List<ContentBlock> content) {
+        List<Object> parts = new ArrayList<>();
         for (ContentBlock block : content) {
             if (block instanceof TextContent text) {
-                parts.add(JsonObject.builder().put("text", text.text()).build());
+                parts.add(JsonMaps.builder().put("text", text.text()).build());
             } else if (block instanceof ImageContent image) {
                 if (image.isUrl()) {
                     throw JaException.unsupportedMedia(UNSUPPORTED_URL_IMAGE_MESSAGE);
@@ -254,7 +250,7 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
                 if (PDF_MIME_TYPE.equals(document.mimeType())) {
                     parts.add(inlineDataPart(PDF_MIME_TYPE, document.base64Data()));
                 } else {
-                    parts.add(JsonObject.builder()
+                    parts.add(JsonMaps.builder()
                             .put("text", ProviderRequestSupport.delimitedDocument(document))
                             .build());
                 }
@@ -262,15 +258,15 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
                 throw JaException.invalidArgument("Unsupported Gemini user content block");
             }
         }
-        return new JsonArray(parts);
+        return parts;
     }
 
     /** Maps assistant thinking, text, and functionCall blocks to Gemini model parts. */
-    private static JsonArray encodeAssistantParts(List<ContentBlock> content) {
-        List<JsonValue> parts = new ArrayList<>();
+    private static List<Object> encodeAssistantParts(List<ContentBlock> content) {
+        List<Object> parts = new ArrayList<>();
         for (ContentBlock block : content) {
             if (block instanceof ThinkingContent thinking) {
-                JsonObject.Builder part = JsonObject.builder()
+                JsonMaps.Builder part = JsonMaps.builder()
                         .put("thought", true)
                         .put("text", thinking.thinking());
                 if (thinking.thinkingSignature() != null && !thinking.thinkingSignature().isBlank()) {
@@ -278,19 +274,19 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
                 }
                 parts.add(part.build());
             } else if (block instanceof TextContent text) {
-                parts.add(JsonObject.builder().put("text", text.text()).build());
+                parts.add(JsonMaps.builder().put("text", text.text()).build());
             } else if (block instanceof ToolCall call) {
                 if (call.hasArgumentsError()) {
                     throw JaException.invalidArgument(
                             "Cannot replay invalid tool call arguments: " + call.id());
                 }
-                JsonObject.Builder functionCall = JsonObject.builder()
+                JsonMaps.Builder functionCall = JsonMaps.builder()
                         .put("name", call.name())
                         .put("args", call.arguments());
                 if (!call.id().isBlank()) {
                     functionCall.put("id", call.id());
                 }
-                JsonObject.Builder part = JsonObject.builder()
+                JsonMaps.Builder part = JsonMaps.builder()
                         .put("functionCall", functionCall.build());
                 if (call.thoughtSignature() != null && !call.thoughtSignature().isBlank()) {
                     part.put("thoughtSignature", call.thoughtSignature());
@@ -300,13 +296,13 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
                 throw JaException.invalidArgument("Unsupported Gemini assistant content block");
             }
         }
-        return new JsonArray(parts);
+        return parts;
     }
 
     /** Encodes base64 media as a Gemini {@code inlineData} part. */
-    private static JsonObject inlineDataPart(String mimeType, String base64Data) {
-        return JsonObject.builder()
-                .put("inlineData", JsonObject.builder()
+    private static Map<String, Object> inlineDataPart(String mimeType, String base64Data) {
+        return JsonMaps.builder()
+                .put("inlineData", JsonMaps.builder()
                         .put("mimeType", mimeType)
                         .put("data", base64Data)
                         .build())
@@ -314,10 +310,10 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
     }
 
     /** Encodes tool definitions into a single Gemini {@code functionDeclarations} wrapper. */
-    private static JsonArray encodeTools(List<ToolDefinition> tools) {
-        List<JsonValue> declarations = new ArrayList<>(tools.size());
+    private static List<Object> encodeTools(List<ToolDefinition> tools) {
+        List<Object> declarations = new ArrayList<>(tools.size());
         for (ToolDefinition tool : tools) {
-            JsonObject.Builder declaration = JsonObject.builder()
+            JsonMaps.Builder declaration = JsonMaps.builder()
                     .put("name", tool.name())
                     .put("description", tool.description());
             if (tool.parameters() != null) {
@@ -325,13 +321,13 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
             }
             declarations.add(declaration.build());
         }
-        return new JsonArray(List.of(JsonObject.builder()
-                .put("functionDeclarations", new JsonArray(declarations))
-                .build()));
+        return List.of(JsonMaps.builder()
+                .put("functionDeclarations", declarations)
+                .build());
     }
 
     /** Maps neutral tool selection modes to Gemini {@code functionCallingConfig}. */
-    private static JsonObject encodeToolConfig(ToolChoice toolChoice, boolean hasTools) {
+    private static Map<String, Object> encodeToolConfig(ToolChoice toolChoice, boolean hasTools) {
         if (toolChoice instanceof ToolChoice.Auto) {
             if (!hasTools) {
                 return null;
@@ -351,19 +347,19 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
     }
 
     /** Builds a {@code toolConfig.functionCallingConfig} payload. */
-    private static JsonObject functionCallingConfig(String mode, String allowedName) {
-        JsonObject.Builder config = JsonObject.builder().put("mode", mode);
+    private static Map<String, Object> functionCallingConfig(String mode, String allowedName) {
+        JsonMaps.Builder config = JsonMaps.builder().put("mode", mode);
         if (allowedName != null) {
-            config.put("allowedFunctionNames", new JsonArray(List.of(new JsonString(allowedName))));
+            config.put("allowedFunctionNames", List.of(allowedName));
         }
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("functionCallingConfig", config.build())
                 .build();
     }
 
     /** Builds {@code generationConfig} only when at least one generation knob is requested. */
-    private static JsonObject encodeGenerationConfig(CompletionRequest request) {
-        JsonObject.Builder config = JsonObject.builder();
+    private static Map<String, Object> encodeGenerationConfig(CompletionRequest request) {
+        JsonMaps.Builder config = JsonMaps.builder();
         boolean populated = false;
         if (request.temperature() != null) {
             config.put("temperature", request.temperature());
@@ -379,7 +375,7 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
             populated = true;
         }
         if (request.thinkingLevel() != ThinkingLevel.OFF) {
-            config.put("thinkingConfig", JsonObject.builder()
+            config.put("thinkingConfig", JsonMaps.builder()
                     .put("thinkingBudget",
                             ProviderRequestSupport.thinkingBudget(request.thinkingLevel()))
                     .build());
@@ -392,22 +388,23 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
      * Removes JSON Schema meta-keywords rejected by Gemini's OpenAPI-subset schema validator while
      * preserving all structural constraints, descriptions, enums, and nested definitions.
      */
-    private static JsonValue sanitizeSchema(JsonValue value) {
-        if (value instanceof JsonObject object) {
-            JsonObject.Builder sanitized = JsonObject.builder();
-            object.fields().forEach((key, fieldValue) -> {
-                if (!UNSUPPORTED_SCHEMA_KEYS.contains(key)) {
-                    sanitized.put(key, sanitizeSchema(fieldValue));
+    private static Object sanitizeSchema(Object value) {
+        if (value instanceof Map<?, ?> object) {
+            JsonMaps.Builder sanitized = JsonMaps.builder();
+            object.forEach((key, fieldValue) -> {
+                String name = String.valueOf(key);
+                if (!UNSUPPORTED_SCHEMA_KEYS.contains(name)) {
+                    sanitized.put(name, sanitizeSchema(fieldValue));
                 }
             });
             return sanitized.build();
         }
-        if (value instanceof JsonArray array) {
-            List<JsonValue> items = new ArrayList<>(array.size());
-            for (int index = 0; index < array.size(); index++) {
-                items.add(sanitizeSchema(array.get(index)));
+        if (value instanceof List<?> array) {
+            List<Object> items = new ArrayList<>(array.size());
+            for (Object item : array) {
+                items.add(sanitizeSchema(item));
             }
-            return new JsonArray(items);
+            return items;
         }
         return value;
     }
@@ -443,13 +440,14 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
 
         /** Parses one Gemini SSE data chunk containing candidate deltas, usage, or errors. */
         @Override
+        @SuppressWarnings("unchecked")
         public void onEvent(SseEvent event) {
             String data = event.data();
             if (data == null || data.isBlank() || SSE_DONE_MARKER.equals(data.trim())) {
                 return;
             }
-            JsonObject root = codec().parseObject(data);
-            if (root.containsKey("error") && !(root.get("error") instanceof JsonNull)) {
+            Map<String, Object> root = codec().parseObject(data);
+            if (root.get("error") != null) {
                 throw streamError(root);
             }
             String chunkResponseId = ProviderRequestSupport.string(root, "responseId");
@@ -457,22 +455,23 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
                 responseId = chunkResponseId;
                 accumulator.updateResponseId(responseId);
             }
-            JsonObject usageMetadata = ProviderRequestSupport.object(root, "usageMetadata");
+            Map<String, Object> usageMetadata = ProviderRequestSupport.object(root, "usageMetadata");
             if (usageMetadata != null) {
                 readUsage(usageMetadata);
             }
-            JsonArray candidates = ProviderRequestSupport.array(root, "candidates");
-            if (candidates == null || candidates.size() == 0) {
+            List<Object> candidates = ProviderRequestSupport.array(root, "candidates");
+            if (candidates == null || candidates.isEmpty()) {
                 checkPromptFeedback(root);
                 return;
             }
-            JsonValue firstValue = candidates.get(0);
-            if (!(firstValue instanceof JsonObject candidate)) {
+            Object firstValue = candidates.get(0);
+            if (!(firstValue instanceof Map<?, ?> rawCandidate)) {
                 throw ProviderRequestSupport.wrongType("candidates[0]", "object");
             }
-            JsonObject content = ProviderRequestSupport.object(candidate, "content");
+            Map<String, Object> candidate = (Map<String, Object>) rawCandidate;
+            Map<String, Object> content = ProviderRequestSupport.object(candidate, "content");
             if (content != null) {
-                JsonArray parts = ProviderRequestSupport.array(content, "parts");
+                List<Object> parts = ProviderRequestSupport.array(content, "parts");
                 if (parts != null) {
                     processParts(parts);
                 }
@@ -521,17 +520,19 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
         }
 
         /** Routes each Gemini content part to thinking, text, or tool-call events. */
-        private void processParts(JsonArray parts) {
+        @SuppressWarnings("unchecked")
+        private void processParts(List<Object> parts) {
             for (int index = 0; index < parts.size(); index++) {
-                JsonValue partValue = parts.get(index);
-                if (!(partValue instanceof JsonObject part)) {
+                Object partValue = parts.get(index);
+                if (!(partValue instanceof Map<?, ?> rawPart)) {
                     throw ProviderRequestSupport.wrongType(
                             "candidates[0].content.parts[" + index + "]", "object");
                 }
+                Map<String, Object> part = (Map<String, Object>) rawPart;
                 boolean isThought = ProviderRequestSupport.booleanValue(part, "thought");
                 String thoughtSignature = ProviderRequestSupport.string(part, "thoughtSignature");
                 String text = ProviderRequestSupport.string(part, "text");
-                JsonObject functionCall = ProviderRequestSupport.object(part, "functionCall");
+                Map<String, Object> functionCall = ProviderRequestSupport.object(part, "functionCall");
 
                 if (isThought) {
                     ensureOpenBlock(OpenBlockKind.THINKING);
@@ -555,7 +556,7 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
          * Emits one complete tool call, assigning a deterministic synthetic id when omitted and
          * preserving any opaque Gemini {@code thoughtSignature} for subsequent turn replay.
          */
-        private void emitFunctionCall(JsonObject functionCall, String thoughtSignature) {
+        private void emitFunctionCall(Map<String, Object> functionCall, String thoughtSignature) {
             String name = ProviderRequestSupport.string(functionCall, "name");
             if (name == null || name.isBlank()) {
                 throw JaException.protocolError("Gemini functionCall is missing a non-blank name");
@@ -565,8 +566,8 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
             String callId = (providedId != null && !providedId.isBlank())
                     ? providedId
                     : "gemini-call-" + currentCallIndex;
-            JsonObject args = ProviderRequestSupport.object(functionCall, "args");
-            JsonObject safeArgs = args == null ? JsonObject.empty() : args;
+            Map<String, Object> args = ProviderRequestSupport.object(functionCall, "args");
+            Map<String, Object> safeArgs = args == null ? Map.of() : args;
             String normalizedSignature = (thoughtSignature != null && !thoughtSignature.isBlank())
                     ? thoughtSignature
                     : null;
@@ -614,7 +615,7 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
         }
 
         /** Updates cumulative token usage fields reported in {@code usageMetadata}. */
-        private void readUsage(JsonObject usage) {
+        private void readUsage(Map<String, Object> usage) {
             inputTokens = ProviderRequestSupport.longOrDefault(usage, "promptTokenCount", inputTokens);
             outputTokens = ProviderRequestSupport.longOrDefault(usage, "candidatesTokenCount", outputTokens);
             cacheReadTokens = ProviderRequestSupport.longOrDefault(
@@ -632,8 +633,8 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
         }
 
         /** Rejects prompt-level safety blocks when Gemini returns no candidates. */
-        private void checkPromptFeedback(JsonObject root) {
-            JsonObject feedback = ProviderRequestSupport.object(root, "promptFeedback");
+        private void checkPromptFeedback(Map<String, Object> root) {
+            Map<String, Object> feedback = ProviderRequestSupport.object(root, "promptFeedback");
             if (feedback == null) {
                 return;
             }
@@ -677,13 +678,16 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
         }
 
         /** Maps in-band Gemini SSE error payloads while preserving overflow and rate-limit codes. */
-        private JaException streamError(JsonObject root) {
-            JsonValue errorValue = root.get("error");
-            JsonObject error = errorValue instanceof JsonObject nested ? nested : root;
+        @SuppressWarnings("unchecked")
+        private JaException streamError(Map<String, Object> root) {
+            Object errorValue = root.get("error");
+            Map<String, Object> error = errorValue instanceof Map<?, ?> nested
+                    ? (Map<String, Object>) nested
+                    : root;
             String code = ProviderRequestSupport.optionalString(error, "code");
             String status = ProviderRequestSupport.optionalString(error, "status");
-            String rawMessage = errorValue instanceof JsonString text
-                    ? text.value()
+            String rawMessage = errorValue instanceof String text
+                    ? text
                     : Objects.toString(
                             ProviderRequestSupport.optionalString(error, "message"),
                             "Gemini stream error");

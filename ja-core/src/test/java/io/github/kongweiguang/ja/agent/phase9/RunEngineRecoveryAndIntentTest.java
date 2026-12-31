@@ -58,7 +58,6 @@ import io.github.kongweiguang.ja.agent.tool.ToolOutcomeUnknownException;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
@@ -173,7 +172,7 @@ class RunEngineRecoveryAndIntentTest {
                 0,
                 "c1",
                 "read_order",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-v1",
                 ReplayPolicy.SAFE,
                 "exec-key-1",
@@ -201,7 +200,7 @@ class RunEngineRecoveryAndIntentTest {
                 0,
                 "c1",
                 "charge_card",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-v1",
                 ReplayPolicy.NEVER,
                 "exec-key-2",
@@ -221,7 +220,7 @@ class RunEngineRecoveryAndIntentTest {
                 0,
                 "c1",
                 "read_order",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-v1",
                 ReplayPolicy.SAFE,
                 "exec-key-3",
@@ -267,7 +266,7 @@ class RunEngineRecoveryAndIntentTest {
                     0,
                     "call-1",
                     "refund",
-                    JsonObject.empty(),
+                    Map.of(),
                     "fp-1",
                     ReplayPolicy.NEVER,
                     "exec-unk-" + disposition.name(),
@@ -301,7 +300,7 @@ class RunEngineRecoveryAndIntentTest {
                             "item-1",
                             0,
                             unknownIntent.intentId(),
-                            new ApprovalRequest("call-1", "refund", JsonObject.empty(), "confirm"),
+                            new ApprovalRequest("call-1", "refund", Map.of(), "confirm"),
                             clock.instant().plusSeconds(60L),
                             ItemState.PENDING,
                             null,
@@ -442,7 +441,7 @@ class RunEngineRecoveryAndIntentTest {
                 0,
                 "c1",
                 "slow_read",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(slowReadOnly, approvalPolicy),
                 ReplayPolicy.SAFE,
                 "exec-read",
@@ -459,7 +458,7 @@ class RunEngineRecoveryAndIntentTest {
                 1,
                 "c2",
                 "slow_write",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(slowSideEffect, approvalPolicy),
                 ReplayPolicy.NEVER,
                 "exec-write",
@@ -518,7 +517,7 @@ class RunEngineRecoveryAndIntentTest {
                         "item-exp",
                         0,
                         null,
-                        new ApprovalRequest("c1", "refund", JsonObject.empty(), "approve"),
+                        new ApprovalRequest("c1", "refund", Map.of(), "approve"),
                         BASE_TIME.plusSeconds(30L),
                         ItemState.PENDING,
                         null,
@@ -715,7 +714,7 @@ class RunEngineRecoveryAndIntentTest {
                 0,
                 "call-ord-1",
                 "read_item",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-1",
                 ReplayPolicy.SAFE,
                 "ek-ord-1",
@@ -786,7 +785,7 @@ class RunEngineRecoveryAndIntentTest {
                     0,
                     "call-f",
                     "write_item",
-                    JsonObject.empty(),
+                    Map.of(),
                     ToolBatchPreflight.computeToolFingerprint(tool, ApprovalPolicy.defaults()),
                     ReplayPolicy.NEVER,
                     "ek-fence-" + mode.name(),
@@ -849,7 +848,7 @@ class RunEngineRecoveryAndIntentTest {
                 0,
                 "call-u",
                 "remote_exec",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(remoteTool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "ek-unk-exc",
@@ -930,7 +929,7 @@ class RunEngineRecoveryAndIntentTest {
             @Override
             public java.util.concurrent.CompletionStage<ToolResult> execute(
                     io.github.kongweiguang.ja.agent.tool.ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     io.github.kongweiguang.ja.agent.tool.ToolUpdateSink updates) {
                 return base.execute(context, arguments, cancellation, updates);

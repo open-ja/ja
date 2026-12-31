@@ -2,19 +2,10 @@
 package io.github.kongweiguang.ja.agent.output;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
-import java.math.BigDecimal;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -37,12 +28,11 @@ import java.util.regex.Pattern;
 public record OutputContract<T>(
         String id,
         Class<T> resultType,
-        JsonObject schema,
+        Map<String, Object> schema,
         OutputStrategyMode strategy,
         int maxCorrectionAttempts) {
     private static final Pattern VALID_ID = Pattern.compile("^[a-zA-Z0-9._-]{1,128}$");
     private static final int MAX_CORRECTION_ATTEMPTS = 5;
-    private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     /** Validates identity, result type, schema root and references, strategy, and correction budget. */
     public OutputContract {
@@ -54,6 +44,7 @@ public record OutputContract<T>(
         if (schema == null) {
             throw JaException.invalidArgument("output contract schema is required");
         }
+        schema = JsonMaps.copyObject(schema);
         validateSchema(schema);
         if (strategy == null) {
             throw JaException.invalidArgument("output contract strategy is required");
@@ -73,7 +64,7 @@ public record OutputContract<T>(
      * @return lowercase hexadecimal SHA-256 digest
      */
     public String fingerprint() {
-        String material = id + "|" + resultType.getName() + "|" + canonicalJson(schema);
+        String material = id + "|" + resultType.getName() + "|" + JsonMaps.canonical(schema);
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(material.getBytes(StandardCharsets.UTF_8));
@@ -110,20 +101,21 @@ public record OutputContract<T>(
     }
 
     /** Requires an object-root schema and rejects every external or malformed reference. */
-    private static void validateSchema(JsonObject schema) {
-        JsonValue rootType = schema.get("type");
-        if (!(rootType instanceof JsonString type) || !"object".equals(type.value())) {
+    private static void validateSchema(Map<String, Object> schema) {
+        Object rootType = schema.get("type");
+        if (!"object".equals(rootType)) {
             throw JaException.invalidArgument("output contract schema root type must be object");
         }
         validateRefs(schema, "$");
     }
 
     /** Walks objects and arrays so nested references cannot bypass local-only enforcement. */
-    private static void validateRefs(JsonValue value, String path) {
-        if (value instanceof JsonObject object) {
-            for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
-                String fieldPath = path + "." + entry.getKey();
-                if ("$ref".equals(entry.getKey())) {
+    private static void validateRefs(Object value, String path) {
+        if (value instanceof Map<?, ?> object) {
+            for (Map.Entry<?, ?> entry : object.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                String fieldPath = path + "." + key;
+                if ("$ref".equals(key)) {
                     validateRef(entry.getValue(), fieldPath);
                 } else {
                     validateRefs(entry.getValue(), fieldPath);
@@ -131,8 +123,7 @@ public record OutputContract<T>(
             }
             return;
         }
-        if (value instanceof JsonArray array) {
-            List<JsonValue> values = array.values();
+        if (value instanceof List<?> values) {
             for (int index = 0; index < values.size(); index++) {
                 validateRefs(values.get(index), path + "[" + index + "]");
             }
@@ -140,97 +131,15 @@ public record OutputContract<T>(
     }
 
     /** Accepts only local JSON-pointer references and rejects network or relative targets. */
-    private static void validateRef(JsonValue value, String path) {
-        if (!(value instanceof JsonString ref)) {
+    private static void validateRef(Object value, String path) {
+        if (!(value instanceof String target)) {
             throw JaException.invalidArgument(
                     "output contract schema $ref at " + path + " must be a string");
         }
-        String target = ref.value();
         if (target.contains("://") || !target.startsWith("#/")) {
             throw JaException.invalidArgument(
                     "output contract schema $ref at " + path
                             + " must be a local JSON pointer (#/...): " + target);
         }
-    }
-
-    /** Serializes a JSON value with sorted object keys and compact separators for hashing. */
-    private static String canonicalJson(JsonValue value) {
-        StringBuilder output = new StringBuilder();
-        appendCanonicalJson(output, value);
-        return output.toString();
-    }
-
-    /** Appends one canonical JSON value without introducing codec dependencies. */
-    private static void appendCanonicalJson(StringBuilder output, JsonValue value) {
-        switch (value) {
-            case JsonNull ignored -> output.append("null");
-            case JsonBoolean bool -> output.append(bool.value());
-            case JsonNumber number -> appendCanonicalNumber(output, number.value());
-            case JsonString string -> appendJsonString(output, string.value());
-            case JsonArray array -> {
-                output.append('[');
-                List<JsonValue> values = array.values();
-                for (int index = 0; index < values.size(); index++) {
-                    if (index > 0) {
-                        output.append(',');
-                    }
-                    appendCanonicalJson(output, values.get(index));
-                }
-                output.append(']');
-            }
-            case JsonObject object -> {
-                output.append('{');
-                List<String> keys = new ArrayList<>(object.fields().keySet());
-                keys.sort(Comparator.naturalOrder());
-                for (int index = 0; index < keys.size(); index++) {
-                    if (index > 0) {
-                        output.append(',');
-                    }
-                    String key = keys.get(index);
-                    appendJsonString(output, key);
-                    output.append(':');
-                    appendCanonicalJson(output, object.fields().get(key));
-                }
-                output.append('}');
-            }
-        }
-    }
-
-    /** Normalizes numerically equal decimals so scale differences cannot change the fingerprint. */
-    private static void appendCanonicalNumber(StringBuilder output, BigDecimal value) {
-        if (value.signum() == 0) {
-            output.append('0');
-            return;
-        }
-        output.append(value.stripTrailingZeros().toPlainString());
-    }
-
-    /** Escapes JSON strings identically to standard compact JSON serialization. */
-    private static void appendJsonString(StringBuilder output, String value) {
-        output.append('"');
-        for (int index = 0; index < value.length(); index++) {
-            char character = value.charAt(index);
-            switch (character) {
-                case '"' -> output.append("\\\"");
-                case '\\' -> output.append("\\\\");
-                case '\b' -> output.append("\\b");
-                case '\f' -> output.append("\\f");
-                case '\n' -> output.append("\\n");
-                case '\r' -> output.append("\\r");
-                case '\t' -> output.append("\\t");
-                default -> {
-                    if (character < 0x20) {
-                        output.append("\\u")
-                                .append(HEX[(character >> 12) & 0xF])
-                                .append(HEX[(character >> 8) & 0xF])
-                                .append(HEX[(character >> 4) & 0xF])
-                                .append(HEX[character & 0xF]);
-                    } else {
-                        output.append(character);
-                    }
-                }
-            }
-        }
-        output.append('"');
     }
 }

@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.tool;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -11,6 +10,7 @@ import io.github.kongweiguang.ja.ai.model.ToolCall;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -70,7 +70,7 @@ public final class DefaultToolOutputProjector implements ToolOutputProjector {
                 + ", originalLines=" + originalLines + ", reason=" + reason + "]";
         CroppedText cropped = crop(original, summary, byteExceeded, lineExceeded);
         String projected = cropped.head() + "\n" + summary + "\n" + cropped.tail();
-        JsonObject truncation = JsonObject.builder()
+        Map<String, Object> truncation = JsonMaps.builder()
                 .put("originalBytes", originalBytes)
                 .put("originalLines", originalLines)
                 .put("reason", reason)
@@ -167,12 +167,11 @@ public final class DefaultToolOutputProjector implements ToolOutputProjector {
     }
 
     /** Adds structured truncation telemetry without discarding existing object details. */
-    private static JsonValue detailsWithTruncation(JsonValue details, JsonObject truncation) {
-        JsonObject.Builder builder = JsonObject.builder();
-        if (details instanceof JsonObject object) {
-            object.fields().forEach(builder::put);
-        } else if (details != null) {
-            builder.put("originalDetails", details);
+    private static Map<String, Object> detailsWithTruncation(
+            Map<String, Object> details, Map<String, Object> truncation) {
+        JsonMaps.Builder builder = JsonMaps.builder();
+        if (details != null) {
+            builder.putAll(details);
         }
         return builder.put("truncation", truncation).build();
     }

@@ -13,9 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.List;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
@@ -71,7 +71,7 @@ class OpenAiCompletionsStructuredOutputTest {
                 .setHeader("Content-Type", "text/event-stream")
                 .setBody(sse("{\"choices\":[{\"delta\":{\"content\":\"{\\\"title\\\":\\\"ok\\\"}\"},"
                         + "\"finish_reason\":\"stop\"}]}") + "data: [DONE]\n\n"));
-        JsonObject schema = objectSchema();
+        Map<String, Object> schema = objectSchema();
         CompletionRequest request = CompletionRequest.builder()
                 .model(completions(server).withCapabilities(ModelCapabilities.openAiOfficialDefaults()))
                 .addMessage(UserMessage.text("Generate a report"))
@@ -86,13 +86,13 @@ class OpenAiCompletionsStructuredOutputTest {
 
         assertEquals("{\"title\":\"ok\"}", message.text());
         RecordedRequest recorded = takeRequest(server);
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        JsonObject responseFormat = body.getObject("response_format");
-        assertEquals("json_schema", responseFormat.getString("type"));
-        JsonObject jsonSchema = responseFormat.getObject("json_schema");
-        assertEquals("incident_report_v1", jsonSchema.getString("name"));
-        assertEquals(true, jsonSchema.getBoolean("strict"));
-        assertEquals(schema, jsonSchema.getObject("schema"));
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        Map<String, Object> responseFormat = JsonMaps.getObject(body, "response_format");
+        assertEquals("json_schema", JsonMaps.getString(responseFormat, "type"));
+        Map<String, Object> jsonSchema = JsonMaps.getObject(responseFormat, "json_schema");
+        assertEquals("incident_report_v1", JsonMaps.getString(jsonSchema, "name"));
+        assertEquals(true, JsonMaps.getBoolean(jsonSchema, "strict"));
+        assertEquals(schema, JsonMaps.getObject(jsonSchema, "schema"));
         assertNull(body.get("tool_choice"));
         assertNull(body.get("response_format_extra"));
         collector.close();
@@ -122,14 +122,11 @@ class OpenAiCompletionsStructuredOutputTest {
     }
 
     /** Provides a representative strict object schema for structured-output request tests. */
-    private static JsonObject objectSchema() {
-        return JsonObject.builder()
-                .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("required", JsonArray.of(new JsonString("title")))
-                .put("additionalProperties", false)
-                .build();
+    private static Map<String, Object> objectSchema() {
+        return JsonMaps.of(
+                "type", "object",
+                "properties", JsonMaps.of("title", JsonMaps.of("type", "string")),
+                "required", List.of("title"),
+                "additionalProperties", false);
     }
 }

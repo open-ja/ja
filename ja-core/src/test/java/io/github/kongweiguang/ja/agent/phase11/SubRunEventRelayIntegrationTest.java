@@ -23,10 +23,10 @@ import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -88,8 +88,8 @@ class SubRunEventRelayIntegrationTest {
     private static RelayCapture runParentChildScenario(SubRunPolicy policy)
             throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("parent-hold", "parent_hold", JsonObject.empty());
-        provider.enqueueToolCall("child-tool", "child_ping", JsonObject.empty());
+        provider.enqueueToolCall("parent-hold", "parent_hold", Map.of());
+        provider.enqueueToolCall("child-tool", "child_ping", Map.of());
         provider.enqueueText("child-", "done");
         provider.enqueueText("parent-done");
 

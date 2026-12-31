@@ -17,10 +17,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -151,21 +148,19 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
     }
 
     @Override
-    protected void handleReplayedToolExecutionEnd(JsonObject payload, List<WireFrame> frames) {
-        String toolCallId = payload.getString("toolCallId");
+    protected void handleReplayedToolExecutionEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        String toolCallId = JsonMaps.getString(payload, "toolCallId");
         if (isBlank(toolCallId)) {
             return;
         }
-        String toolName = payload.getString("toolName");
-        JsonObject resultObj = payload.getObject("result");
-        boolean isError = resultObj != null && Boolean.TRUE.equals(resultObj.getBoolean("isError"));
+        String toolName = JsonMaps.getString(payload, "toolName");
+        Map<String, Object> resultObj = JsonMaps.getObject(payload, "result");
+        boolean isError = resultObj != null && Boolean.TRUE.equals(JsonMaps.getBoolean(resultObj, "isError"));
         String text = renderReplayedToolText(resultObj, false);
-        JsonValue output = !text.isEmpty()
-                ? new JsonString(text)
-                : (resultObj != null && resultObj.get("details") != null
-                        && !(resultObj.get("details") instanceof JsonNull)
-                        ? ProtocolJournalSupport.sanitizeJsonValue(resultObj.get("details"))
-                        : new JsonString(""));
+        Object details = resultObj == null ? null : resultObj.get("details");
+        Object output = !text.isEmpty()
+                ? text
+                : (details != null ? ProtocolJournalSupport.sanitizeJsonValue(details) : "");
         emitToolOutput(toolCallId, isBlank(toolName) ? "tool" : toolName, isError, text, output, frames);
     }
 
@@ -373,13 +368,13 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
             String toolName,
             boolean isError,
             String errorText,
-            JsonValue output,
+            Object output,
             List<WireFrame> frames) {
         ensureStarted(frames);
         closeActiveReasoning(frames);
         closeActiveText(frames);
         ensureToolInputStarted(toolCallId, toolName, frames);
-        ensureToolInputAvailable(toolCallId, toolName, JsonObject.empty(), frames);
+        ensureToolInputAvailable(toolCallId, toolName, JsonMaps.empty(), frames);
         if (isError) {
             String safe = errorText.isEmpty()
                     ? "Tool execution failed"
@@ -426,12 +421,12 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
     }
 
     private void ensureToolInputAvailable(
-            String toolCallId, String toolName, JsonObject input, List<WireFrame> frames) {
+            String toolCallId, String toolName, Map<String, Object> input, List<WireFrame> frames) {
         if (toolInputAvailableEmitted.add(toolCallId)) {
             markContentEmitted();
             frames.add(partFrame("tool-input-available", b -> b
                     .put("toolCallId", toolCallId).put("toolName", toolName)
-                    .put("input", input == null ? JsonObject.empty() : input)));
+                    .put("input", input == null ? JsonMaps.empty() : input)));
         }
     }
 
@@ -457,7 +452,7 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
                 toolInputStarted.remove(state.toolCallId);
                 frames.add(partFrame("tool-input-error", b -> b
                         .put("toolCallId", state.toolCallId).put("toolName", state.toolName)
-                        .put("input", JsonObject.empty()).put("errorText", errorText)));
+                        .put("input", JsonMaps.empty()).put("errorText", errorText)));
             }
         }
         activeToolInputsByIndex.clear();
@@ -477,7 +472,7 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
     }
 
     private void emitPausedData(String actor, String reason, List<WireFrame> frames) {
-        JsonObject.Builder data = JsonObject.builder().put("runId", runKey().runId())
+        JsonMaps.Builder data = JsonMaps.builder().put("runId", runKey().runId())
                 .put("reason", isBlank(reason) ? "Run paused" : ProtocolJournalSupport.sanitizeDiagnostic(reason));
         if (!isBlank(actor)) {
             data.put("actor", actor);
@@ -490,7 +485,7 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
         frames.add(partFrame("finish", b -> {
             b.put("finishReason", finishReason);
             if (includeUsage()) {
-                b.put("messageMetadata", JsonObject.builder()
+                b.put("messageMetadata", JsonMaps.builder()
                         .put("usage", AiSdkProtocolAdapter.usageToJson(resolveFinalUsage())).build());
             }
         }));
@@ -514,9 +509,9 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
         }
     }
 
-    private static JsonObject buildSuspensionData(
+    private static Map<String, Object> buildSuspensionData(
             SuspensionBatch batch, SuspensionItem item, SuspensionRequest request) {
-        JsonObject.Builder data = JsonObject.builder()
+        JsonMaps.Builder data = JsonMaps.builder()
                 .put("id", batch.batchId() + ":" + item.itemId())
                 .put("batchId", batch.batchId()).put("itemId", item.itemId())
                 .put("revision", batch.revision()).put("kind", item.kind().name());
@@ -540,18 +535,18 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
         return data.build();
     }
 
-    private static JsonValue renderToolOutputValue(ToolResult result) {
+    private static Object renderToolOutputValue(ToolResult result) {
         if (!result.text().isEmpty()) {
-            return new JsonString(SensitiveDataSanitizer.sanitize(result.text()));
+            return SensitiveDataSanitizer.sanitize(result.text());
         }
-        if (result.details() != null && !(result.details() instanceof JsonNull)) {
+        if (result.details() != null) {
             return ProtocolJournalSupport.sanitizeJsonValue(result.details());
         }
-        return new JsonString("");
+        return "";
     }
 
-    private WireFrame partFrame(String type, Consumer<JsonObject.Builder> fill) {
-        JsonObject.Builder builder = JsonObject.builder().put("type", type);
+    private WireFrame partFrame(String type, Consumer<JsonMaps.Builder> fill) {
+        JsonMaps.Builder builder = JsonMaps.builder().put("type", type);
         fill.accept(builder);
         return dataFrame(builder.build());
     }

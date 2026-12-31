@@ -2,8 +2,9 @@
 package io.github.kongweiguang.ja.agent.output;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Result of the strict structured-output validation pipeline.
@@ -25,7 +26,7 @@ public sealed interface ValidationOutcome<T>
      * @param <T> decoded result type
      * @author kongweiguang
      */
-    record Valid<T>(T value, JsonObject jsonObject, String canonicalJson) implements ValidationOutcome<T> {
+    record Valid<T>(T value, Map<String, Object> jsonObject, String canonicalJson) implements ValidationOutcome<T> {
         /** Requires all validated artifacts so callers can rely on their presence. */
         public Valid {
             if (value == null) {
@@ -34,6 +35,7 @@ public sealed interface ValidationOutcome<T>
             if (jsonObject == null) {
                 throw JaException.invalidArgument("valid outcome jsonObject is required");
             }
+            jsonObject = JsonMaps.copyObject(jsonObject);
             if (canonicalJson == null || canonicalJson.isBlank()) {
                 throw JaException.invalidArgument("valid outcome canonicalJson is required");
             }

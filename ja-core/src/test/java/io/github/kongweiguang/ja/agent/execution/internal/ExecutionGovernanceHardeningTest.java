@@ -101,7 +101,7 @@ import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
@@ -300,8 +300,8 @@ class ExecutionGovernanceHardeningTest {
                 (ToolCall ignored) -> java.util.Optional.empty());
         AssistantMessage assistant = new AssistantMessage(
                 List.of(
-                        ToolCall.of("c1", "custom_allowed_name", JsonObject.empty()),
-                        ToolCall.of("c2", "custom_disguised_name", JsonObject.empty())),
+                        ToolCall.of("c1", "custom_allowed_name", Map.of()),
+                        ToolCall.of("c2", "custom_disguised_name", Map.of())),
                 ModelApi.MOCK,
                 "mock",
                 "planner-model",
@@ -340,7 +340,7 @@ class ExecutionGovernanceHardeningTest {
         RunProfileSnapshot snapshot = RunProfileSnapshot.fromProfile(
                 RunProfile.builder("p", ModelRef.mock("m")).build(), "1.0", "fp", sessionKey);
         AssistantMessage assistant = new AssistantMessage(
-                List.of(ToolCall.of("c1", "fetch", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "fetch", Map.of())),
                 ModelApi.MOCK,
                 "mock",
                 "m",
@@ -381,7 +381,7 @@ class ExecutionGovernanceHardeningTest {
         AgentTool tool = new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition("side_effect", "desc", JsonObject.builder().put("type", "object").build());
+                return new ToolDefinition("side_effect", "desc", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -392,7 +392,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 invoked.incrementAndGet();
@@ -406,7 +406,7 @@ class ExecutionGovernanceHardeningTest {
                 0,
                 "c1",
                 "side_effect",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(tool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "exec-1",
@@ -581,7 +581,7 @@ class ExecutionGovernanceHardeningTest {
         AgentMiddleware throwingMiddleware = new AgentMiddleware() {
             @Override
             public ToolResult afterToolCall(
-                    ToolCallContext context, AgentTool tool, JsonObject arguments, ToolResult result) {
+                    ToolCallContext context, AgentTool tool, Map<String, Object> arguments, ToolResult result) {
                 throw new IllegalStateException("afterToolCall boom");
             }
         };
@@ -1059,7 +1059,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "risky_transfer", "desc", JsonObject.builder().put("type", "object").build());
+                        "risky_transfer", "desc", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -1070,7 +1070,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.failedFuture(new ToolOutcomeUnknownException("gateway timeout"));
@@ -1085,7 +1085,7 @@ class ExecutionGovernanceHardeningTest {
                 0,
                 "call-a",
                 "risky_transfer",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(unknownTool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "exec-a",
@@ -1103,7 +1103,7 @@ class ExecutionGovernanceHardeningTest {
                 1,
                 "call-b",
                 "record_audit",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(succeedingTool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "exec-b",
@@ -1160,10 +1160,10 @@ class ExecutionGovernanceHardeningTest {
                         "tool.execution_end",
                         RunTransitionRules.EVENT_RUN_OUTCOME_UNKNOWN),
                 journalEvents.stream().map(JournalEvent::eventType).toList());
-        assertEquals("call-a", journalEvents.get(0).payload().getString("toolCallId"));
-        assertEquals("call-b", journalEvents.get(1).payload().getString("toolCallId"));
-        assertEquals(batchId, journalEvents.get(2).payload().getString("batchId"));
-        assertEquals("OUTCOME_UNKNOWN", journalEvents.get(2).payload().getString("state"));
+        assertEquals("call-a", JsonMaps.getString(journalEvents.get(0).payload(), "toolCallId"));
+        assertEquals("call-b", JsonMaps.getString(journalEvents.get(1).payload(), "toolCallId"));
+        assertEquals(batchId, JsonMaps.getString(journalEvents.get(2).payload(), "batchId"));
+        assertEquals("OUTCOME_UNKNOWN", JsonMaps.getString(journalEvents.get(2).payload(), "state"));
         assertTrue(journalEvents.get(2).payload().get("toolCallIds").toString().contains("call-a"));
         assertFalse(journalEvents.get(2).payload().get("toolCallIds").toString().contains("call-b"));
 
@@ -1202,7 +1202,7 @@ class ExecutionGovernanceHardeningTest {
         AgentTool unknownTool = new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition("unknown_side_effect", "desc", JsonObject.empty());
+                return new ToolDefinition("unknown_side_effect", "desc", Map.of());
             }
 
             @Override
@@ -1218,7 +1218,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.failedFuture(new ToolOutcomeUnknownException("gateway timeout"));
@@ -1227,7 +1227,7 @@ class ExecutionGovernanceHardeningTest {
         AgentTool persistenceFailureTool = new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition("persist_failure", "desc", JsonObject.empty());
+                return new ToolDefinition("persist_failure", "desc", Map.of());
             }
 
             @Override
@@ -1243,7 +1243,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 try {
@@ -1266,7 +1266,7 @@ class ExecutionGovernanceHardeningTest {
                 0,
                 "call-unknown",
                 "unknown_side_effect",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(unknownTool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "exec-unknown",
@@ -1284,7 +1284,7 @@ class ExecutionGovernanceHardeningTest {
                 1,
                 "call-persist",
                 "persist_failure",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(
                         persistenceFailureTool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
@@ -1342,7 +1342,7 @@ class ExecutionGovernanceHardeningTest {
         AgentTool tool = new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition("deadline_tool", "desc", JsonObject.empty());
+                return new ToolDefinition("deadline_tool", "desc", Map.of());
             }
 
             @Override
@@ -1358,7 +1358,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 invoked.incrementAndGet();
@@ -1412,7 +1412,7 @@ class ExecutionGovernanceHardeningTest {
                 0,
                 "call-a",
                 "tool_a",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(toolA, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "exec-a",
@@ -1430,7 +1430,7 @@ class ExecutionGovernanceHardeningTest {
                 1,
                 "call-b",
                 "tool_b",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(toolB, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "exec-b",
@@ -1506,7 +1506,7 @@ class ExecutionGovernanceHardeningTest {
                                         .anyMatch(je -> "tool.execution_end".equals(je.eventType())
                                                 && je.cursor() == journalCursor
                                                 && end.toolCallId().equals(
-                                                        je.payload().getString("toolCallId")));
+                                                        JsonMaps.getString(je.payload(), "toolCallId")));
                         durableBeforeEmit.add(presentInJournal);
                         liveEnds.add(end);
                         liveEndCursors.add(journalCursor);
@@ -1605,8 +1605,8 @@ class ExecutionGovernanceHardeningTest {
         RunKey okRunKey = RunKey.of(okSession, "r-prep-cancel-ok");
         AssistantMessage assistantWithCalls = new AssistantMessage(
                 List.of(
-                        ToolCall.of("call-p1", "tool_one", JsonObject.empty()),
-                        ToolCall.of("call-p2", "tool_two", JsonObject.empty())),
+                        ToolCall.of("call-p1", "tool_one", Map.of()),
+                        ToolCall.of("call-p2", "tool_two", Map.of())),
                 ModelApi.MOCK,
                 "mock",
                 "m",
@@ -1678,8 +1678,8 @@ class ExecutionGovernanceHardeningTest {
         AssistantMessage truncated = new AssistantMessage(
                 List.of(
                         TextContent.of("partial-before-limit"),
-                        ToolCall.of("call-l1", "tool_one", JsonObject.empty()),
-                        ToolCall.of("call-l2", "tool_two", JsonObject.empty())),
+                        ToolCall.of("call-l1", "tool_one", Map.of()),
+                        ToolCall.of("call-l2", "tool_two", Map.of())),
                 ModelApi.MOCK,
                 "mock",
                 "m",
@@ -1773,7 +1773,7 @@ class ExecutionGovernanceHardeningTest {
                                     .anyMatch(je -> "tool.execution_end".equals(je.eventType())
                                             && je.cursor() == journalCursor
                                             && end.toolCallId().equals(
-                                                    je.payload().getString("toolCallId")));
+                                                    JsonMaps.getString(je.payload(), "toolCallId")));
                     okDurableBeforeEmit.add(present);
                     okEnds.add(end);
                     okCursors.add(journalCursor);
@@ -2067,7 +2067,7 @@ class ExecutionGovernanceHardeningTest {
         AgentTool tool = new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition("ledger_op", "desc", JsonObject.builder().put("type", "object").build());
+                return new ToolDefinition("ledger_op", "desc", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -2078,7 +2078,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 ToolResult result = rawIsError
@@ -2256,7 +2256,7 @@ class ExecutionGovernanceHardeningTest {
         return new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition(name, "desc", JsonObject.builder().put("type", "object").build());
+                return new ToolDefinition(name, "desc", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -2267,7 +2267,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 ledger.incrementAndGet();
@@ -2284,7 +2284,7 @@ class ExecutionGovernanceHardeningTest {
                 0,
                 "call-1",
                 tool.definition().name(),
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(tool, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 executionKey,
@@ -2636,7 +2636,7 @@ class ExecutionGovernanceHardeningTest {
                 "op-" + runKey.runId(),
                 "fp-" + runKey.runId(),
                 fence,
-                List.of(new JournalEventDraft("run.started", null, JsonObject.empty()))));
+                List.of(new JournalEventDraft("run.started", null, Map.of()))));
         return fence;
     }
 
@@ -2775,7 +2775,7 @@ class ExecutionGovernanceHardeningTest {
                                     .anyMatch(je -> "tool.execution_end".equals(je.eventType())
                                             && je.cursor() == journalCursor
                                             && end.toolCallId().equals(
-                                                    je.payload().getString("toolCallId")));
+                                                    JsonMaps.getString(je.payload(), "toolCallId")));
                     durableBeforeEmit.add(present);
                     liveEnds.add(end);
                     liveEndCursors.add(journalCursor);
@@ -3043,7 +3043,7 @@ class ExecutionGovernanceHardeningTest {
         return new AgentTool() {
             @Override
             public ToolDefinition definition() {
-                return new ToolDefinition(name, "desc", JsonObject.builder().put("type", "object").build());
+                return new ToolDefinition(name, "desc", JsonMaps.of("type", "object"));
             }
 
             @Override
@@ -3054,7 +3054,7 @@ class ExecutionGovernanceHardeningTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return CompletableFuture.completedFuture(ToolResult.text("ok"));

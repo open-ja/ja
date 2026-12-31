@@ -33,7 +33,6 @@ import io.github.kongweiguang.ja.agent.tool.StoredToolOutputRef;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
@@ -221,7 +220,7 @@ class JdbcAttachmentBlobStoreTest {
                 T0);
         int[] index = {0};
         List<AttachmentRef> refs = List.of(existing.reference(), newlyAdded.reference());
-        JsonObject payload = MessageCodec.toJson(msg, ignored -> refs.get(index[0]++));
+        Map<String, Object> payload = MessageCodec.toJson(msg, ignored -> refs.get(index[0]++));
         SessionEntry entry2 = new SessionEntry(
                 "e-2", key.sessionId(), entry1.id(), 2L, EntryType.MESSAGE, payload, T0);
         RunCheckpoint nextCp = JdbcV1TestFixtures.checkpoint(
@@ -474,7 +473,7 @@ class JdbcAttachmentBlobStoreTest {
         ImageContent image = new ImageContent(
                 Base64.getEncoder().encodeToString(att.content()), "image/png");
         UserMessage msg = new UserMessage(List.of(TextContent.of("see image"), image), T0);
-        JsonObject payload = MessageCodec.toJson(msg, ignored -> att.reference());
+        Map<String, Object> payload = MessageCodec.toJson(msg, ignored -> att.reference());
         return new SessionEntry(entryId, sessionId, parentId, revision, EntryType.MESSAGE, payload, T0);
     }
 

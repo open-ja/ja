@@ -13,14 +13,17 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.io.IOException;
 import java.io.Writer;
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Thread-safe Jackson 2 codec adapter; Jackson nodes remain private implementation details.
+ * Thread-safe Jackson 2 implementation of {@link JsonCodec} streaming directly into pure JDK
+ * {@code Map<String, Object>} / {@code List<Object>} / scalar values with zero wrapper AST.
  *
  * @author kongweiguang
  */
@@ -35,7 +38,6 @@ public final class JacksonJsonCodec implements JsonCodec {
             ThreadLocal.withInitial(() -> new StringBuilder(DEFAULT_BUFFER_CHARS));
     private static final ThreadLocal<StringBuilderWriter> WRITER_BUFFER =
             ThreadLocal.withInitial(() -> new StringBuilderWriter(DEFAULT_BUFFER_CHARS));
-    private static final JsonArray EMPTY_ARRAY = new JsonArray(List.of());
     private static final JacksonJsonCodec SHARED = new JacksonJsonCodec();
 
     private final ObjectMapper objectMapper;
@@ -47,11 +49,7 @@ public final class JacksonJsonCodec implements JsonCodec {
         this(defaultMapper(), true);
     }
 
-    /**
-     * Uses a caller-configured mapper without mutating it, preserving safe concurrent publication.
-     *
-     * @param objectMapper fully configured Jackson 2 mapper
-     */
+    /** Uses a caller-configured mapper without mutating it. */
     public JacksonJsonCodec(ObjectMapper objectMapper) {
         this(objectMapper, false);
     }
@@ -69,20 +67,14 @@ public final class JacksonJsonCodec implements JsonCodec {
         return SHARED;
     }
 
-    /**
-     * Returns whether this codec uses default compact RFC 8259 formatting and may bypass
-     * {@link JsonGenerator} for direct {@link StringBuilder} emission.
-     */
+    /** Returns whether this codec uses default compact RFC 8259 formatting. */
     public boolean usesDefaultFormatting() {
         return defaultFormatting;
     }
 
     /**
      * Appends the RFC 8259 JSON-escaped body of {@code value} (without surrounding quotes) using
-     * uppercase hex escapes to match Jackson's default output.
-     *
-     * @param target destination buffer
-     * @param value non-null string whose characters are escaped and appended
+     * uppercase hex escapes matching Jackson's default output.
      */
     public static void appendEscapedString(StringBuilder target, String value) {
         Objects.requireNonNull(target, "target");
@@ -118,17 +110,16 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /**
-     * Serializes any domain JSON value directly into a {@link StringBuilder} under default
-     * formatting, or through Jackson's streaming generator for custom mappers so features like
-     * {@code INDENT_OUTPUT} and {@code CharacterEscapes} remain intact.
-     *
-     * <p>Thread-local buffers are reused only on platform threads and capped at 8 KiB to prevent
-     * idle virtual threads from retaining heap buffers.
-     */
+    /** Serializes a JSON-compatible value directly via {@link StringBuilder} or Jackson generator. */
     @Override
-    public String toJson(JsonValue value) {
-        Objects.requireNonNull(value, "value");
+    public String toJson(Object value) {
+        if (value != null && !isPureJsonValue(value)) {
+            try {
+                return objectMapper.writeValueAsString(value);
+            } catch (JacksonException error) {
+                throw JaException.internalError("Failed to serialize value as JSON", error);
+            }
+        }
         boolean virtual = Thread.currentThread().isVirtual();
         if (defaultFormatting) {
             StringBuilder buffer = virtual ? new StringBuilder(DEFAULT_BUFFER_CHARS) : DIRECT_BUFFER.get();
@@ -173,16 +164,16 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /** Parses malformed input as a third-party protocol failure without allocating a JsonNode tree. */
+    /** Parses any JSON value into pure JDK types without allocating an AST wrapper. */
     @Override
-    public JsonValue parse(String json) {
+    public Object parse(String json) {
         Objects.requireNonNull(json, "json");
         try (JsonParser parser = objectMapper.getFactory().createParser(json)) {
             JsonToken first = parser.nextToken();
             if (first == null) {
                 throw JaException.protocolError("Invalid JSON: empty input");
             }
-            JsonValue value = readValue(parser);
+            Object value = readValue(parser);
             if (objectMapper.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)) {
                 JsonToken trailing = parser.nextToken();
                 if (trailing != null) {
@@ -195,33 +186,27 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /** Parses an object root and rejects arrays, scalars, and null roots. */
+    /** Parses a JSON object root and rejects arrays, scalars, and null roots. */
     @Override
-    public JsonObject parseObject(String json) {
-        JsonValue value = parse(json);
-        if (value instanceof JsonObject object) {
-            return object;
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> parseObject(String json) {
+        Object value = parse(json);
+        if (value instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
         }
         throw JaException.protocolError("Expected a JSON object root");
     }
 
-    /**
-     * Parses tool-call arguments with duplicate-key, trailing-token, and bounded parser constraints.
-     *
-     * <p>Strict parsing happens at the first raw JSON boundary so duplicate fields cannot collapse
-     * and trailing tokens cannot be discarded before a structured-output fallback sees the value.
-     * Streaming directly from {@link JsonParser} avoids allocating an intermediate {@code JsonNode}
-     * tree while retaining parser diagnostics only, never re-serialized partial input.
-     */
+    /** Parses a tool-argument JSON object with strict duplicate-key, trailing-token, and size limits. */
     @Override
-    public JsonObject parseStrictObject(String json) {
+    public Map<String, Object> parseStrictObject(String json) {
         Objects.requireNonNull(json, "json");
         try (JsonParser parser = strictObjectMapper.getFactory().createParser(json)) {
             JsonToken first = parser.nextToken();
             if (first != JsonToken.START_OBJECT) {
                 throw JaException.protocolError("Expected a JSON object root");
             }
-            JsonObject result = readObject(parser);
+            Map<String, Object> result = readObject(parser);
             JsonToken trailing = parser.nextToken();
             if (trailing != null) {
                 throw JaException.protocolError(
@@ -237,38 +222,33 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /** Serializes DTOs and domain values through the same mapper. */
+    /** Deserializes a DTO or concrete Java type from JSON text. */
     @Override
-    public <T> String serialize(T value) {
-        if (value instanceof JsonValue jsonValue) {
-            return toJson(jsonValue);
-        }
-        try {
-            return objectMapper.writeValueAsString(value);
-        } catch (JacksonException error) {
-            throw JaException.internalError("Failed to serialize value as JSON", error);
-        }
-    }
-
-    /** Deserializes DTOs or domain JSON subtypes without leaking nodes through the interface. */
-    @Override
-    public <T> T deserialize(String json, Class<T> type) {
+    public <T> T fromJson(String json, Class<T> type) {
+        Objects.requireNonNull(json, "json");
         Objects.requireNonNull(type, "type");
-        if (JsonValue.class.isAssignableFrom(type)) {
-            JsonValue value = parse(json);
-            if (type.isInstance(value)) {
-                return type.cast(value);
-            }
-            throw JaException.protocolError("JSON root is not " + type.getSimpleName());
+        if (type == Object.class) {
+            return type.cast(parse(json));
+        }
+        if (type == Map.class) {
+            return type.cast(parseObject(json));
         }
         try {
             return objectMapper.readValue(json, type);
         } catch (JacksonException error) {
-            throw JaException.protocolError("Failed to deserialize JSON: " + error.getOriginalMessage(), error);
+            throw JaException.protocolError(
+                    "Failed to deserialize JSON: " + error.getOriginalMessage(), error);
         }
     }
 
-    /** Builds an isolated mapper enforcing strict duplicate, trailing-token, and size limits. */
+    private static boolean isPureJsonValue(Object value) {
+        return value instanceof String
+                || value instanceof Boolean
+                || value instanceof Number
+                || value instanceof Map<?, ?>
+                || value instanceof Collection<?>;
+    }
+
     private static ObjectMapper strictObjectMapper(ObjectMapper base) {
         ObjectMapper strict = base.copy();
         strict.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
@@ -281,7 +261,6 @@ public final class JacksonJsonCodec implements JsonCodec {
         return strict;
     }
 
-    /** Builds the default mapper before safe publication to worker threads. */
     private static ObjectMapper defaultMapper() {
         ObjectMapper mapper = new ObjectMapper();
         mapper.registerModule(new JavaTimeModule());
@@ -290,83 +269,92 @@ public final class JacksonJsonCodec implements JsonCodec {
         return mapper;
     }
 
-    /** Extracts Jackson's concise parser message without including raw input fragments. */
     private static String errorMessage(IOException error) {
-        if (error instanceof JacksonException jacksonError) {
-            return jacksonError.getOriginalMessage();
-        }
-        return error.getMessage();
+        return error instanceof JacksonException jacksonError
+                ? jacksonError.getOriginalMessage()
+                : error.getMessage();
     }
 
-    /** Directly emits compact RFC 8259 JSON without {@link JsonGenerator} or recycler overhead. */
-    private static void appendValue(StringBuilder target, JsonValue value) {
-        switch (value) {
-            case JsonNull ignored -> target.append("null");
-            case JsonBoolean bool -> target.append(bool.value() ? "true" : "false");
-            case JsonNumber number -> target.append(number.value().toString());
-            case JsonString string -> {
+    private void appendValue(StringBuilder target, Object value) {
+        if (value == null) {
+            target.append("null");
+        } else if (value instanceof Boolean b) {
+            target.append(b ? "true" : "false");
+        } else if (value instanceof Number n) {
+            target.append(n.toString());
+        } else if (value instanceof String s) {
+            target.append('"');
+            appendEscapedString(target, s);
+            target.append('"');
+        } else if (value instanceof Collection<?> c) {
+            target.append('[');
+            boolean first = true;
+            for (Object item : c) {
+                if (first) {
+                    first = false;
+                } else {
+                    target.append(',');
+                }
+                appendValue(target, item);
+            }
+            target.append(']');
+        } else if (value instanceof Map<?, ?> m) {
+            target.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> entry : m.entrySet()) {
+                if (first) {
+                    first = false;
+                } else {
+                    target.append(',');
+                }
                 target.append('"');
-                appendEscapedString(target, string.value());
-                target.append('"');
+                appendEscapedString(target, String.valueOf(entry.getKey()));
+                target.append("\":");
+                appendValue(target, entry.getValue());
             }
-            case JsonArray array -> {
-                target.append('[');
-                List<JsonValue> values = array.values();
-                for (int index = 0, size = values.size(); index < size; index++) {
-                    if (index > 0) {
-                        target.append(',');
-                    }
-                    appendValue(target, values.get(index));
-                }
-                target.append(']');
-            }
-            case JsonObject object -> {
-                target.append('{');
-                boolean first = true;
-                for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
-                    if (first) {
-                        first = false;
-                    } else {
-                        target.append(',');
-                    }
-                    target.append('"');
-                    appendEscapedString(target, entry.getKey());
-                    target.append("\":");
-                    appendValue(target, entry.getValue());
-                }
-                target.append('}');
+            target.append('}');
+        } else {
+            try {
+                target.append(objectMapper.writeValueAsString(value));
+            } catch (JacksonException error) {
+                throw JaException.internalError("Failed to serialize nested value as JSON", error);
             }
         }
     }
 
-    /** Streams domain values directly to Jackson's generator without creating intermediate nodes. */
-    private void writeValue(JsonGenerator generator, JsonValue value) throws IOException {
-        switch (value) {
-            case JsonNull ignored -> generator.writeNull();
-            case JsonBoolean bool -> generator.writeBoolean(bool.value());
-            case JsonNumber number -> generator.writeNumber(number.value());
-            case JsonString string -> generator.writeString(string.value());
-            case JsonArray array -> {
-                generator.writeStartArray();
-                List<JsonValue> values = array.values();
-                for (int index = 0, size = values.size(); index < size; index++) {
-                    writeValue(generator, values.get(index));
-                }
-                generator.writeEndArray();
+    private void writeValue(JsonGenerator generator, Object value) throws IOException {
+        if (value == null) {
+            generator.writeNull();
+        } else if (value instanceof Boolean b) {
+            generator.writeBoolean(b);
+        } else if (value instanceof BigDecimal d) {
+            generator.writeNumber(d);
+        } else if (value instanceof Integer || value instanceof Long
+                || value instanceof Short || value instanceof Byte) {
+            generator.writeNumber(((Number) value).longValue());
+        } else if (value instanceof Number n) {
+            generator.writeNumber(JsonMaps.toBigDecimal(n));
+        } else if (value instanceof String s) {
+            generator.writeString(s);
+        } else if (value instanceof Collection<?> c) {
+            generator.writeStartArray();
+            for (Object item : c) {
+                writeValue(generator, item);
             }
-            case JsonObject object -> {
-                generator.writeStartObject();
-                for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
-                    generator.writeFieldName(entry.getKey());
-                    writeValue(generator, entry.getValue());
-                }
-                generator.writeEndObject();
+            generator.writeEndArray();
+        } else if (value instanceof Map<?, ?> m) {
+            generator.writeStartObject();
+            for (Map.Entry<?, ?> entry : m.entrySet()) {
+                generator.writeFieldName(String.valueOf(entry.getKey()));
+                writeValue(generator, entry.getValue());
             }
+            generator.writeEndObject();
+        } else {
+            objectMapper.writeValue(generator, value);
         }
     }
 
-    /** Reads the value at the parser's current token directly into immutable domain types. */
-    private JsonValue readValue(JsonParser parser) throws IOException {
+    private Object readValue(JsonParser parser) throws IOException {
         JsonToken token = parser.currentToken();
         if (token == null) {
             throw JaException.protocolError("Unexpected end of JSON input");
@@ -374,33 +362,32 @@ public final class JacksonJsonCodec implements JsonCodec {
         return switch (token) {
             case START_OBJECT -> readObject(parser);
             case START_ARRAY -> readArray(parser);
-            case VALUE_STRING -> new JsonString(parser.getText());
+            case VALUE_STRING -> parser.getText();
             case VALUE_NUMBER_INT -> {
                 JsonParser.NumberType numberType = parser.getNumberType();
                 if (numberType == JsonParser.NumberType.INT
                         || numberType == JsonParser.NumberType.LONG) {
-                    yield JsonNumber.of(parser.getLongValue());
+                    yield parser.getLongValue();
                 }
-                yield JsonNumber.of(parser.getDecimalValue());
+                yield parser.getDecimalValue();
             }
-            case VALUE_NUMBER_FLOAT -> JsonNumber.of(parser.getDecimalValue());
-            case VALUE_TRUE -> JsonBoolean.TRUE;
-            case VALUE_FALSE -> JsonBoolean.FALSE;
-            case VALUE_NULL -> JsonNull.INSTANCE;
+            case VALUE_NUMBER_FLOAT -> parser.getDecimalValue();
+            case VALUE_TRUE -> Boolean.TRUE;
+            case VALUE_FALSE -> Boolean.FALSE;
+            case VALUE_NULL -> null;
             default -> throw JaException.protocolError("Unsupported JSON token: " + token);
         };
     }
 
-    /** Reads an object starting at {@link JsonToken#START_OBJECT} and hands ownership directly to {@link JsonObject}. */
-    private JsonObject readObject(JsonParser parser) throws IOException {
-        LinkedHashMap<String, JsonValue> fields = null;
+    private Map<String, Object> readObject(JsonParser parser) throws IOException {
+        LinkedHashMap<String, Object> fields = null;
         while (true) {
             JsonToken token = parser.nextToken();
             if (token == null) {
                 throw JaException.protocolError("Unexpected end of JSON input");
             }
             if (token == JsonToken.END_OBJECT) {
-                return fields == null ? JsonObject.empty() : JsonObject.ofTrusted(fields);
+                return fields == null ? Map.of() : JsonMaps.wrapTrusted(fields);
             }
             if (token != JsonToken.FIELD_NAME) {
                 throw JaException.protocolError("Expected JSON field name");
@@ -416,16 +403,15 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /** Reads an array starting at {@link JsonToken#START_ARRAY} into an immutable domain array. */
-    private JsonArray readArray(JsonParser parser) throws IOException {
-        List<JsonValue> items = null;
+    private List<Object> readArray(JsonParser parser) throws IOException {
+        List<Object> items = null;
         while (true) {
             JsonToken token = parser.nextToken();
             if (token == null) {
                 throw JaException.protocolError("Unexpected end of JSON input");
             }
             if (token == JsonToken.END_ARRAY) {
-                return items == null ? EMPTY_ARRAY : new JsonArray(items);
+                return items == null ? List.of() : JsonMaps.wrapTrustedList(items);
             }
             if (items == null) {
                 items = new ArrayList<>(4);
@@ -434,7 +420,6 @@ public final class JacksonJsonCodec implements JsonCodec {
         }
     }
 
-    /** Unsynchronized reusable {@link Writer} backed by a {@link StringBuilder} to avoid {@code StringWriter} locking. */
     private static final class StringBuilderWriter extends Writer {
         private final StringBuilder buffer;
 
@@ -464,12 +449,10 @@ public final class JacksonJsonCodec implements JsonCodec {
 
         @Override
         public void flush() {
-            return;
         }
 
         @Override
         public void close() {
-            return;
         }
     }
 }

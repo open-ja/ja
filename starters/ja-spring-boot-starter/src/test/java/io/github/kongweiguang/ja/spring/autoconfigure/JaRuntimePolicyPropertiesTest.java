@@ -12,7 +12,7 @@ import io.github.kongweiguang.ja.agent.delivery.RuntimeSettings;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.PromptCachePolicy;
 import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -233,9 +234,9 @@ class JaRuntimePolicyPropertiesTest {
     @Configuration(proxyBeanMethods = false)
     static class OutputContractAndClockConfiguration {
         @Bean
-        OutputContract<JsonObject> incidentContract() {
+        OutputContract<Map<String, Object>> incidentContract() {
             return OutputContracts.json(
-                    "incident", JsonObject.builder().put("type", "object").build());
+                    "incident", JsonMaps.builder().put("type", "object").build());
         }
 
         @Bean

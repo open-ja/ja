@@ -2,7 +2,7 @@
 package io.github.kongweiguang.ja.agent.output;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
@@ -12,6 +12,7 @@ import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -176,7 +177,7 @@ public final class ToolFallbackStrategy implements StructuredOutputStrategy {
     }
 
     /** Serializes submitted arguments deterministically so strict validation sees one stable form. */
-    private static String canonicalJsonOf(JsonObject arguments) {
-        return StructuredOutputJson.canonical(arguments);
+    private static String canonicalJsonOf(Map<String, Object> arguments) {
+        return JsonMaps.canonical(arguments);
     }
 }

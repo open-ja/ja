@@ -14,7 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -75,12 +76,13 @@ class ProviderToolChoiceTest {
     void completionsEncodesToolChoiceModes() throws Exception {
         ModelRef model = completions(server);
         assertNull(completionsBody(model, ToolChoice.auto()).get("tool_choice"));
-        assertEquals("none", completionsBody(model, ToolChoice.none()).getString("tool_choice"));
+        assertEquals("none", JsonMaps.getString(completionsBody(model, ToolChoice.none()), "tool_choice"));
         assertEquals(
-                "required", completionsBody(model, ToolChoice.required()).getString("tool_choice"));
-        JsonObject named = completionsBody(model, ToolChoice.named("weather")).getObject("tool_choice");
-        assertEquals("function", named.getString("type"));
-        assertEquals("weather", named.getObject("function").getString("name"));
+                "required", JsonMaps.getString(completionsBody(model, ToolChoice.required()), "tool_choice"));
+        Map<String, Object> named = JsonMaps.getObject(
+                completionsBody(model, ToolChoice.named("weather")), "tool_choice");
+        assertEquals("function", JsonMaps.getString(named, "type"));
+        assertEquals("weather", JsonMaps.getString(JsonMaps.getObject(named, "function"), "name"));
     }
 
     /** Verifies all four tool-choice modes on the OpenAI Responses API. */
@@ -88,38 +90,39 @@ class ProviderToolChoiceTest {
     void responsesEncodesToolChoiceModes() throws Exception {
         ModelRef model = responses(server);
         assertNull(responsesBody(model, ToolChoice.auto()).get("tool_choice"));
-        assertEquals("none", responsesBody(model, ToolChoice.none()).getString("tool_choice"));
-        assertEquals("required", responsesBody(model, ToolChoice.required()).getString("tool_choice"));
-        JsonObject named = responsesBody(model, ToolChoice.named("weather")).getObject("tool_choice");
-        assertEquals("function", named.getString("type"));
-        assertEquals("weather", named.getString("name"));
+        assertEquals("none", JsonMaps.getString(responsesBody(model, ToolChoice.none()), "tool_choice"));
+        assertEquals("required", JsonMaps.getString(responsesBody(model, ToolChoice.required()), "tool_choice"));
+        Map<String, Object> named = JsonMaps.getObject(
+                responsesBody(model, ToolChoice.named("weather")), "tool_choice");
+        assertEquals("function", JsonMaps.getString(named, "type"));
+        assertEquals("weather", JsonMaps.getString(named, "name"));
     }
 
     /** Verifies Anthropic modes and that forced tool choice omits incompatible thinking blocks. */
     @Test
     void anthropicEncodesToolChoiceAndOmitsThinkingWhenForced() throws Exception {
         ModelRef model = anthropic(server);
-        JsonObject autoBody = anthropicBody(model, ToolChoice.auto());
+        Map<String, Object> autoBody = anthropicBody(model, ToolChoice.auto());
         assertNull(autoBody.get("tool_choice"));
         assertTrue(autoBody.containsKey("thinking"));
 
-        JsonObject noneBody = anthropicBody(model, ToolChoice.none());
-        assertEquals("none", noneBody.getObject("tool_choice").getString("type"));
+        Map<String, Object> noneBody = anthropicBody(model, ToolChoice.none());
+        assertEquals("none", JsonMaps.getString(JsonMaps.getObject(noneBody, "tool_choice"), "type"));
         assertTrue(noneBody.containsKey("thinking"));
 
-        JsonObject requiredBody = anthropicBody(model, ToolChoice.required());
-        assertEquals("any", requiredBody.getObject("tool_choice").getString("type"));
+        Map<String, Object> requiredBody = anthropicBody(model, ToolChoice.required());
+        assertEquals("any", JsonMaps.getString(JsonMaps.getObject(requiredBody, "tool_choice"), "type"));
         assertFalse(requiredBody.containsKey("thinking"));
 
-        JsonObject namedBody = anthropicBody(model, ToolChoice.named("weather"));
-        JsonObject named = namedBody.getObject("tool_choice");
-        assertEquals("tool", named.getString("type"));
-        assertEquals("weather", named.getString("name"));
+        Map<String, Object> namedBody = anthropicBody(model, ToolChoice.named("weather"));
+        Map<String, Object> named = JsonMaps.getObject(namedBody, "tool_choice");
+        assertEquals("tool", JsonMaps.getString(named, "type"));
+        assertEquals("weather", JsonMaps.getString(named, "name"));
         assertFalse(namedBody.containsKey("thinking"));
     }
 
     /** Sends one completions request and returns its parsed body. */
-    private JsonObject completionsBody(ModelRef model, ToolChoice toolChoice) throws Exception {
+    private Map<String, Object> completionsBody(ModelRef model, ToolChoice toolChoice) throws Exception {
         server.enqueue(new MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "text/event-stream")
@@ -134,7 +137,7 @@ class ProviderToolChoiceTest {
     }
 
     /** Sends one Responses request and returns its parsed body. */
-    private JsonObject responsesBody(ModelRef model, ToolChoice toolChoice) throws Exception {
+    private Map<String, Object> responsesBody(ModelRef model, ToolChoice toolChoice) throws Exception {
         server.enqueue(new MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "text/event-stream")
@@ -148,7 +151,7 @@ class ProviderToolChoiceTest {
     }
 
     /** Sends one Anthropic request with thinking requested and returns its parsed body. */
-    private JsonObject anthropicBody(ModelRef model, ToolChoice toolChoice) throws Exception {
+    private Map<String, Object> anthropicBody(ModelRef model, ToolChoice toolChoice) throws Exception {
         server.enqueue(new MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "text/event-stream")
@@ -160,9 +163,7 @@ class ProviderToolChoiceTest {
         CompletionRequest request = CompletionRequest.builder()
                 .model(model)
                 .addMessage(UserMessage.text("Hello"))
-                .addTool(new ToolDefinition("weather", "Gets weather", JsonObject.builder()
-                        .put("type", "object")
-                        .build()))
+                .addTool(new ToolDefinition("weather", "Gets weather", JsonMaps.of("type", "object")))
                 .thinkingLevel(ThinkingLevel.HIGH)
                 .maxTokens(20_000)
                 .toolChoice(toolChoice)

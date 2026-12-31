@@ -7,10 +7,10 @@ import io.github.kongweiguang.ja.agent.run.TurnContext;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -35,7 +35,7 @@ public interface AgentMiddleware {
 
     /** Evaluates preflight policy and may deny, suspend, or transform arguments for revalidation. */
     default GuardrailDecision beforeToolCall(
-            ToolCallContext context, AgentTool tool, JsonObject arguments) {
+            ToolCallContext context, AgentTool tool, Map<String, Object> arguments) {
         return new GuardrailDecision.Allow();
     }
 
@@ -43,7 +43,7 @@ public interface AgentMiddleware {
     default ToolResult afterToolCall(
             ToolCallContext context,
             AgentTool tool,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             ToolResult result) {
         return result;
     }

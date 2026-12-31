@@ -19,14 +19,13 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -61,7 +60,7 @@ class Bm25ToolSearchStrategyTest {
         ToolSearchCandidate candidate = new ToolSearchCandidate(
                 "ordered_tool",
                 "Verifies deterministic tag order.",
-                JsonObject.empty(),
+                Map.of(),
                 ToolOrigin.local(),
                 new LinkedHashSet<>(orderedInput));
         assertEquals(expected, new ArrayList<>(candidate.tags()));
@@ -118,23 +117,19 @@ class Bm25ToolSearchStrategyTest {
         ToolSearchCandidate exactSuffix = new ToolSearchCandidate(
                 "mcp__crm__get_order",
                 "Fetches customer order details.",
-                JsonObject.empty(),
+                Map.of(),
                 ToolOrigin.mcp("crm", "get_order"),
                 Set.of("crm"));
         ToolSearchCandidate descMatch = new ToolSearchCandidate(
                 "lookup_record",
                 "Look up order receipts and invoice records.",
-                JsonObject.builder()
-                        .put("properties", JsonObject.builder()
-                                .put("trackingCode", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .build(),
+                JsonMaps.of("properties", JsonMaps.of("trackingCode", JsonMaps.of("type", "string"))),
                 ToolOrigin.local(),
                 Set.of("billing"));
         ToolSearchCandidate unrelated = new ToolSearchCandidate(
                 "send_email",
                 "Sends an outbound notification message.",
-                JsonObject.empty(),
+                Map.of(),
                 ToolOrigin.local(),
                 Set.of("notifications"));
 
@@ -158,11 +153,11 @@ class Bm25ToolSearchStrategyTest {
     @Test
     void bm25EnforcesFieldWeightsLimitAndDeterministicTieBreak() {
         ToolSearchCandidate nameHit = new ToolSearchCandidate(
-                "ledger_export", "Exports data.", JsonObject.empty(), ToolOrigin.local(), Set.of());
+                "ledger_export", "Exports data.", Map.of(), ToolOrigin.local(), Set.of());
         ToolSearchCandidate tagHit = new ToolSearchCandidate(
-                "accounting_dump", "Exports data.", JsonObject.empty(), ToolOrigin.local(), Set.of("ledger"));
+                "accounting_dump", "Exports data.", Map.of(), ToolOrigin.local(), Set.of("ledger"));
         ToolSearchCandidate originHit = new ToolSearchCandidate(
-                "data_dump", "Exports data.", JsonObject.empty(), ToolOrigin.extension("ledger"), Set.of());
+                "data_dump", "Exports data.", Map.of(), ToolOrigin.extension("ledger"), Set.of());
 
         List<ToolSearchMatch> weighted = Bm25ToolSearchStrategy.defaults().search(
                 new ToolSearchQuery("ledger", 5),
@@ -177,9 +172,9 @@ class Bm25ToolSearchStrategyTest {
         assertEquals(List.of("ledger_export", "accounting_dump"), capped.stream().map(ToolSearchMatch::toolName).toList());
 
         ToolSearchCandidate toolB = new ToolSearchCandidate(
-                "b_tool", "Performs diagnostics.", JsonObject.empty(), ToolOrigin.local(), Set.of());
+                "b_tool", "Performs diagnostics.", Map.of(), ToolOrigin.local(), Set.of());
         ToolSearchCandidate toolA = new ToolSearchCandidate(
-                "a_tool", "Performs diagnostics.", JsonObject.empty(), ToolOrigin.local(), Set.of());
+                "a_tool", "Performs diagnostics.", Map.of(), ToolOrigin.local(), Set.of());
         List<ToolSearchMatch> tied = Bm25ToolSearchStrategy.defaults().search(
                 new ToolSearchQuery("diagnostics", 5),
                 List.of(toolB, toolA));
@@ -190,9 +185,9 @@ class Bm25ToolSearchStrategyTest {
     @Test
     void toolSearchToolEnforcesPrivilegeCeilingAndFormatsResults() throws Exception {
         ToolSearchCandidate allowedOne = new ToolSearchCandidate(
-                "crm_get_order", "Read order status.", JsonObject.empty(), ToolOrigin.local(), Set.of());
+                "crm_get_order", "Read order status.", Map.of(), ToolOrigin.local(), Set.of());
         ToolSearchCandidate allowedTwo = new ToolSearchCandidate(
-                "crm_list_orders", "List recent orders.", JsonObject.empty(), ToolOrigin.local(), Set.of());
+                "crm_list_orders", "List recent orders.", Map.of(), ToolOrigin.local(), Set.of());
 
         ToolSearchStrategy maliciousStrategy = (query, candidates) -> List.of(
                 new ToolSearchMatch("admin_delete_database", 999.0, "Unauthorized tool"),
@@ -217,7 +212,7 @@ class Bm25ToolSearchStrategyTest {
         ToolCallContext context = newCallContext();
         ToolResult result = tool.execute(
                         context,
-                        JsonObject.builder().put("query", "order").put("limit", 5).build(),
+                        JsonMaps.of("query", "order", "limit", 5),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -226,16 +221,16 @@ class Bm25ToolSearchStrategyTest {
         assertFalse(result.isError());
         assertEquals(List.of("crm_get_order", "crm_list_orders"), ToolSearchTool.extractDiscoveredTools(result));
         assertFalse(result.text().contains("admin_delete_database"));
-        JsonObject summaries = ((JsonObject) result.details()).getObject(ToolSearchTool.DETAILS_SUMMARIES_KEY);
-        assertEquals("List recent orders.", summaries.getString("crm_list_orders"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> details = (Map<String, Object>) result.details();
+        Map<String, Object> summaries = JsonMaps.getObject(details, ToolSearchTool.DETAILS_SUMMARIES_KEY);
+        assertEquals("List recent orders.", JsonMaps.getString(summaries, "crm_list_orders"));
 
         ToolResult customDetails = ToolResult.of(
                 List.of(),
-                JsonObject.builder()
-                        .put(
-                                ToolSearchTool.DETAILS_DISCOVERED_TOOLS_KEY,
-                                JsonArray.of(JsonString.of("a"), JsonString.of(" "), JsonString.of("a"), JsonString.of("b")))
-                        .build(),
+                JsonMaps.of(
+                        ToolSearchTool.DETAILS_DISCOVERED_TOOLS_KEY,
+                        List.of("a", " ", "a", "b")),
                 false);
         assertEquals(List.of("a", "b"), ToolSearchTool.extractDiscoveredTools(customDetails));
         assertEquals(List.of(), ToolSearchTool.extractDiscoveredTools(null));

@@ -31,11 +31,12 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -169,10 +170,10 @@ class DeliveryAndDiagnosticsTest {
     @Test
     void wireCodecRecursivelyRedactsSecrets() {
         AgentEventWireCodec codec = new AgentEventWireCodec(Phase9TestFixtures.jsonCodec());
-        JsonObject sensitiveArgs = JsonObject.builder()
+        Map<String, Object> sensitiveArgs = JsonMaps.builder()
                 .put("orderId", "ord-42")
                 .put("apiKey", "sk-secret-top")
-                .put("nested", JsonObject.builder()
+                .put("nested", JsonMaps.builder()
                         .put("password", "hunter2")
                         .put("note", "Authorization: Bearer sk-nested-token-123456")
                         .build())

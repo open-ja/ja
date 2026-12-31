@@ -38,7 +38,6 @@ import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.support.AgentTestSupport;
 import io.github.kongweiguang.ja.agent.support.ScriptedMockProvider;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -455,7 +454,7 @@ class SessionTreeAndCompactionTest {
 
     /** Creates one valid tool call. */
     private static ToolCall toolCall(String id) {
-        return ToolCall.of(id, "tool", JsonObject.empty());
+        return ToolCall.of(id, "tool", Map.of());
     }
 
     /** Creates one successful tool result. */

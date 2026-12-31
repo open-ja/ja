@@ -3,9 +3,7 @@ package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.mcp.McpCallResult;
 import io.github.kongweiguang.ja.mcp.McpPromptDescriptor;
@@ -69,16 +67,16 @@ final class McpProtocolOperations {
         Objects.requireNonNull(exchange, "exchange");
         Objects.requireNonNull(onVersionNegotiated, "onVersionNegotiated");
         Objects.requireNonNull(cancellation, "cancellation");
-        JsonObject params = JsonObject.builder()
+        Map<String, Object> params = JsonMaps.builder()
                 .put("protocolVersion", PROTOCOL_VERSION)
-                .put("capabilities", JsonObject.empty())
-                .put("clientInfo", JsonObject.builder()
+                .put("capabilities", JsonMaps.empty())
+                .put("clientInfo", JsonMaps.builder()
                         .put("name", "Ja Agent MCP")
                         .put("version", "0.3.6")
                         .build())
                 .build();
-        JsonObject response = exchange.request("initialize", params, cancellation);
-        JsonObject result = decoder.resultObject(response, "initialize");
+        Map<String, Object> response = exchange.request("initialize", params, cancellation);
+        Map<String, Object> result = decoder.resultObject(response, "initialize");
         String negotiatedVersion = decoder.optionalString(result, "protocolVersion");
         if (negotiatedVersion == null || negotiatedVersion.isBlank()) {
             throw JaException.protocolError("MCP initialize response is missing a protocolVersion");
@@ -106,7 +104,7 @@ final class McpProtocolOperations {
             McpExchange exchange,
             String serverId,
             String toolName,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation) {
         Objects.requireNonNull(exchange, "exchange");
         Objects.requireNonNull(toolName, "toolName");
@@ -116,11 +114,11 @@ final class McpProtocolOperations {
             throw McpTransportException.notSent(
                     JaException.invalidArgument("MCP tool name cannot be blank"));
         }
-        JsonObject params = JsonObject.builder()
+        Map<String, Object> params = JsonMaps.builder()
                 .put("name", toolName)
                 .put("arguments", arguments)
                 .build();
-        JsonObject response = exchange.request("tools/call", params, cancellation);
+        Map<String, Object> response = exchange.request("tools/call", params, cancellation);
         try {
             return decoder.callResult(
                     decoder.resultObject(response, "tools/call"), serverId, toolName);
@@ -147,8 +145,8 @@ final class McpProtocolOperations {
         if (uri.isBlank()) {
             throw JaException.invalidArgument("MCP resource uri cannot be blank");
         }
-        JsonObject params = JsonObject.builder().put("uri", uri).build();
-        JsonObject response = exchange.request("resources/read", params, cancellation);
+        Map<String, Object> params = JsonMaps.builder().put("uri", uri).build();
+        Map<String, Object> response = exchange.request("resources/read", params, cancellation);
         return decoder.resourceContent(decoder.resultObject(response, "resources/read"), uri);
     }
 
@@ -171,15 +169,15 @@ final class McpProtocolOperations {
             throw JaException.invalidArgument("MCP prompt name cannot be blank");
         }
         Map<String, String> safeArgs = arguments == null ? Map.of() : arguments;
-        JsonObject.Builder argBuilder = JsonObject.builder();
+        JsonMaps.Builder argBuilder = JsonMaps.builder();
         safeArgs.forEach((key, value) -> argBuilder.put(
                 Objects.requireNonNull(key, "prompt argument name"),
                 Objects.requireNonNull(value, "prompt argument value")));
-        JsonObject.Builder params = JsonObject.builder().put("name", name);
+        JsonMaps.Builder params = JsonMaps.builder().put("name", name);
         if (!safeArgs.isEmpty()) {
             params.put("arguments", argBuilder.build());
         }
-        JsonObject response = exchange.request("prompts/get", params.build(), cancellation);
+        Map<String, Object> response = exchange.request("prompts/get", params.build(), cancellation);
         return decoder.promptResult(decoder.resultObject(response, "prompts/get"));
     }
 
@@ -194,7 +192,7 @@ final class McpProtocolOperations {
             McpExchange exchange,
             String method,
             String arrayField,
-            Function<JsonValue, T> mapper,
+            Function<Object, T> mapper,
             CancellationToken cancellation) {
         Objects.requireNonNull(exchange, "exchange");
         Objects.requireNonNull(method, "method");
@@ -207,17 +205,17 @@ final class McpProtocolOperations {
         int pages = 0;
         do {
             cancellation.throwIfCancelled();
-            JsonObject params = cursor == null
-                    ? JsonObject.empty()
-                    : JsonObject.builder().put("cursor", cursor).build();
-            JsonObject response = exchange.request(method, params, cancellation);
-            JsonObject result = decoder.resultObject(response, method);
-            JsonValue value = result.get(arrayField);
-            if (!(value instanceof JsonArray array)) {
+            Map<String, Object> params = cursor == null
+                    ? JsonMaps.empty()
+                    : JsonMaps.builder().put("cursor", cursor).build();
+            Map<String, Object> response = exchange.request(method, params, cancellation);
+            Map<String, Object> result = decoder.resultObject(response, method);
+            Object value = result.get(arrayField);
+            if (!(value instanceof List<?> array)) {
                 throw JaException.protocolError(
                         "MCP " + method + " result is missing a " + arrayField + " array");
             }
-            for (JsonValue item : array.values()) {
+            for (Object item : array) {
                 items.add(mapper.apply(item));
             }
             String nextCursor = decoder.optionalString(result, "nextCursor");

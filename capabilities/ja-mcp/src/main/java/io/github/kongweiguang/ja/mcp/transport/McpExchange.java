@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.mcp.transport;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
+import java.util.Map;
 
 /**
  * Minimal request/notification port shared by MCP protocol operations and their wire transports.
@@ -15,8 +15,9 @@ import io.github.kongweiguang.ja.ai.stream.CancellationToken;
  */
 interface McpExchange {
     /** Sends one request and returns its validated response envelope. */
-    JsonObject request(String method, JsonObject params, CancellationToken cancellation);
+    Map<String, Object> request(
+            String method, Map<String, Object> params, CancellationToken cancellation);
 
     /** Sends one notification without waiting for a response envelope. */
-    void notify(String method, JsonObject params, CancellationToken cancellation);
+    void notify(String method, Map<String, Object> params, CancellationToken cancellation);
 }

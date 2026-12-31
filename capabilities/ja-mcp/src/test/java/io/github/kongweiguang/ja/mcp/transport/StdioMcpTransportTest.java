@@ -11,10 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.mcp.McpRequestContext;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -69,15 +69,15 @@ class StdioMcpTransportTest {
                 1024)) {
             CountDownLatch listChanged = new CountDownLatch(1);
             try (AutoCloseable ignored = transport.onToolsListChanged(listChanged::countDown)) {
-                JsonObject request = JsonObject.builder()
+                Map<String, Object> request = JsonMaps.builder()
                         .put("jsonrpc", "2.0")
                         .put("id", 1L)
                         .put("method", "ping")
-                        .put("params", JsonObject.empty())
+                        .put("params", JsonMaps.empty())
                         .build();
-                JsonObject response = transport.sendRequest(
+                Map<String, Object> response = transport.sendRequest(
                         request, Map.of(), McpRequestContext.of("stdio-test"), CancellationToken.none());
-                assertEquals("pong", response.getObject("result").getString("reply"));
+                assertEquals("pong", JsonMaps.getString(JsonMaps.getObject(response, "result"), "reply"));
                 assertTrue(transport.isAlive());
                 assertTrue(listChanged.await(3L, TimeUnit.SECONDS));
 
@@ -118,11 +118,11 @@ class StdioMcpTransportTest {
                 Map.of(),
                 null,
                 Duration.ofMillis(150L))) {
-            JsonObject slowRequest = JsonObject.builder()
+            Map<String, Object> slowRequest = JsonMaps.builder()
                     .put("jsonrpc", "2.0")
                     .put("id", 7L)
                     .put("method", "hang")
-                    .put("params", JsonObject.empty())
+                    .put("params", JsonMaps.empty())
                     .build();
             JaException error = assertThrows(
                     JaException.class,
@@ -155,11 +155,11 @@ class StdioMcpTransportTest {
                 Map.of(),
                 null,
                 Duration.ofMillis(200L))) {
-            JsonObject hugeRequest = JsonObject.builder()
+            Map<String, Object> hugeRequest = JsonMaps.builder()
                     .put("jsonrpc", "2.0")
                     .put("id", 9L)
                     .put("method", "bulk")
-                    .put("params", JsonObject.builder().put("payload", "x".repeat(512 * 1024)).build())
+                    .put("params", JsonMaps.builder().put("payload", "x".repeat(512 * 1024)).build())
                     .build();
             long start = System.nanoTime();
             McpTransportException error = assertThrows(
@@ -201,11 +201,11 @@ class StdioMcpTransportTest {
                 1024,
                 512,
                 256)) {
-            JsonObject request = JsonObject.builder()
+            Map<String, Object> request = JsonMaps.builder()
                     .put("jsonrpc", "2.0")
                     .put("id", 1L)
                     .put("method", "ping")
-                    .put("params", JsonObject.empty())
+                    .put("params", JsonMaps.empty())
                     .build();
             McpTransportException error = assertThrows(
                     McpTransportException.class,
@@ -239,11 +239,11 @@ class StdioMcpTransportTest {
                 Map.of(),
                 null,
                 Duration.ofSeconds(3L))) {
-            JsonObject request = JsonObject.builder()
+            Map<String, Object> request = JsonMaps.builder()
                     .put("jsonrpc", "2.0")
                     .put("id", 4L)
                     .put("method", "crash")
-                    .put("params", JsonObject.empty())
+                    .put("params", JsonMaps.empty())
                     .build();
             McpTransportException error = assertThrows(
                     McpTransportException.class,
@@ -282,10 +282,10 @@ class StdioMcpTransportTest {
                 Map.of(),
                 null,
                 Duration.ofMillis(600L))) {
-            JsonObject requestA = pingRequest(1L);
-            JsonObject responseA = transport.sendRequest(
+            Map<String, Object> requestA = pingRequest(1L);
+            Map<String, Object> responseA = transport.sendRequest(
                     requestA, Map.of(), McpRequestContext.of("stdio-queued-timeout"), CancellationToken.none());
-            assertEquals("pong", responseA.getObject("result").getString("reply"));
+            assertEquals("pong", JsonMaps.getString(JsonMaps.getObject(responseA, "result"), "reply"));
             assertTrue(transport.isAlive());
 
             // Hold writeLock to simulate request A stalling before request B can acquire the write gate.
@@ -315,12 +315,12 @@ class StdioMcpTransportTest {
 
             // Give the cancelled/timed-out writer thread ample time to misbehave if it could still dispatch.
             Thread.sleep(250L);
-            JsonObject responseC = transport.sendRequest(
+            Map<String, Object> responseC = transport.sendRequest(
                     pingRequest(3L),
                     Map.of(),
                     McpRequestContext.of("stdio-queued-timeout"),
                     CancellationToken.none());
-            assertEquals("pong", responseC.getObject("result").getString("reply"));
+            assertEquals("pong", JsonMaps.getString(JsonMaps.getObject(responseC, "result"), "reply"));
             assertTrue(transport.isAlive());
 
             List<String> receivedIds = Files.readAllLines(logFile, StandardCharsets.UTF_8);
@@ -373,13 +373,14 @@ class StdioMcpTransportTest {
             assertFalse(transport.isAlive());
 
             long firstPid = Long.parseLong(Files.readString(markerFile, StandardCharsets.UTF_8).trim());
-            JsonObject response = transport.sendRequest(
+            Map<String, Object> response = transport.sendRequest(
                     pingRequest(2L),
                     Map.of(),
                     McpRequestContext.of("stdio-restart"),
                     CancellationToken.none());
-            assertEquals("pong", response.getObject("result").getString("reply"));
-            long secondPid = Long.parseLong(response.getObject("result").getString("pid"));
+            Map<String, Object> result = JsonMaps.getObject(response, "result");
+            assertEquals("pong", JsonMaps.getString(result, "reply"));
+            long secondPid = Long.parseLong(JsonMaps.getString(result, "pid"));
             assertTrue(secondPid != firstPid, "Expected fresh subprocess generation after stdout overflow");
             assertTrue(transport.isAlive());
         }
@@ -546,7 +547,7 @@ class StdioMcpTransportTest {
                         transport.acquireSession(CancellationToken.none());
                 McpTransportException failure = assertThrows(
                         McpTransportException.class,
-                        () -> session.sendRequest("fail", JsonObject.empty(), CancellationToken.none()));
+                        () -> session.sendRequest("fail", JsonMaps.empty(), CancellationToken.none()));
                 assertEquals(DispatchState.RESPONSE_RECEIVED, failure.dispatchState());
                 assertEquals(code == -32602, failure.definitiveRejection());
                 assertEquals(JaErrorCode.PROTOCOL_ERROR, failure.errorCode());
@@ -591,12 +592,12 @@ class StdioMcpTransportTest {
             StdioMcpTransport.StdioSession session = transport.acquireSession(CancellationToken.none());
             assertThrows(
                     McpTransportException.class,
-                    () -> session.sendRequest("ping", JsonObject.empty(), CancellationToken.none()));
+                    () -> session.sendRequest("ping", JsonMaps.empty(), CancellationToken.none()));
             assertFalse(session.isAlive());
 
             McpTransportException stale = assertThrows(
                     McpTransportException.class,
-                    () -> session.sendRequest("ping", JsonObject.empty(), CancellationToken.none()));
+                    () -> session.sendRequest("ping", JsonMaps.empty(), CancellationToken.none()));
             assertEquals(DispatchState.NOT_SENT, stale.dispatchState());
             assertFalse(transport.isAlive());
         }
@@ -634,12 +635,12 @@ class StdioMcpTransportTest {
     }
 
     /** Builds a minimal JSON-RPC ping request with the supplied numeric id. */
-    private static JsonObject pingRequest(long id) {
-        return JsonObject.builder()
+    private static Map<String, Object> pingRequest(long id) {
+        return JsonMaps.builder()
                 .put("jsonrpc", "2.0")
                 .put("id", id)
                 .put("method", "ping")
-                .put("params", JsonObject.empty())
+                .put("params", JsonMaps.empty())
                 .build();
     }
 

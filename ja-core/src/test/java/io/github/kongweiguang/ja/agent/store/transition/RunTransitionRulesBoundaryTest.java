@@ -29,11 +29,11 @@ import io.github.kongweiguang.ja.agent.trace.OperationalMetrics;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransportOptions;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -297,7 +297,7 @@ class RunTransitionRulesBoundaryTest {
                 callIndex,
                 "tc-" + callIndex,
                 "tool",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-tool",
                 ReplayPolicy.NEVER,
                 "ek-" + callIndex,

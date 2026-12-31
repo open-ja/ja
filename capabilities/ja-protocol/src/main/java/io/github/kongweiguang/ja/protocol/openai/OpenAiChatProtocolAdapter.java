@@ -4,10 +4,8 @@ package io.github.kongweiguang.ja.protocol.openai;
 import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -106,11 +104,11 @@ public final class OpenAiChatProtocolAdapter implements ProtocolAdapter {
                 ? finalMessage.timestamp().getEpochSecond()
                 : Instant.now().getEpochSecond();
 
-        JsonObject.Builder messageBuilder = JsonObject.builder().put("role", "assistant");
+        JsonMaps.Builder messageBuilder = JsonMaps.builder().put("role", "assistant");
         String text = resolveText(result, finalMessage);
         boolean hasToolCalls = finalMessage != null && finalMessage.hasToolCalls();
         if (text.isEmpty() && hasToolCalls) {
-            messageBuilder.putNull("content");
+            messageBuilder.put("content", null);
         } else {
             messageBuilder.put("content", text);
         }
@@ -126,18 +124,18 @@ public final class OpenAiChatProtocolAdapter implements ProtocolAdapter {
 
         String finishReason = mapStopReason(
                 finalMessage != null ? finalMessage.stopReason() : null, hasToolCalls);
-        JsonObject choice = JsonObject.builder()
+        Map<String, Object> choice = JsonMaps.builder()
                 .put("index", 0L)
                 .put("message", messageBuilder.build())
                 .put("finish_reason", finishReason)
                 .build();
 
-        JsonObject.Builder root = JsonObject.builder()
+        JsonMaps.Builder root = JsonMaps.builder()
                 .put("id", "chatcmpl-" + result.runId())
                 .put("object", "chat.completion")
                 .put("created", created)
                 .put("model", model)
-                .put("choices", JsonArray.of(choice));
+                .put("choices", List.of(choice));
         if (effective.includeUsage()) {
             root.put("usage", encodeUsage(result.usage()));
         }
@@ -152,29 +150,29 @@ public final class OpenAiChatProtocolAdapter implements ProtocolAdapter {
     /** Serializes a redacted OpenAI error envelope shared by streaming and non-streaming paths. */
     static String encodeErrorJson(JsonCodec codec, Throwable error) {
         ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
-        JsonObject errorBody = JsonObject.builder()
+        Map<String, Object> errorBody = JsonMaps.builder()
                 .put("message", payload.message())
                 .put("type", payload.errorType())
-                .putNull("param")
+                .put("param", null)
                 .put("code", payload.errorCode())
                 .build();
-        return codec.toJson(JsonObject.builder().put("error", errorBody).build());
+        return codec.toJson(JsonMaps.builder().put("error", errorBody).build());
     }
 
     /** Serializes OpenAI usage including cached prompt and reasoning completion details. */
-    static JsonObject encodeUsage(Usage usage) {
+    static Map<String, Object> encodeUsage(Usage usage) {
         Usage safe = usage == null ? Usage.ZERO : usage;
         long total = safe.totalTokens() > 0L
                 ? safe.totalTokens()
                 : Math.addExact(safe.inputTokens(), safe.outputTokens());
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("prompt_tokens", safe.inputTokens())
                 .put("completion_tokens", safe.outputTokens())
                 .put("total_tokens", total)
-                .put("prompt_tokens_details", JsonObject.builder()
+                .put("prompt_tokens_details", JsonMaps.builder()
                         .put("cached_tokens", safe.cacheReadTokens())
                         .build())
-                .put("completion_tokens_details", JsonObject.builder()
+                .put("completion_tokens_details", JsonMaps.builder()
                         .put("reasoning_tokens", safe.reasoningTokens())
                         .build())
                 .build();
@@ -195,19 +193,19 @@ public final class OpenAiChatProtocolAdapter implements ProtocolAdapter {
     }
 
     /** Encodes finalized assistant tool calls into OpenAI's {@code message.tool_calls} array. */
-    private static JsonArray encodeToolCalls(JsonCodec codec, List<ToolCall> toolCalls) {
-        List<JsonValue> items = new ArrayList<>(toolCalls.size());
+    private static List<Object> encodeToolCalls(JsonCodec codec, List<ToolCall> toolCalls) {
+        List<Object> items = new ArrayList<>(toolCalls.size());
         for (ToolCall call : toolCalls) {
-            items.add(JsonObject.builder()
+            items.add(JsonMaps.builder()
                     .put("id", call.id())
                     .put("type", "function")
-                    .put("function", JsonObject.builder()
+                    .put("function", JsonMaps.builder()
                             .put("name", call.name())
                             .put("arguments", codec.toJson(call.arguments()))
                             .build())
                     .build());
         }
-        return JsonArray.of(items);
+        return items;
     }
 
     /** Concatenates non-redacted thinking blocks so redacted reasoning never leaks to clients. */

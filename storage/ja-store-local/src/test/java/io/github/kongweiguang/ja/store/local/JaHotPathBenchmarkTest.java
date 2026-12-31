@@ -26,9 +26,8 @@ import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -150,24 +149,24 @@ final class JaHotPathBenchmarkTest {
 
     private long benchJacksonJsonCodecRoundTrip() {
         JsonCodec codec = new JacksonJsonCodec();
-        JsonObject payload = JsonObject.builder()
+        Map<String, Object> payload = JsonMaps.builder()
                 .put("runId", "run-123456")
                 .put("turn", 7)
                 .put("latencyMs", 42)
                 .put("ok", true)
-                .put("nested", JsonObject.builder()
+                .put("nested", JsonMaps.builder()
                         .put("model", "claude-sonnet-4")
                         .put("inputTokens", 1234)
                         .put("outputTokens", 567)
-                        .put("tags", JsonArray.of(
-                                JsonObject.builder().put("k", "env").put("v", "prod").build(),
-                                JsonObject.builder().put("k", "tier").put("v", "gold").build()))
+                        .put("tags", List.of(
+                                JsonMaps.builder().put("k", "env").put("v", "prod").build(),
+                                JsonMaps.builder().put("k", "tier").put("v", "gold").build()))
                         .build())
                 .build();
         long sink = 0;
         for (int i = 0; i < 10_000; i++) {
             String json = codec.toJson(payload);
-            JsonObject parsed = codec.parseObject(json);
+            Map<String, Object> parsed = codec.parseObject(json);
             sink += parsed.size() + json.length();
         }
         return sink;
@@ -217,14 +216,14 @@ final class JaHotPathBenchmarkTest {
         CommitResult started = store.start(new StartRunCommand(
                 primary, created.version(), null, EntryBatch.of(List.of(startEntry)),
                 initialRun, initialCp, "op-start", "fp-start", fence,
-                List.of(new JournalEventDraft("run.started", "e-0", JsonObject.empty()))));
+                List.of(new JournalEventDraft("run.started", "e-0", JsonMaps.empty()))));
         long rev = started.run().revision();
         long sink = 0;
         for (int i = 1; i <= 50; i++) {
             RunCheckpoint cp = checkpoint(runKey, rev + 1, ExecutionPhase.CALL_MODEL, "e-0", profileSnapshot);
             CommitResult res = store.commit(new RunCommit.AdvancePhase(
                     runKey, rev, "e-0", fence, ExecutionPhase.CALL_MODEL, RunState.RUNNING, cp,
-                    List.of(new JournalEventDraft("turn.step", "e-0", JsonObject.empty())), List.of()));
+                    List.of(new JournalEventDraft("turn.step", "e-0", JsonMaps.empty())), List.of()));
             rev = res.run().revision();
             store.renew(runKey, fence, T0.plusSeconds(i + 300));
             sink += store.findRun(runKey).map(StoredRun::revision).orElse(0L);
@@ -279,7 +278,7 @@ final class JaHotPathBenchmarkTest {
                     sk, snap.version(), null, EntryBatch.of(List.of(e0)),
                     run, checkpoint(rk, 0L, ExecutionPhase.CALL_MODEL, e0.id(), profileSnapshot),
                     "op-" + s, "fp-" + s, f,
-                    List.of(new JournalEventDraft("run.started", e0.id(), JsonObject.empty()))));
+                    List.of(new JournalEventDraft("run.started", e0.id(), JsonMaps.empty()))));
         }
         long sink = store.summarizeRunStates().activeRuns();
 
@@ -291,7 +290,7 @@ final class JaHotPathBenchmarkTest {
         for (int i = 0; i < 200; i++) {
             List<JournalEventDraft> drafts = new ArrayList<>(10);
             for (int j = 0; j < 10; j++) {
-                drafts.add(new JournalEventDraft("delta." + j, "e0-0", JsonObject.empty()));
+                drafts.add(new JournalEventDraft("delta." + j, "e0-0", JsonMaps.empty()));
             }
             RunCheckpoint cp = checkpoint(hot, rev + 1, ExecutionPhase.CALL_MODEL, "e0-0", hotProfile);
             rev = store.commit(new RunCommit.AdvancePhase(

@@ -27,7 +27,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -45,6 +45,7 @@ import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import io.github.kongweiguang.ja.ai.provider.MockModelProvider;
 import io.github.kongweiguang.ja.skills.source.InMemorySkillSource;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
@@ -78,10 +79,10 @@ class SkillsExtensionIntegrationTest {
 
         // Act
         PromptSection section = snapshot.promptSections().getFirst();
-        ToolResult success = execute(tool, JsonObject.builder().put("name", "alpha").build());
-        ToolResult unknown = execute(tool, JsonObject.builder().put("name", "missing").build());
-        ToolResult disabled = execute(tool, JsonObject.builder().put("name", "hidden-skill").build());
-        ToolResult invalid = execute(tool, JsonObject.empty());
+        ToolResult success = execute(tool, JsonMaps.builder().put("name", "alpha").build());
+        ToolResult unknown = execute(tool, JsonMaps.builder().put("name", "missing").build());
+        ToolResult disabled = execute(tool, JsonMaps.builder().put("name", "hidden-skill").build());
+        ToolResult invalid = execute(tool, JsonMaps.empty());
 
         // Assert
         assertAll(
@@ -166,9 +167,9 @@ class SkillsExtensionIntegrationTest {
         AgentTool newTool = refreshedView.tools().getFirst();
         PromptSection newSection = refreshedView.promptSections().getFirst();
 
-        ToolResult oldReadAlpha = execute(oldTool, JsonObject.builder().put("name", "alpha").build());
-        ToolResult oldReadBeta = execute(oldTool, JsonObject.builder().put("name", "beta").build());
-        ToolResult newReadBeta = execute(newTool, JsonObject.builder().put("name", "beta").build());
+        ToolResult oldReadAlpha = execute(oldTool, JsonMaps.builder().put("name", "alpha").build());
+        ToolResult oldReadBeta = execute(oldTool, JsonMaps.builder().put("name", "beta").build());
+        ToolResult newReadBeta = execute(newTool, JsonMaps.builder().put("name", "beta").build());
 
         // Subsequent reload advances version monotonically again.
         ExtensionSnapshot reloadedTwice = extension.reload();
@@ -277,7 +278,7 @@ class SkillsExtensionIntegrationTest {
                     CompletionException.class,
                     () -> tool.execute(
                             context,
-                            JsonObject.builder().put("name", "alpha").build(),
+                            JsonMaps.builder().put("name", "alpha").build(),
                             CancellationToken.none(),
                             ToolUpdateSink.noop())
                             .toCompletableFuture()
@@ -296,7 +297,7 @@ class SkillsExtensionIntegrationTest {
                 .enqueue(new MockModelProvider().enqueueToolCall(
                         "call-1",
                         SkillsExtension.READ_SKILL_TOOL_NAME,
-                        JsonObject.builder().put("name", "java-guide").build()))
+                        JsonMaps.builder().put("name", "java-guide").build()))
                 .enqueue(new MockModelProvider().enqueueText("done"));
         try (AgentRuntime runtime = AgentRuntime.builder()
                 .model(ModelRef.mock("test-model"))
@@ -340,7 +341,7 @@ class SkillsExtensionIntegrationTest {
     }
 
     /** Executes one direct tool call with explicit 1.0 correlation identity and no cancellation. */
-    private static ToolResult execute(AgentTool tool, JsonObject arguments) {
+    private static ToolResult execute(AgentTool tool, Map<String, Object> arguments) {
         SessionKey sessionKey = SessionKey.of("session");
         RunKey runKey = RunKey.of(sessionKey, "run");
         ToolCallContext context = new ToolCallContext(

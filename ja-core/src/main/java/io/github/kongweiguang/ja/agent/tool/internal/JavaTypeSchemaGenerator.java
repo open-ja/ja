@@ -6,10 +6,7 @@ import io.github.kongweiguang.ja.agent.tool.JaParam;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
@@ -62,10 +59,10 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Generates a root object schema while omitting all runtime-injected parameter types. */
-    public JsonObject generateForMethod(Method method) {
+    public Map<String, Object> generateForMethod(Method method) {
         Objects.requireNonNull(method, "method");
         SchemaContext context = new SchemaContext(false);
-        JsonObject.Builder properties = JsonObject.builder();
+        JsonMaps.Builder properties = JsonMaps.builder();
         Set<String> required = new LinkedHashSet<>();
         for (Parameter parameter : method.getParameters()) {
             if (isRuntimeInjected(parameter.getType())) {
@@ -84,7 +81,7 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Generates a schema for an arbitrary supported Java type. */
-    public JsonObject generateForType(Type type) {
+    public Map<String, Object> generateForType(Type type) {
         return schemaForType(new SchemaContext(false), type, "");
     }
 
@@ -98,13 +95,13 @@ public final class JavaTypeSchemaGenerator {
      * @param type Java Record, POJO, or object-shaped type to describe
      * @return Draft 2020-12 object schema
      */
-    public JsonObject generateForStructuredOutput(Type type) {
+    public Map<String, Object> generateForStructuredOutput(Type type) {
         if (type == null) {
             throw JaException.invalidArgument("structured output type is required");
         }
-        JsonObject schema = schemaForType(new SchemaContext(true), type, "");
-        JsonValue rootType = schema.get("type");
-        if (!(rootType instanceof JsonString typeName) || !"object".equals(typeName.value())) {
+        Map<String, Object> schema = schemaForType(new SchemaContext(true), type, "");
+        Object rootType = schema.get("type");
+        if (!"object".equals(rootType)) {
             throw JaException.invalidArgument(
                     "Structured output root schema must be an object: " + type.getTypeName());
         }
@@ -119,9 +116,9 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Recursively maps Java types to JSON Schema while tracking the active type stack. */
-    private JsonObject schemaForType(SchemaContext context, Type type, String description) {
+    private Map<String, Object> schemaForType(SchemaContext context, Type type, String description) {
         if (type == null) {
-            return described(JsonObject.builder().build(), description);
+            return described(Map.of(), description);
         }
         if (!context.visiting.add(type)) {
             throw JaException.invalidArgument(
@@ -135,27 +132,27 @@ public final class JavaTypeSchemaGenerator {
                 return schemaForParameterizedType(context, parameterized, description);
             }
             if (type instanceof GenericArrayType array) {
-                return described(JsonObject.builder()
+                return described(JsonMaps.builder()
                         .put("type", "array")
                         .put("items", schemaForType(context, array.getGenericComponentType(), ""))
                         .build(), description);
             }
             if (type instanceof WildcardType wildcard) {
                 Type[] bounds = wildcard.getUpperBounds();
-                return bounds.length == 0 ? described(JsonObject.builder().build(), description)
+                return bounds.length == 0 ? described(Map.of(), description)
                         : schemaForType(context, bounds[0], description);
             }
             if (type instanceof TypeVariable<?>) {
-                return described(JsonObject.builder().build(), description);
+                return described(Map.of(), description);
             }
-            return described(JsonObject.builder().build(), description);
+            return described(Map.of(), description);
         } finally {
             context.visiting.remove(type);
         }
     }
 
     /** Maps raw classes, including nested Records and field-based POJOs. */
-    private JsonObject schemaForClass(SchemaContext context, Class<?> clazz, String description) {
+    private Map<String, Object> schemaForClass(SchemaContext context, Class<?> clazz, String description) {
         if (clazz == String.class || clazz == Character.class || clazz == char.class
                 || clazz == UUID.class || clazz == URI.class || clazz == URL.class
                 || clazz == Instant.class || clazz == Duration.class
@@ -164,50 +161,41 @@ public final class JavaTypeSchemaGenerator {
                 || clazz == ZonedDateTime.class || clazz == ZoneId.class
                 || clazz == Year.class || clazz == YearMonth.class || clazz == MonthDay.class
                 || clazz == Period.class) {
-            return described(JsonObject.builder().put("type", "string").build(), description);
+            return described(JsonMaps.of("type", "string"), description);
         }
         if (clazz == boolean.class || clazz == Boolean.class) {
-            return described(JsonObject.builder().put("type", "boolean").build(), description);
+            return described(JsonMaps.of("type", "boolean"), description);
         }
         if (clazz == byte.class || clazz == Byte.class || clazz == short.class || clazz == Short.class
                 || clazz == int.class || clazz == Integer.class || clazz == long.class || clazz == Long.class
                 || clazz == BigInteger.class) {
-            return described(JsonObject.builder().put("type", "integer").build(), description);
+            return described(JsonMaps.of("type", "integer"), description);
         }
         if (clazz == float.class || clazz == Float.class || clazz == double.class || clazz == Double.class
                 || clazz == BigDecimal.class) {
-            return described(JsonObject.builder().put("type", "number").build(), description);
+            return described(JsonMaps.of("type", "number"), description);
         }
         if (clazz.isEnum()) {
-            List<JsonValue> values = new ArrayList<>();
+            List<String> values = new ArrayList<>();
             for (Object constant : clazz.getEnumConstants()) {
-                values.add(new JsonString(((Enum<?>) constant).name()));
+                values.add(((Enum<?>) constant).name());
             }
-            return described(JsonObject.builder()
+            return described(JsonMaps.builder()
                     .put("type", "string")
-                    .put("enum", JsonArray.of(values))
+                    .put("enum", List.copyOf(values))
                     .build(), description);
         }
-        if (JsonValue.class.isAssignableFrom(clazz)) {
-            if (clazz == JsonObject.class) {
-                return described(JsonObject.builder().put("type", "object").build(), description);
-            }
-            if (clazz == JsonArray.class) {
-                return described(JsonObject.builder().put("type", "array").build(), description);
-            }
-            return described(JsonObject.builder().build(), description);
-        }
         if (clazz.isArray()) {
-            return described(JsonObject.builder()
+            return described(JsonMaps.builder()
                     .put("type", "array")
                     .put("items", schemaForType(context, clazz.getComponentType(), ""))
                     .build(), description);
         }
         if (Collection.class.isAssignableFrom(clazz)) {
-            return described(JsonObject.builder().put("type", "array").build(), description);
+            return described(JsonMaps.of("type", "array"), description);
         }
         if (Map.class.isAssignableFrom(clazz)) {
-            return described(JsonObject.builder().put("type", "object").build(), description);
+            return described(JsonMaps.of("type", "object"), description);
         }
         if (clazz.isRecord()) {
             return schemaForRecord(context, clazz, description);
@@ -216,24 +204,24 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Maps generic containers before falling back to their raw class. */
-    private JsonObject schemaForParameterizedType(
+    private Map<String, Object> schemaForParameterizedType(
             SchemaContext context, ParameterizedType type, String description) {
         Type raw = type.getRawType();
         if (!(raw instanceof Class<?> clazz)) {
-            return described(JsonObject.builder().build(), description);
+            return described(Map.of(), description);
         }
         Type[] arguments = type.getActualTypeArguments();
         if (Optional.class.isAssignableFrom(clazz) && arguments.length == 1) {
             return nullableSchema(schemaForType(context, arguments[0], description), description);
         }
         if (Collection.class.isAssignableFrom(clazz) && arguments.length == 1) {
-            return described(JsonObject.builder()
+            return described(JsonMaps.builder()
                     .put("type", "array")
                     .put("items", schemaForType(context, arguments[0], ""))
                     .build(), description);
         }
         if (Map.class.isAssignableFrom(clazz) && arguments.length == 2) {
-            return described(JsonObject.builder()
+            return described(JsonMaps.builder()
                     .put("type", "object")
                     .put("additionalProperties", schemaForType(context, arguments[1], ""))
                     .build(), description);
@@ -242,36 +230,34 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Wraps an inner schema so JSON {@code null} is accepted alongside the present value. */
-    private static JsonObject nullableSchema(JsonObject inner, String description) {
-        JsonValue typeValue = inner.get("type");
-        if (typeValue instanceof JsonString singleType
-                && !"null".equals(singleType.value())
+    private static Map<String, Object> nullableSchema(Map<String, Object> inner, String description) {
+        Object typeValue = inner.get("type");
+        if (typeValue instanceof String singleType
+                && !"null".equals(singleType)
                 && !inner.containsKey("enum")
                 && !inner.containsKey("const")
                 && !inner.containsKey("$ref")
                 && !inner.containsKey("anyOf")
                 && !inner.containsKey("oneOf")
                 && !inner.containsKey("allOf")) {
-            JsonObject.Builder builder = JsonObject.builder();
-            inner.fields().forEach((key, value) -> {
+            JsonMaps.Builder builder = JsonMaps.builder();
+            inner.forEach((key, value) -> {
                 if ("type".equals(key)) {
-                    builder.put("type", JsonArray.of(singleType, new JsonString("null")));
+                    builder.put("type", List.of(singleType, "null"));
                 } else {
                     builder.put(key, value);
                 }
             });
             return described(builder.build(), description);
         }
-        return described(JsonObject.builder()
-                .put("anyOf", JsonArray.of(
-                        inner,
-                        JsonObject.builder().put("type", "null").build()))
+        return described(JsonMaps.builder()
+                .put("anyOf", List.of(inner, JsonMaps.of("type", "null")))
                 .build(), description);
     }
 
     /** Generates nested object properties directly from Record component metadata. */
-    private JsonObject schemaForRecord(SchemaContext context, Class<?> recordType, String description) {
-        JsonObject.Builder properties = JsonObject.builder();
+    private Map<String, Object> schemaForRecord(SchemaContext context, Class<?> recordType, String description) {
+        JsonMaps.Builder properties = JsonMaps.builder();
         Set<String> required = new LinkedHashSet<>();
         for (RecordComponent component : recordType.getRecordComponents()) {
             JaParam annotation = component.getAnnotation(JaParam.class);
@@ -288,8 +274,8 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Generates properties from non-static POJO fields, including private fields used by Jackson. */
-    private JsonObject schemaForPojo(SchemaContext context, Class<?> pojoType, String description) {
-        JsonObject.Builder properties = JsonObject.builder();
+    private Map<String, Object> schemaForPojo(SchemaContext context, Class<?> pojoType, String description) {
+        JsonMaps.Builder properties = JsonMaps.builder();
         Set<String> required = new LinkedHashSet<>();
         for (Class<?> current = pojoType; current != null && current != Object.class; current = current.getSuperclass()) {
             for (Field field : current.getDeclaredFields()) {
@@ -307,12 +293,12 @@ public final class JavaTypeSchemaGenerator {
                 }
             }
         }
-        JsonObject propertiesObject = properties.build();
-        if (propertiesObject.size() == 0) {
+        Map<String, Object> propertiesObject = properties.build();
+        if (propertiesObject.isEmpty()) {
             if (context.structured && pojoType != Object.class) {
                 return described(rootObject(propertiesObject, required), description);
             }
-            return described(JsonObject.builder()
+            return described(JsonMaps.builder()
                     .put("type", "object")
                     .put("additionalProperties", true)
                     .build(), description);
@@ -366,30 +352,24 @@ public final class JavaTypeSchemaGenerator {
     }
 
     /** Builds a closed object root with an optional required array. */
-    private static JsonObject rootObject(JsonObject properties, Collection<String> required) {
-        JsonObject.Builder root = JsonObject.builder()
+    private static Map<String, Object> rootObject(Map<String, Object> properties, Collection<String> required) {
+        JsonMaps.Builder root = JsonMaps.builder()
                 .put("$schema", "https://json-schema.org/draft/2020-12/schema")
                 .put("type", "object")
                 .put("properties", properties)
                 .put("additionalProperties", false);
         if (!required.isEmpty()) {
-            List<JsonValue> requiredValues = new ArrayList<>(required.size());
-            for (String name : required) {
-                requiredValues.add(new JsonString(name));
-            }
-            root.put("required", JsonArray.of(requiredValues));
+            root.put("required", List.copyOf(required));
         }
         return root.build();
     }
 
     /** Adds a non-blank description without changing the underlying schema. */
-    private static JsonObject described(JsonObject schema, String description) {
+    private static Map<String, Object> described(Map<String, Object> schema, String description) {
         if (description == null || description.isBlank()) {
             return schema;
         }
-        JsonObject.Builder builder = JsonObject.builder();
-        schema.fields().forEach(builder::put);
-        return builder.put("description", description).build();
+        return JsonMaps.builder().putAll(schema).put("description", description).build();
     }
 
     /** Holds per-generation cycle detection and schema mode so generator instances stay stateless. */

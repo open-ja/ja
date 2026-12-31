@@ -4,13 +4,9 @@ package io.github.kongweiguang.ja.agent.context;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
+import java.util.Map;
 
 /**
  * Optional versioned telemetry and provenance metadata stored alongside a {@link CompactionPayload}.
@@ -63,8 +59,8 @@ public record CompactionDetails(
     }
 
     /** Encodes populated metadata fields, omitting absent optional values for compact logs. */
-    public JsonObject toJson() {
-        JsonObject.Builder builder = JsonObject.builder()
+    public Map<String, Object> toJson() {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("version", version)
                 .put("splitTurn", splitTurn)
                 .put("removedMessages", removedMessages)
@@ -82,10 +78,12 @@ public record CompactionDetails(
     }
 
     /** Decodes metadata tolerantly while rejecting malformed non-null field types. */
-    public static CompactionDetails fromJson(JsonValue value) {
-        if (!(value instanceof JsonObject object)) {
+    @SuppressWarnings("unchecked")
+    public static CompactionDetails fromJson(Object value) {
+        if (!(value instanceof Map<?, ?> raw)) {
             throw JaException.protocolError("Compaction details must be a JSON object");
         }
+        Map<String, Object> object = (Map<String, Object>) raw;
         try {
             int version = optionalInt(object, "version", CURRENT_VERSION);
             String trigger = optionalString(object, "trigger");
@@ -119,68 +117,70 @@ public record CompactionDetails(
     }
 
     /** Writes an optional string field only when non-null. */
-    private static void putOptional(JsonObject.Builder builder, String name, String value) {
+    private static void putOptional(JsonMaps.Builder builder, String name, String value) {
         if (value != null) {
             builder.put(name, value);
         }
     }
 
     /** Reads an optional string, treating missing and JSON null values as null. */
-    private static String optionalString(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    private static String optionalString(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
         throw new IllegalArgumentException(name + " must be a string");
     }
 
     /** Reads an optional boolean field with a fallback for absent or null values. */
-    private static boolean optionalBoolean(JsonObject object, String name, boolean fallback) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    private static boolean optionalBoolean(
+            Map<String, Object> object, String name, boolean fallback) {
+        Object value = object.get(name);
+        if (value == null) {
             return fallback;
         }
-        if (value instanceof JsonBoolean bool) {
-            return bool.value();
+        if (value instanceof Boolean bool) {
+            return bool;
         }
         throw new IllegalArgumentException(name + " must be a boolean");
     }
 
     /** Reads an optional exact int field with a fallback for absent or null values. */
-    private static int optionalInt(JsonObject object, String name, int fallback) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    private static int optionalInt(Map<String, Object> object, String name, int fallback) {
+        Object value = object.get(name);
+        if (value == null) {
             return fallback;
         }
-        if (value instanceof JsonNumber number) {
-            return number.value().intValueExact();
+        if (value instanceof Number number) {
+            return JsonMaps.toBigDecimal(number).intValueExact();
         }
         throw new IllegalArgumentException(name + " must be an integer");
     }
 
     /** Reads an optional exact long field with a fallback for absent or null values. */
-    private static long optionalLong(JsonObject object, String name, long fallback) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    private static long optionalLong(Map<String, Object> object, String name, long fallback) {
+        Object value = object.get(name);
+        if (value == null) {
             return fallback;
         }
-        if (value instanceof JsonNumber number) {
-            return number.value().longValueExact();
+        if (value instanceof Number number) {
+            return JsonMaps.toBigDecimal(number).longValueExact();
         }
         throw new IllegalArgumentException(name + " must be an integer");
     }
 
     /** Reads an optional nested usage object when present. */
-    private static Usage optionalUsage(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (value == null || value instanceof JsonNull) {
+    @SuppressWarnings("unchecked")
+    private static Usage optionalUsage(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonObject usageObject) {
-            return MessageCodec.usageFromJson(usageObject);
+        if (value instanceof Map<?, ?> usageObject) {
+            return MessageCodec.usageFromJson((Map<String, Object>) usageObject);
         }
         throw new IllegalArgumentException(name + " must be an object");
     }

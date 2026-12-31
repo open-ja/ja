@@ -25,7 +25,7 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -287,7 +287,7 @@ class ScopedSkillsExtensionTest {
                     CompletionException.class,
                     () -> tool.execute(
                             context,
-                            JsonObject.builder().put("name", "alpha").build(),
+                            JsonMaps.builder().put("name", "alpha").build(),
                             CancellationToken.none(),
                             ToolUpdateSink.noop())
                             .toCompletableFuture()
@@ -348,7 +348,7 @@ class ScopedSkillsExtensionTest {
                 ToolUpdateSink.noop());
         return tool.execute(
                 context,
-                JsonObject.builder().put("name", skillName).build(),
+                JsonMaps.builder().put("name", skillName).build(),
                 CancellationToken.none(),
                 ToolUpdateSink.noop())
                 .toCompletableFuture()

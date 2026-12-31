@@ -23,17 +23,15 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -68,7 +66,7 @@ public final class JacksonStructuredOutputDecoder implements StructuredOutputDec
      * @return immutable domain JSON object
      */
     @Override
-    public JsonObject parseStrictObject(String rawJson) {
+    public Map<String, Object> parseStrictObject(String rawJson) {
         if (rawJson == null || rawJson.isBlank()) {
             throw StructuredOutputParseException.of(
                     "empty", "/", "Structured output JSON is empty");
@@ -87,9 +85,9 @@ public final class JacksonStructuredOutputDecoder implements StructuredOutputDec
                 throw StructuredOutputParseException.of(
                         "trailing_tokens", "/", "JSON must not contain trailing tokens");
             }
-            JsonValue converted = fromNode(root);
-            if (converted instanceof JsonObject object) {
-                return object;
+            Object converted = fromNode(root);
+            if (converted instanceof Map<?, ?> map) {
+                return JsonMaps.copyObject(map);
             }
             throw StructuredOutputParseException.of(
                     "not_object", "/", "Structured output JSON root must be an object");
@@ -115,18 +113,18 @@ public final class JacksonStructuredOutputDecoder implements StructuredOutputDec
      * @param jsonObject validated candidate object
      * @param resultType concrete target type
      * @param <T> target type
-     * @return decoded value, or the original object for {@code JsonObject.class}
+     * @return decoded value, or an immutable copy of the object for {@code Map.class}
      */
     @Override
-    public <T> T decode(JsonObject jsonObject, Class<T> resultType) {
+    public <T> T decode(Map<String, Object> jsonObject, Class<T> resultType) {
         if (jsonObject == null) {
             throw JaException.invalidArgument("jsonObject is required");
         }
         if (resultType == null) {
             throw JaException.invalidArgument("resultType is required");
         }
-        if (resultType == JsonObject.class) {
-            return resultType.cast(jsonObject);
+        if (resultType == Map.class) {
+            return resultType.cast(JsonMaps.copyObject(jsonObject));
         }
         JsonNode node = toNode(jsonObject);
         try {
@@ -175,11 +173,11 @@ public final class JacksonStructuredOutputDecoder implements StructuredOutputDec
      * @return canonical compact JSON text
      */
     @Override
-    public String toCanonicalJson(JsonObject jsonObject) {
+    public String toCanonicalJson(Map<String, Object> jsonObject) {
         if (jsonObject == null) {
             throw JaException.invalidArgument("jsonObject is required");
         }
-        return StructuredOutputJson.canonical(jsonObject);
+        return JsonMaps.canonical(jsonObject);
     }
 
     /** Builds the hardened mapper once before safe publication to concurrent threads. */
@@ -260,16 +258,15 @@ public final class JacksonStructuredOutputDecoder implements StructuredOutputDec
         return "/".equals(base) ? "/" + property : base + "/" + property;
     }
 
-    /** Converts immutable domain JSON values into exact Jackson nodes for strict tree binding. */
-    private static JsonNode toNode(JsonValue value) {
-        if (value instanceof JsonNull) {
+    /** Converts pure-JDK JSON values into exact Jackson nodes for strict tree binding. */
+    private static JsonNode toNode(Object value) {
+        if (value == null) {
             return NODE_FACTORY.nullNode();
         }
-        if (value instanceof JsonBoolean bool) {
-            return NODE_FACTORY.booleanNode(bool.value());
+        if (value instanceof Boolean bool) {
+            return NODE_FACTORY.booleanNode(bool);
         }
-        if (value instanceof JsonNumber number) {
-            BigDecimal decimal = number.value();
+        if (value instanceof BigDecimal decimal) {
             if (decimal.scale() <= 0) {
                 try {
                     return NODE_FACTORY.numberNode(decimal.toBigIntegerExact());
@@ -279,51 +276,64 @@ public final class JacksonStructuredOutputDecoder implements StructuredOutputDec
             }
             return NODE_FACTORY.numberNode(decimal);
         }
-        if (value instanceof JsonString string) {
-            return NODE_FACTORY.textNode(string.value());
+        if (value instanceof BigInteger bigInteger) {
+            return NODE_FACTORY.numberNode(bigInteger);
         }
-        if (value instanceof JsonArray array) {
+        if (value instanceof Integer || value instanceof Long
+                || value instanceof Short || value instanceof Byte) {
+            return NODE_FACTORY.numberNode(((Number) value).longValue());
+        }
+        if (value instanceof Number number) {
+            return NODE_FACTORY.numberNode(JsonMaps.toBigDecimal(number));
+        }
+        if (value instanceof String string) {
+            return NODE_FACTORY.textNode(string);
+        }
+        if (value instanceof Collection<?> collection) {
             ArrayNode node = NODE_FACTORY.arrayNode();
-            array.values().forEach(item -> node.add(toNode(item)));
+            collection.forEach(item -> node.add(toNode(item)));
             return node;
         }
-        if (value instanceof JsonObject object) {
+        if (value instanceof Map<?, ?> map) {
             ObjectNode node = NODE_FACTORY.objectNode();
-            object.fields().forEach((key, item) -> node.set(key, toNode(item)));
+            map.forEach((key, item) -> node.set(String.valueOf(key), toNode(item)));
             return node;
         }
         throw new IllegalStateException("Unsupported JSON value: " + value.getClass().getName());
     }
 
-    /** Converts parsed Jackson nodes into immutable domain JSON values preserving decimal precision. */
-    private static JsonValue fromNode(JsonNode node) {
+    /** Converts parsed Jackson nodes into immutable pure-JDK values preserving exact precision. */
+    private static Object fromNode(JsonNode node) {
         if (node == null || node.isNull()) {
-            return JsonNull.INSTANCE;
+            return null;
         }
         if (node.isBoolean()) {
-            return JsonBoolean.of(node.booleanValue());
+            return node.booleanValue();
         }
         if (node.isNumber()) {
-            return new JsonNumber(node.decimalValue());
+            if (node.isIntegralNumber() && node.canConvertToLong()) {
+                return node.longValue();
+            }
+            return node.decimalValue();
         }
         if (node.isTextual()) {
-            return new JsonString(node.textValue());
+            return node.textValue();
         }
         if (node.isArray()) {
-            List<JsonValue> values = new ArrayList<>(node.size());
+            List<Object> values = new ArrayList<>(node.size());
             for (JsonNode child : node) {
                 values.add(fromNode(child));
             }
-            return new JsonArray(values);
+            return values.isEmpty() ? List.of() : Collections.unmodifiableList(values);
         }
         if (node.isObject()) {
-            JsonObject.Builder builder = JsonObject.builder();
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                builder.put(field.getKey(), fromNode(field.getValue()));
+            LinkedHashMap<String, Object> fields = LinkedHashMap.newLinkedHashMap(node.size());
+            Iterator<Map.Entry<String, JsonNode>> iterator = node.fields();
+            while (iterator.hasNext()) {
+                Map.Entry<String, JsonNode> field = iterator.next();
+                fields.put(field.getKey(), fromNode(field.getValue()));
             }
-            return builder.build();
+            return fields.isEmpty() ? Map.of() : Collections.unmodifiableMap(fields);
         }
         throw new IllegalStateException("Unsupported JSON node type: " + node.getNodeType());
     }

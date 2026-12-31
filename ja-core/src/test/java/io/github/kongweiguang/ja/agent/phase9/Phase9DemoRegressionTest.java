@@ -58,9 +58,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
@@ -71,6 +69,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -99,7 +98,7 @@ class Phase9DemoRegressionTest {
                 .enqueueToolCall(
                         "call-1",
                         "refund_order",
-                        JsonObject.builder().put("orderId", "O-1").build())
+                        JsonMaps.of("orderId", "O-1"))
                 .enqueueText("refund done");
         InMemoryAgentStore store = new InMemoryAgentStore();
         ModelRef model = ModelRef.mock("resume-optional-tool");
@@ -162,8 +161,8 @@ class Phase9DemoRegressionTest {
 
             StoredRun stored = store.findRun(run.runKey()).orElseThrow();
             assertNotNull(stored.terminalResultJson());
-            assertEquals("Outage", stored.terminalResultJson().getString("title"));
-            assertEquals("high", stored.terminalResultJson().getString("severity"));
+            assertEquals("Outage", JsonMaps.getString(stored.terminalResultJson(), "title"));
+            assertEquals("high", JsonMaps.getString(stored.terminalResultJson(), "severity"));
         }
     }
 
@@ -200,15 +199,13 @@ class Phase9DemoRegressionTest {
     void multiSuspensionPreservesRunAndCheckpointRevision() throws Exception {
         AtomicInteger executions = new AtomicInteger();
         AgentTool refundTool = approvalTool("refund_order", executions);
-        JsonObject askArgs = JsonObject.builder()
+        Map<String, Object> askArgs = JsonMaps.builder()
                 .put("title", "Provide Order ID")
                 .put("description", "Which order should be refunded?")
-                .put("schema", JsonObject.builder()
+                .put("schema", JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder()
-                                .put("orderId", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", JsonArray.of(JsonString.of("orderId")))
+                        .put("properties", JsonMaps.of("orderId", JsonMaps.of("type", "string")))
+                        .put("required", List.of("orderId"))
                         .build())
                 .build();
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
@@ -216,7 +213,7 @@ class Phase9DemoRegressionTest {
                 .enqueueToolCall(
                         "call-refund",
                         "refund_order",
-                        JsonObject.builder().put("orderId", "O-42").build())
+                        JsonMaps.of("orderId", "O-42"))
                 .enqueueText("multi-suspension done");
         InMemoryAgentStore store = new InMemoryAgentStore();
         ModelRef model = ModelRef.mock("multi-suspend");
@@ -244,7 +241,7 @@ class Phase9DemoRegressionTest {
                             firstBatch.revision(),
                             "input-1",
                             "user-1",
-                            new InputSubmission(JsonObject.builder().put("orderId", "O-42").build())));
+                            new InputSubmission(JsonMaps.of("orderId", "O-42"))));
             assertTrue(inputSubmitted.becameReady());
 
             SuspensionBatch secondBatch = awaitNextOpenSuspension(
@@ -500,7 +497,7 @@ class Phase9DemoRegressionTest {
                 0,
                 "call-1",
                 "refund",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-tool",
                 ReplayPolicy.NEVER,
                 "exec-" + runId,
@@ -534,7 +531,7 @@ class Phase9DemoRegressionTest {
                         "item-1",
                         0,
                         unknownIntent.intentId(),
-                        new ApprovalRequest("call-1", "refund", JsonObject.empty(), "confirm"),
+                        new ApprovalRequest("call-1", "refund", Map.of(), "confirm"),
                         clock.instant().plusSeconds(60L),
                         ItemState.PENDING,
                         null,
@@ -626,7 +623,7 @@ class Phase9DemoRegressionTest {
             private final ToolDefinition definition = new ToolDefinition(
                     name,
                     "Approval-gated test tool",
-                    JsonObject.builder().put("type", "object").build());
+                    JsonMaps.of("type", "object"));
 
             @Override
             public ToolDefinition definition() {
@@ -641,7 +638,7 @@ class Phase9DemoRegressionTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 executions.incrementAndGet();

@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.tool;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -11,6 +10,7 @@ import io.github.kongweiguang.ja.ai.model.ToolCall;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -156,7 +156,7 @@ public final class OffloadingToolOutputProjector implements ToolOutputProjector 
         Preview preview = buildPreview(original, pointer);
         String projectedText = joinPreview(preview.head(), pointer, preview.tail());
 
-        JsonObject offload = JsonObject.builder()
+        Map<String, Object> offload = JsonMaps.builder()
                 .put("outputId", ref.outputId())
                 .put("totalBytes", ref.totalBytes())
                 .put("totalLines", ref.totalLines())
@@ -259,12 +259,11 @@ public final class OffloadingToolOutputProjector implements ToolOutputProjector 
     }
 
     /** Adds structured offload metadata without discarding existing result details. */
-    private static JsonValue detailsWithOffload(JsonValue details, JsonObject offload) {
-        JsonObject.Builder builder = JsonObject.builder();
-        if (details instanceof JsonObject object) {
-            object.fields().forEach(builder::put);
-        } else if (details != null) {
-            builder.put("originalDetails", details);
+    private static Map<String, Object> detailsWithOffload(
+            Map<String, Object> details, Map<String, Object> offload) {
+        JsonMaps.Builder builder = JsonMaps.builder();
+        if (details != null) {
+            builder.putAll(details);
         }
         return builder.put("offload", offload).build();
     }

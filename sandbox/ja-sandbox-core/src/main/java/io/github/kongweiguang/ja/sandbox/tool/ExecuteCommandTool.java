@@ -15,14 +15,13 @@ import io.github.kongweiguang.ja.sandbox.SandboxProvider;
 import io.github.kongweiguang.ja.sandbox.command.CommandExecutor;
 import io.github.kongweiguang.ja.sandbox.command.CommandRequest;
 import io.github.kongweiguang.ja.sandbox.command.CommandResult;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -88,7 +87,7 @@ public final class ExecuteCommandTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -100,8 +99,8 @@ public final class ExecuteCommandTool implements AgentTool {
             SandboxToolSupport.throwIfCancelled(context.cancellation(), paramToken);
             SandboxToolSupport.requireOnlyKeys(arguments, ALLOWED_KEYS);
             List<String> argv = SandboxToolSupport.requireStringList(arguments, "argv");
-            String workingDirectory = arguments.getString("workingDirectory");
-            Integer timeoutSeconds = arguments.getInt("timeoutSeconds");
+            String workingDirectory = JsonMaps.getString(arguments, "workingDirectory");
+            Integer timeoutSeconds = JsonMaps.getInt(arguments, "timeoutSeconds");
             if (timeoutSeconds != null && timeoutSeconds <= 0) {
                 throw SandboxException.invalidPath("Argument 'timeoutSeconds' must be positive");
             }
@@ -169,7 +168,7 @@ public final class ExecuteCommandTool implements AgentTool {
         if (!result.stderr().isEmpty()) {
             text.append("\nstderr:\n").append(result.stderr());
         }
-        JsonObject details = JsonObject.builder()
+        Map<String, Object> details = JsonMaps.builder()
                 .put("exitCode", result.exitCode())
                 .put("stdout", result.stdout())
                 .put("stderr", result.stderr())
@@ -191,27 +190,27 @@ public final class ExecuteCommandTool implements AgentTool {
         return cursor;
     }
 
-    private static JsonObject schema() {
-        return JsonObject.builder()
+    private static Map<String, Object> schema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("argv", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("argv", JsonMaps.builder()
                                 .put("type", "array")
                                 .put("minItems", 1)
-                                .put("items", JsonObject.builder().put("type", "string").build())
+                                .put("items", JsonMaps.builder().put("type", "string").build())
                                 .put("description", "Executable and argument vector; no shell interpolation")
                                 .build())
-                        .put("workingDirectory", JsonObject.builder()
+                        .put("workingDirectory", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("description", "Optional logical workspace directory; defaults to root")
                                 .build())
-                        .put("timeoutSeconds", JsonObject.builder()
+                        .put("timeoutSeconds", JsonMaps.builder()
                                 .put("type", "integer")
                                 .put("minimum", 1)
                                 .put("description", "Optional timeout override in seconds")
                                 .build())
                         .build())
-                .put("required", JsonArray.of(JsonValue.of("argv")))
+                .put("required", List.of("argv"))
                 .put("additionalProperties", false)
                 .build();
     }

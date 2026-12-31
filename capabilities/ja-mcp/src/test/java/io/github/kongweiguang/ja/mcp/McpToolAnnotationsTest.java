@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -56,14 +56,14 @@ class McpToolAnnotationsTest {
     /** Verifies {@link McpToolDescriptor} normalizes null annotations and retains provided hints. */
     @Test
     void toolDescriptorNormalizesNullAnnotationsAndPreservesHints() {
-        McpToolDescriptor omitted = new McpToolDescriptor("list_orders", "List orders", JsonObject.empty(), null);
+        McpToolDescriptor omitted = new McpToolDescriptor("list_orders", "List orders", JsonMaps.empty(), null);
         assertSame(McpToolAnnotations.empty(), omitted.annotations());
         assertTrue(omitted.annotations().isEmpty());
 
         McpToolAnnotations annotations = new McpToolAnnotations(
                 "List Orders", Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE);
         McpToolDescriptor annotated = new McpToolDescriptor(
-                "list_orders", "List orders", JsonObject.empty(), annotations);
+                "list_orders", "List orders", JsonMaps.empty(), annotations);
         assertEquals(annotations, annotated.annotations());
         assertEquals("List Orders", annotated.annotations().title());
         assertEquals(Boolean.TRUE, annotated.annotations().readOnlyHint());

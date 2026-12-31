@@ -75,7 +75,7 @@ import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
@@ -552,7 +552,7 @@ public abstract class StoreContractTests {
                                 "item-0",
                                 0,
                                 i0.intentId(),
-                                new ApprovalRequest("tc-0", "refund", JsonObject.builder().build(), "refund check"),
+                                new ApprovalRequest("tc-0", "refund", Map.of(), "refund check"),
                                 T0.plusSeconds(300),
                                 ItemState.PENDING,
                                 null,
@@ -629,7 +629,7 @@ public abstract class StoreContractTests {
                 0,
                 "tc-0",
                 "refund",
-                JsonObject.builder().build(),
+                Map.of(),
                 "fp-refund",
                 ReplayPolicy.NEVER,
                 "ek-all-0",
@@ -716,7 +716,7 @@ public abstract class StoreContractTests {
                 1,
                 "tc-1",
                 "notify",
-                JsonObject.builder().build(),
+                Map.of(),
                 "fp-notify",
                 ReplayPolicy.SAFE,
                 "ek-all-1",
@@ -798,7 +798,7 @@ public abstract class StoreContractTests {
                 terminalCopy(r8.run(), RunState.COMPLETED, T0.plusSeconds(14)),
                 null,
                 null,
-                JsonObject.builder().put("status", "ok").build(),
+                JsonMaps.of("status", "ok"),
                 List.of(milestone("run_completed", "a-final"))));
         assertEquals(RunState.COMPLETED, r9.run().state());
         assertEquals(ExecutionPhase.FINALIZE_RUN, r9.run().phase());
@@ -858,7 +858,7 @@ public abstract class StoreContractTests {
                 List.of(), List.of()));
 
         ToolIntent failedIntent = new ToolIntent(
-                runKey, "b-ut", 0, "tc-ut", "charge", JsonObject.builder().build(), "fp-charge",
+                runKey, "b-ut", 0, "tc-ut", "charge", Map.of(), "fp-charge",
                 ReplayPolicy.NEVER, "ek-ut", ToolIntentState.FAILED, 1, f2.generation(),
                 ToolResult.error("terminated"), "admin", "abort run", T0.plusSeconds(10), ToolOrigin.local(), null);
         OutcomeResolutionRequest req = new OutcomeResolutionRequest(
@@ -1012,11 +1012,11 @@ public abstract class StoreContractTests {
                 List.of(
                         new SuspensionItem(
                                 "item-a", 0, i0.intentId(),
-                                new ApprovalRequest("tc-0", "approve_me", JsonObject.builder().build(), "check"),
+                                new ApprovalRequest("tc-0", "approve_me", Map.of(), "check"),
                                 T0.plusSeconds(10), ItemState.PENDING, null, null, null, null),
                         new SuspensionItem(
                                 "item-b", 1, i1.intentId(),
-                                new InputRequest("Reason", "Provide reason", JsonObject.builder().put("type", "object").build()),
+                                new InputRequest("Reason", "Provide reason", JsonMaps.of("type", "object")),
                                 T0.plusSeconds(20), ItemState.PENDING, null, null, null, null),
                         new SuspensionItem(
                                 "item-c", 2, i2.intentId(),
@@ -1044,7 +1044,7 @@ public abstract class StoreContractTests {
                 () -> store.submit(
                         runKey,
                         "b-mix",
-                        new SuspensionSubmission("item-a", 0L, "op-bad-kind", "alice", new InputSubmission(JsonObject.builder().build())),
+                        new SuspensionSubmission("item-a", 0L, "op-bad-kind", "alice", new InputSubmission(Map.of())),
                         T0.plusSeconds(1)));
 
         // Premature expiry by system:expiry rejected.
@@ -1095,13 +1095,13 @@ public abstract class StoreContractTests {
                 () -> store.submit(
                         runKey,
                         "b-mix",
-                        new SuspensionSubmission("item-b", 0L, "op-stale-rev", "alice", new InputSubmission(JsonObject.builder().build())),
+                        new SuspensionSubmission("item-b", 0L, "op-stale-rev", "alice", new InputSubmission(Map.of())),
                         T0.plusSeconds(15)));
 
         // Submit InputSubmission for item-b with idempotent replay and conflicting payload rejection.
         SuspensionSubmission inputSub = new SuspensionSubmission(
                 "item-b", 1L, "op-in-b", "alice",
-                new InputSubmission(JsonObject.builder().put("reason", "damaged").build()));
+                new InputSubmission(JsonMaps.of("reason", "damaged")));
         SuspensionSubmitResult inputRes = store.submit(runKey, "b-mix", inputSub, T0.plusSeconds(15));
         assertEquals(ItemState.ANSWERED, inputRes.item().state());
         assertEquals(2L, inputRes.batch().revision());
@@ -1119,7 +1119,7 @@ public abstract class StoreContractTests {
                         "b-mix",
                         new SuspensionSubmission(
                                 "item-b", 1L, "op-in-b", "bob",
-                                new InputSubmission(JsonObject.builder().put("reason", "tampered").build())),
+                                new InputSubmission(JsonMaps.of("reason", "tampered"))),
                         T0.plusSeconds(16)));
 
         // Final ChildWaitResult transitions batch OPEN -> READY.
@@ -1360,7 +1360,7 @@ public abstract class StoreContractTests {
                 callIndex,
                 toolCallId,
                 toolName,
-                JsonObject.builder().build(),
+                Map.of(),
                 "fp-" + toolName,
                 ReplayPolicy.NEVER,
                 executionKey,
@@ -1385,7 +1385,7 @@ public abstract class StoreContractTests {
                         itemId,
                         0,
                         batchId + ":0",
-                        new ApprovalRequest(toolCallId, toolName, JsonObject.builder().build(), "approval needed"),
+                        new ApprovalRequest(toolCallId, toolName, Map.of(), "approval needed"),
                         expiresAt,
                         ItemState.PENDING,
                         null,
@@ -1515,7 +1515,7 @@ public abstract class StoreContractTests {
                 runKey, "b-rp", 0, prep.run().revision(),
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "auditor", "checked", "op-rp-res", confirmed);
         ToolIntent resolvedCopy = new ToolIntent(
-                runKey, "b-rp", 0, "tc-rp", "refund", JsonObject.empty(), "fp-refund",
+                runKey, "b-rp", 0, "tc-rp", "refund", Map.of(), "fp-refund",
                 ReplayPolicy.NEVER, "ek-rp-0", ToolIntentState.SUCCEEDED, 1, f.generation(),
                 confirmed, "auditor", "checked", T0, ToolOrigin.local(), null);
 
@@ -1645,11 +1645,11 @@ public abstract class StoreContractTests {
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("billing-srv", "refund_payment");
         ToolIntent runningNonSafe = new ToolIntent(
-                runKey, "b-cf", 0, "tc-0", "billing_refund", JsonObject.empty(), "fp-0",
+                runKey, "b-cf", 0, "tc-0", "billing_refund", Map.of(), "fp-0",
                 ReplayPolicy.NEVER, "ek-cf-0", ToolIntentState.PREPARED, 0, 1L,
                 null, null, null, T0, mcpOrigin, null);
         ToolIntent preparedSecond = new ToolIntent(
-                runKey, "b-cf", 1, "tc-1", "billing_notify", JsonObject.empty(), "fp-1",
+                runKey, "b-cf", 1, "tc-1", "billing_notify", Map.of(), "fp-1",
                 ReplayPolicy.NEVER, "ek-cf-1", ToolIntentState.PREPARED, 0, 1L,
                 null, null, null, T0, ToolOrigin.extension("notify-ext"), null);
         CommitResult prep = store.commit(new RunCommit.PrepareToolBatch(
@@ -1784,7 +1784,7 @@ public abstract class StoreContractTests {
         assertEquals(RunState.OUTCOME_UNKNOWN, cancelUnk.state());
 
         ToolIntent resolved0 = new ToolIntent(
-                unkRun, "b-cup", 0, "tc-0", "pay0", JsonObject.empty(), "fp-pay0",
+                unkRun, "b-cup", 0, "tc-0", "pay0", Map.of(), "fp-pay0",
                 ReplayPolicy.NEVER, "ek-cup-0", ToolIntentState.SUCCEEDED, 1, uf.generation(),
                 ToolResult.text("ok0"), "ops", "confirmed", T0.plusSeconds(10), ToolOrigin.local(), null);
         // Trying to leave OUTCOME_UNKNOWN while intent 1 is still OUTCOME_UNKNOWN must fail.
@@ -1800,7 +1800,7 @@ public abstract class StoreContractTests {
                         checkpoint(unkRun, 9L, ExecutionPhase.EXECUTE_TOOLS, null, "b-cup"), List.of())));
         // AUTHORIZE_RETRY under cancellation intent must also fail.
         ToolIntent retry0 = new ToolIntent(
-                unkRun, "b-cup", 0, "tc-0", "pay0", JsonObject.empty(), "fp-pay0",
+                unkRun, "b-cup", 0, "tc-0", "pay0", Map.of(), "fp-pay0",
                 ReplayPolicy.NEVER, "ek-cup-0", ToolIntentState.PREPARED, 1, uf.generation(),
                 null, "ops", "retry", T0.plusSeconds(10), ToolOrigin.local(), null);
         assertThrows(
@@ -1825,7 +1825,7 @@ public abstract class StoreContractTests {
         assertEquals(RunState.OUTCOME_UNKNOWN, resFirst.run().state());
 
         ToolIntent resolved1 = new ToolIntent(
-                unkRun, "b-cup", 1, "tc-1", "pay1", JsonObject.empty(), "fp-pay1",
+                unkRun, "b-cup", 1, "tc-1", "pay1", Map.of(), "fp-pay1",
                 ReplayPolicy.NEVER, "ek-cup-1", ToolIntentState.FAILED, 1, uf.generation(),
                 ToolResult.error("failed1"), "ops", "confirmed fail", T0.plusSeconds(11), ToolOrigin.local(), null);
         CommitResult resSecond = store.commit(new RunCommit.ResolveUnknownOutcome(
@@ -1944,7 +1944,7 @@ public abstract class StoreContractTests {
 
     /** Creates a milestone journal draft with minimal JSON metadata. */
     static JournalEventDraft milestone(String eventType, String entryId) {
-        return new JournalEventDraft(eventType, entryId, JsonObject.builder().put("event", eventType).build());
+        return new JournalEventDraft(eventType, entryId, JsonMaps.of("event", eventType));
     }
 
     /** Computes a lowercase hexadecimal SHA-256 digest. */

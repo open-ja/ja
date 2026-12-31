@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -89,10 +89,8 @@ class FrozenParentProjectionTest {
                 NOW.plusSeconds(3));
         AssistantMessage delegate = assistant(
                 "calling delegate",
-                ToolCall.of("delegate-1", "delegate_subtask", JsonObject.builder()
-                        .put("task", "child")
-                        .build()),
-                ToolCall.of("other-1", "other_tool", JsonObject.empty()));
+                ToolCall.of("delegate-1", "delegate_subtask", JsonMaps.of("task", "child")),
+                ToolCall.of("other-1", "other_tool", Map.of()));
         SessionEntry executing = SessionEntry.message(
                 "e4", "s", "e3", 4, delegate, NOW.plusSeconds(4));
         SessionTree tree = tree(List.of(oldUser, retainedUser, compaction, executing));
@@ -161,7 +159,7 @@ class FrozenParentProjectionTest {
                 NOW.plusSeconds(3));
         AssistantMessage delegate = assistant(
                 "delegating",
-                ToolCall.of("delegate-1", "delegate_subtask", JsonObject.empty()));
+                ToolCall.of("delegate-1", "delegate_subtask", Map.of()));
         SessionEntry executing = SessionEntry.message(
                 "e4", "s", "e3", 4, delegate, NOW.plusSeconds(4));
         SessionTree tree = tree(List.of(oldUser, retainedUser, compaction, executing));
@@ -199,7 +197,7 @@ class FrozenParentProjectionTest {
                 "s",
                 "e1",
                 2,
-                assistant("old call", ToolCall.of("old-1", "old_tool", JsonObject.empty())),
+                assistant("old call", ToolCall.of("old-1", "old_tool", Map.of())),
                 NOW.plusSeconds(2));
         SessionEntry nextTurn = SessionEntry.message(
                 "e3", "s", "e2", 3, UserMessage.text("next turn"), NOW.plusSeconds(3));
@@ -210,7 +208,7 @@ class FrozenParentProjectionTest {
                 4,
                 assistant(
                         "delegate",
-                        ToolCall.of("delegate-1", "delegate_subtask", JsonObject.empty())),
+                        ToolCall.of("delegate-1", "delegate_subtask", Map.of())),
                 NOW.plusSeconds(4));
         SessionTree tree = tree(List.of(e1, oldCall, nextTurn, delegate));
 

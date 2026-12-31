@@ -16,13 +16,13 @@ import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -131,7 +131,7 @@ public final class McpToolAdapter implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -174,7 +174,7 @@ public final class McpToolAdapter implements AgentTool {
 
     /** Invokes the remote client under the captured trace scope and projects bounded metadata. */
     private ToolResult invoke(
-            JsonObject arguments,
+            Map<String, Object> arguments,
             McpRequestContext requestContext,
             TraceContext capturedTrace,
             CancellationToken cancellation) {
@@ -188,7 +188,7 @@ public final class McpToolAdapter implements AgentTool {
                 }
                 throw JaException.internalError("MCP client returned a null tool result", null);
             }
-            JsonObject details = McpCallResult.safeDetails(
+            Map<String, Object> details = McpCallResult.safeDetails(
                     config.id(), descriptor.name(), result.isError(), result.content());
             return ToolResult.of(result.content(), details, result.isError());
         } catch (ToolOutcomeUnknownException error) {

@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +48,7 @@ class CompletionRequestContractTest {
 
         ResponseFormat format = new ResponseFormat(
                 "answer",
-                JsonObject.builder().put("type", "object").build(),
+                JsonMaps.of("type", "object"),
                 true);
         CompletionRequest canonical = new CompletionRequest(
                 ModelRef.mock("model"),
@@ -86,13 +86,12 @@ class CompletionRequestContractTest {
         ToolDefinition tool = new ToolDefinition(
                 "weather",
                 "Gets weather",
-                JsonObject.builder().put("type", "object").build());
+                JsonMaps.of("type", "object"));
         ResponseFormat format = new ResponseFormat(
                 "answer_v1",
-                JsonObject.builder()
-                        .put("type", "object")
-                        .put("additionalProperties", false)
-                        .build(),
+                JsonMaps.of(
+                        "type", "object",
+                        "additionalProperties", false),
                 true);
         List<Message> messages = List.of(
                 UserMessage.text("first"),
@@ -156,10 +155,9 @@ class CompletionRequestContractTest {
     /** Verifies ResponseFormat name and object-root schema validation boundaries. */
     @Test
     void responseFormatValidatesNameAndObjectSchema() {
-        JsonObject objectSchema = JsonObject.builder()
-                .put("type", "object")
-                .put("properties", JsonObject.empty())
-                .build();
+        Map<String, Object> objectSchema = JsonMaps.of(
+                "type", "object",
+                "properties", JsonMaps.empty());
         ResponseFormat format = new ResponseFormat("valid-name_1", objectSchema, true);
         assertEquals("valid-name_1", format.name());
         assertEquals(objectSchema, format.schema());
@@ -175,11 +173,11 @@ class CompletionRequestContractTest {
         assertInvalidArgument(() -> new ResponseFormat(null, objectSchema, true));
         assertInvalidArgument(() -> new ResponseFormat("valid", null, true));
         assertInvalidArgument(() -> new ResponseFormat(
-                "valid", JsonObject.builder().put("properties", JsonObject.empty()).build(), true));
+                "valid", JsonMaps.of("properties", JsonMaps.empty()), true));
         assertInvalidArgument(() -> new ResponseFormat(
-                "valid", JsonObject.builder().put("type", "array").build(), true));
+                "valid", JsonMaps.of("type", "array"), true));
         assertInvalidArgument(() -> new ResponseFormat(
-                "valid", JsonObject.builder().put("type", 1).build(), true));
+                "valid", JsonMaps.of("type", 1), true));
     }
 
     /** Verifies sealed ToolChoice helpers and the named tool non-blank invariant. */

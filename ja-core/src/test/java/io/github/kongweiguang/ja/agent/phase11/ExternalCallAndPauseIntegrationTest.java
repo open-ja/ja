@@ -28,7 +28,6 @@ import io.github.kongweiguang.ja.agent.tool.ReadToolOutputTool;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.Tools;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
@@ -36,6 +35,7 @@ import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -58,7 +58,7 @@ class ExternalCallAndPauseIntegrationTest {
     @Test
     void externalToolWithoutApprovalSuspendsAdoptsOffloadedResultAndCompletes() throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-ext-1", "remote_fetch", JsonObject.empty());
+        provider.enqueueToolCall("call-ext-1", "remote_fetch", Map.of());
         provider.enqueueText("done-ext");
 
         AgentTool externalTool = Tools.external(
@@ -114,7 +114,7 @@ class ExternalCallAndPauseIntegrationTest {
     @Test
     void externalToolWithApprovalOpensApprovalFirstThenExternalCall() throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-ext-app", "remote_deploy", JsonObject.empty());
+        provider.enqueueToolCall("call-ext-app", "remote_deploy", Map.of());
         provider.enqueueText("deployed-ok");
 
         AgentTool externalTool = Tools.external(
@@ -180,7 +180,7 @@ class ExternalCallAndPauseIntegrationTest {
     @Test
     void externalToolCancelledProducesCancelledResultWithoutDanglingCall() throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-ext-cancel", "remote_op", JsonObject.empty());
+        provider.enqueueToolCall("call-ext-cancel", "remote_op", Map.of());
 
         AgentTool externalTool = Tools.external(
                 new ToolDefinition("remote_op", "Remote op", Phase9TestFixtures.openObjectSchema()),
@@ -212,7 +212,7 @@ class ExternalCallAndPauseIntegrationTest {
         Phase9TestFixtures.MutableClock clock =
                 new Phase9TestFixtures.MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-ext-exp", "remote_slow", JsonObject.empty());
+        provider.enqueueToolCall("call-ext-exp", "remote_slow", Map.of());
         provider.enqueueText("handled-expiry");
 
         AgentTool externalTool = Tools.external(
@@ -254,7 +254,7 @@ class ExternalCallAndPauseIntegrationTest {
     @Test
     void pauseYieldsCleanlySkipsAutoRecoveryAndResumesToCompletion() throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-pause-1", "pause_gate", JsonObject.empty());
+        provider.enqueueToolCall("call-pause-1", "pause_gate", Map.of());
         provider.enqueueText("resumed-final");
 
         CountDownLatch enteredTool = new CountDownLatch(1);
@@ -314,8 +314,8 @@ class ExternalCallAndPauseIntegrationTest {
     @Test
     void secondPauseAfterResumeDoesNotAutoResumeFromStaleCommand() throws Exception {
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-p1", "step_tool", JsonObject.empty());
-        provider.enqueueToolCall("call-p2", "step_tool", JsonObject.empty());
+        provider.enqueueToolCall("call-p1", "step_tool", Map.of());
+        provider.enqueueToolCall("call-p2", "step_tool", Map.of());
         provider.enqueueText("all-done");
 
         AtomicInteger stepCount = new AtomicInteger();

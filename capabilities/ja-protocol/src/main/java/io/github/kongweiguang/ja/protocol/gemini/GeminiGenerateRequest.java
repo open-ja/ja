@@ -2,16 +2,11 @@
 package io.github.kongweiguang.ja.protocol.gemini;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -53,7 +48,7 @@ public record GeminiGenerateRequest(
         if (json == null || json.isBlank()) {
             throw JaException.invalidArgument("Request JSON cannot be blank");
         }
-        JsonObject root = parseRequestObject(json, codec);
+        Map<String, Object> root = parseRequestObject(json, codec);
         return fromJson(root);
     }
 
@@ -64,7 +59,7 @@ public record GeminiGenerateRequest(
      * @param root parsed JSON root object
      * @return immutable parsed request
      */
-    public static GeminiGenerateRequest fromJson(JsonObject root) {
+    public static GeminiGenerateRequest fromJson(Map<String, Object> root) {
         Objects.requireNonNull(root, "root");
         List<ContentItem> contents = parseContents(root.get("contents"));
         String systemInstruction = parseSystemInstruction(
@@ -75,7 +70,7 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses raw JSON into an object while normalizing syntax errors as HTTP 400 invalid input. */
-    private static JsonObject parseRequestObject(String json, JsonCodec codec) {
+    private static Map<String, Object> parseRequestObject(String json, JsonCodec codec) {
         try {
             return codec.parseObject(json);
         } catch (JaException error) {
@@ -84,16 +79,13 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses the required {@code contents} array of {@code user} and {@code model} turns. */
-    private static List<ContentItem> parseContents(JsonValue value) {
-        if (!(value instanceof JsonArray array) || array.size() == 0) {
+    private static List<ContentItem> parseContents(Object value) {
+        if (!(value instanceof List<?> array) || array.isEmpty()) {
             throw JaException.invalidArgument("Gemini contents must be a non-empty array");
         }
         List<ContentItem> items = new ArrayList<>(array.size());
-        for (int index = 0; index < array.size(); index++) {
-            JsonValue element = array.get(index);
-            if (!(element instanceof JsonObject contentObj)) {
-                throw JaException.invalidArgument("Gemini content entry must be an object");
-            }
+        for (Object element : array) {
+            Map<String, Object> contentObj = requireObject(element, "content");
             String role = optionalString(contentObj, "role");
             if (role == null || role.isBlank()) {
                 role = "user";
@@ -107,58 +99,54 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses one content entry's ordered {@code parts} array. */
-    private static List<Part> parseParts(JsonValue value) {
-        if (!(value instanceof JsonArray array) || array.size() == 0) {
+    private static List<Part> parseParts(Object value) {
+        if (!(value instanceof List<?> array) || array.isEmpty()) {
             throw JaException.invalidArgument("Gemini content parts must be a non-empty array");
         }
         List<Part> parts = new ArrayList<>(array.size());
-        for (int index = 0; index < array.size(); index++) {
-            JsonValue element = array.get(index);
-            if (!(element instanceof JsonObject partObj)) {
-                throw JaException.invalidArgument("Gemini part entry must be an object");
-            }
-            parts.add(parsePart(partObj));
+        for (Object element : array) {
+            parts.add(parsePart(requireObject(element, "part")));
         }
         return parts;
     }
 
     /** Parses one Gemini part into text, inlineData, fileData, functionCall, or functionResponse. */
-    private static Part parsePart(JsonObject partObj) {
+    private static Part parsePart(Map<String, Object> partObj) {
         String thoughtSignature = optionalString(
                 partObj, "thoughtSignature", "thought_signature");
-        JsonValue inlineData = firstPresent(partObj, "inlineData", "inline_data");
-        if (inlineData != null && !(inlineData instanceof JsonNull)) {
-            JsonObject inlineObj = requireObject(inlineData, "inlineData");
+        Object inlineData = firstPresent(partObj, "inlineData", "inline_data");
+        if (inlineData != null) {
+            Map<String, Object> inlineObj = requireObject(inlineData, "inlineData");
             String mimeType = requireString(inlineObj, "mimeType", "mime_type");
             String data = requireString(inlineObj, "data", "data");
             return new InlineDataPart(mimeType, data);
         }
-        JsonValue fileData = firstPresent(partObj, "fileData", "file_data");
-        if (fileData != null && !(fileData instanceof JsonNull)) {
-            JsonObject fileObj = requireObject(fileData, "fileData");
+        Object fileData = firstPresent(partObj, "fileData", "file_data");
+        if (fileData != null) {
+            Map<String, Object> fileObj = requireObject(fileData, "fileData");
             String mimeType = optionalString(fileObj, "mimeType", "mime_type");
             String fileUri = requireString(fileObj, "fileUri", "file_uri");
             return new FileDataPart(mimeType, fileUri);
         }
-        JsonValue functionCall = firstPresent(partObj, "functionCall", "function_call");
-        if (functionCall != null && !(functionCall instanceof JsonNull)) {
-            JsonObject callObj = requireObject(functionCall, "functionCall");
+        Object functionCall = firstPresent(partObj, "functionCall", "function_call");
+        if (functionCall != null) {
+            Map<String, Object> callObj = requireObject(functionCall, "functionCall");
             String id = optionalString(callObj, "id");
             String name = requireString(callObj, "name", "name");
-            JsonValue argsValue = callObj.get("args");
-            JsonObject args = argsValue == null || argsValue instanceof JsonNull
-                    ? JsonObject.empty()
+            Object argsValue = callObj.get("args");
+            Map<String, Object> args = argsValue == null
+                    ? JsonMaps.empty()
                     : requireObject(argsValue, "functionCall.args");
             return new FunctionCallPart(id, name, args, thoughtSignature);
         }
-        JsonValue functionResponse = firstPresent(partObj, "functionResponse", "function_response");
-        if (functionResponse != null && !(functionResponse instanceof JsonNull)) {
-            JsonObject responseObj = requireObject(functionResponse, "functionResponse");
+        Object functionResponse = firstPresent(partObj, "functionResponse", "function_response");
+        if (functionResponse != null) {
+            Map<String, Object> responseObj = requireObject(functionResponse, "functionResponse");
             String id = optionalString(responseObj, "id");
             String name = requireString(responseObj, "name", "name");
-            JsonValue payloadValue = responseObj.get("response");
-            JsonObject response = payloadValue == null || payloadValue instanceof JsonNull
-                    ? JsonObject.empty()
+            Object payloadValue = responseObj.get("response");
+            Map<String, Object> response = payloadValue == null
+                    ? JsonMaps.empty()
                     : requireObject(payloadValue, "functionResponse.response");
             return new FunctionResponsePart(id, name, response);
         }
@@ -172,26 +160,24 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses optional {@code systemInstruction} from a plain string or {@code {parts:[...]}} object. */
-    private static String parseSystemInstruction(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static String parseSystemInstruction(Object value) {
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
-        if (value instanceof JsonObject object) {
-            JsonValue partsValue = object.get("parts");
-            if (!(partsValue instanceof JsonArray array)) {
+        if (value instanceof Map<?, ?> map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> object = (Map<String, Object>) map;
+            Object partsValue = object.get("parts");
+            if (!(partsValue instanceof List<?> array)) {
                 throw JaException.invalidArgument(
                         "Gemini systemInstruction.parts must be an array");
             }
             List<String> texts = new ArrayList<>();
-            for (int index = 0; index < array.size(); index++) {
-                JsonValue element = array.get(index);
-                if (!(element instanceof JsonObject partObj)) {
-                    throw JaException.invalidArgument(
-                            "Gemini systemInstruction part must be an object");
-                }
+            for (Object element : array) {
+                Map<String, Object> partObj = requireObject(element, "systemInstruction.part");
                 String text = optionalString(partObj, "text");
                 if (text != null && !text.isBlank()) {
                     texts.add(text);
@@ -203,11 +189,11 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses optional {@code generationConfig} parameters and nested {@code thinkingConfig}. */
-    private static GenerationConfig parseGenerationConfig(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static GenerationConfig parseGenerationConfig(Object value) {
+        if (value == null) {
             return null;
         }
-        JsonObject config = requireObject(value, "generationConfig");
+        Map<String, Object> config = requireObject(value, "generationConfig");
         Double temperature = optionalDouble(config, "temperature");
         Integer maxOutputTokens = optionalInt(config, "maxOutputTokens", "max_output_tokens");
         Double topP = optionalDouble(config, "topP", "top_p");
@@ -215,8 +201,8 @@ public record GeminiGenerateRequest(
                 firstPresent(config, "stopSequences", "stop_sequences"));
         String responseMimeType = optionalString(
                 config, "responseMimeType", "response_mime_type");
-        JsonValue schemaValue = firstPresent(config, "responseSchema", "response_schema");
-        JsonObject responseSchema = schemaValue == null || schemaValue instanceof JsonNull
+        Object schemaValue = firstPresent(config, "responseSchema", "response_schema");
+        Map<String, Object> responseSchema = schemaValue == null
                 ? null
                 : requireObject(schemaValue, "responseSchema");
         ThinkingConfig thinkingConfig = parseThinkingConfig(
@@ -232,18 +218,18 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses optional {@code thinkingConfig} block. */
-    private static ThinkingConfig parseThinkingConfig(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static ThinkingConfig parseThinkingConfig(Object value) {
+        if (value == null) {
             return null;
         }
-        JsonObject object = requireObject(value, "thinkingConfig");
+        Map<String, Object> object = requireObject(value, "thinkingConfig");
         Integer budget = optionalInt(object, "thinkingBudget", "thinking_budget");
-        JsonValue includeValue = firstPresent(object, "includeThoughts", "include_thoughts");
+        Object includeValue = firstPresent(object, "includeThoughts", "include_thoughts");
         Boolean includeThoughts;
-        if (includeValue == null || includeValue instanceof JsonNull) {
+        if (includeValue == null) {
             includeThoughts = null;
-        } else if (includeValue instanceof JsonBoolean bool) {
-            includeThoughts = bool.value();
+        } else if (includeValue instanceof Boolean bool) {
+            includeThoughts = bool;
         } else {
             throw JaException.invalidArgument("Gemini field 'includeThoughts' must be a boolean");
         }
@@ -251,43 +237,43 @@ public record GeminiGenerateRequest(
     }
 
     /** Parses optional {@code stopSequences} string array. */
-    private static List<String> parseStopSequences(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    private static List<String> parseStopSequences(Object value) {
+        if (value == null) {
             return List.of();
         }
-        if (!(value instanceof JsonArray array)) {
+        if (!(value instanceof List<?> array)) {
             throw JaException.invalidArgument("Gemini stopSequences must be an array");
         }
         List<String> sequences = new ArrayList<>(array.size());
-        for (int index = 0; index < array.size(); index++) {
-            JsonValue element = array.get(index);
-            if (!(element instanceof JsonString string)) {
+        for (Object element : array) {
+            if (!(element instanceof String string)) {
                 throw JaException.invalidArgument("Gemini stopSequences elements must be strings");
             }
-            sequences.add(string.value());
+            sequences.add(string);
         }
         return sequences;
     }
 
     /** Returns the first present non-null JSON value matching {@code primary} or {@code alias}. */
-    private static JsonValue firstPresent(JsonObject object, String primary, String alias) {
-        JsonValue value = object.get(primary);
-        if (value != null && !(value instanceof JsonNull)) {
+    private static Object firstPresent(Map<String, Object> object, String primary, String alias) {
+        Object value = object.get(primary);
+        if (value != null) {
             return value;
         }
         return object.get(alias);
     }
 
     /** Validates that a JSON value is an object. */
-    private static JsonObject requireObject(JsonValue value, String fieldName) {
-        if (value instanceof JsonObject object) {
-            return object;
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> requireObject(Object value, String fieldName) {
+        if (value instanceof Map<?, ?> object) {
+            return (Map<String, Object>) object;
         }
         throw JaException.invalidArgument("Gemini field '" + fieldName + "' must be an object");
     }
 
     /** Reads a required non-blank string checking primary and alias field names. */
-    private static String requireString(JsonObject object, String primary, String alias) {
+    private static String requireString(Map<String, Object> object, String primary, String alias) {
         String value = optionalString(object, primary, alias);
         if (value == null || value.isBlank()) {
             throw JaException.invalidArgument("Gemini field '" + primary + "' is required");
@@ -296,38 +282,38 @@ public record GeminiGenerateRequest(
     }
 
     /** Reads an optional string field. */
-    private static String optionalString(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    private static String optionalString(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
         throw JaException.invalidArgument("Gemini field '" + key + "' must be a string");
     }
 
     /** Reads an optional string field checking primary and alias keys. */
-    private static String optionalString(JsonObject object, String primary, String alias) {
-        JsonValue value = firstPresent(object, primary, alias);
-        if (value == null || value instanceof JsonNull) {
+    private static String optionalString(Map<String, Object> object, String primary, String alias) {
+        Object value = firstPresent(object, primary, alias);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
         throw JaException.invalidArgument("Gemini field '" + primary + "' must be a string");
     }
 
     /** Reads an optional exact integer checking primary and alias keys. */
-    private static Integer optionalInt(JsonObject object, String primary, String alias) {
-        JsonValue value = firstPresent(object, primary, alias);
-        if (value == null || value instanceof JsonNull) {
+    private static Integer optionalInt(Map<String, Object> object, String primary, String alias) {
+        Object value = firstPresent(object, primary, alias);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonNumber number) {
+        if (value instanceof Number number) {
             try {
-                return number.value().intValueExact();
+                return JsonMaps.toBigDecimal(number).intValueExact();
             } catch (ArithmeticException error) {
                 throw JaException.invalidArgument(
                         "Gemini field '" + primary + "' must be an integer");
@@ -337,30 +323,30 @@ public record GeminiGenerateRequest(
     }
 
     /** Reads an optional finite double field. */
-    private static Double optionalDouble(JsonObject object, String key) {
+    private static Double optionalDouble(Map<String, Object> object, String key) {
         return optionalDouble(object, key, key);
     }
 
     /** Reads an optional finite double field checking primary and alias keys. */
-    private static Double optionalDouble(JsonObject object, String primary, String alias) {
-        JsonValue value = firstPresent(object, primary, alias);
-        if (value == null || value instanceof JsonNull) {
+    private static Double optionalDouble(Map<String, Object> object, String primary, String alias) {
+        Object value = firstPresent(object, primary, alias);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonNumber number) {
-            return number.value().doubleValue();
+        if (value instanceof Number number) {
+            return number.doubleValue();
         }
         throw JaException.invalidArgument("Gemini field '" + primary + "' must be a number");
     }
 
     /** Reads an optional boolean field with a fallback default. */
-    private static boolean optionalBoolean(JsonObject object, String key, boolean defaultValue) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    private static boolean optionalBoolean(Map<String, Object> object, String key, boolean defaultValue) {
+        Object value = object.get(key);
+        if (value == null) {
             return defaultValue;
         }
-        if (value instanceof JsonBoolean bool) {
-            return bool.value();
+        if (value instanceof Boolean bool) {
+            return bool;
         }
         throw JaException.invalidArgument("Gemini field '" + key + "' must be a boolean");
     }
@@ -450,11 +436,11 @@ public record GeminiGenerateRequest(
      * @param thoughtSignature optional opaque replay signature
      */
     public record FunctionCallPart(
-            String id, String name, JsonObject args, String thoughtSignature) implements Part {
+            String id, String name, Map<String, Object> args, String thoughtSignature) implements Part {
         /** Rejects missing function name and defaults null arguments to an empty JSON object. */
         public FunctionCallPart {
             Objects.requireNonNull(name, "name");
-            args = args == null ? JsonObject.empty() : args;
+            args = args == null ? JsonMaps.empty() : JsonMaps.copyObject(args);
         }
     }
 
@@ -466,11 +452,11 @@ public record GeminiGenerateRequest(
      * @param name invoked function name
      * @param response JSON object response payload
      */
-    public record FunctionResponsePart(String id, String name, JsonObject response) implements Part {
+    public record FunctionResponsePart(String id, String name, Map<String, Object> response) implements Part {
         /** Rejects missing function name and defaults null response to an empty JSON object. */
         public FunctionResponsePart {
             Objects.requireNonNull(name, "name");
-            response = response == null ? JsonObject.empty() : response;
+            response = response == null ? JsonMaps.empty() : JsonMaps.copyObject(response);
         }
     }
 
@@ -492,11 +478,12 @@ public record GeminiGenerateRequest(
             Double topP,
             List<String> stopSequences,
             String responseMimeType,
-            JsonObject responseSchema,
+            Map<String, Object> responseSchema,
             ThinkingConfig thinkingConfig) {
         /** Validates numeric bounds and freezes stop sequences defensively. */
         public GenerationConfig {
             stopSequences = stopSequences == null ? List.of() : List.copyOf(stopSequences);
+            responseSchema = responseSchema == null ? null : JsonMaps.copyObject(responseSchema);
             if (temperature != null && (!Double.isFinite(temperature) || temperature < 0.0)) {
                 throw JaException.invalidArgument(
                         "Gemini temperature must be finite and non-negative");

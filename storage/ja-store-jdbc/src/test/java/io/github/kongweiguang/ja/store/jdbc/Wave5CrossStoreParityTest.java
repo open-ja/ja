@@ -43,7 +43,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.math.BigDecimal;
@@ -204,7 +204,7 @@ class Wave5CrossStoreParityTest {
                 "item-approve",
                 0,
                 validIntentId,
-                new ApprovalRequest("tc-0", "refund_order", JsonObject.empty(), "needs approval"),
+                new ApprovalRequest("tc-0", "refund_order", JsonMaps.empty(), "needs approval"),
                 null,
                 ItemState.PENDING,
                 null,
@@ -322,7 +322,7 @@ class Wave5CrossStoreParityTest {
                 0,
                 intentId,
                 new ExternalCallRequest(
-                        "tc-0", "refund_order", JsonObject.empty(), "remote", executionKey, null),
+                        "tc-0", "refund_order", JsonMaps.empty(), "remote", executionKey, null),
                 null,
                 ItemState.PENDING,
                 null,

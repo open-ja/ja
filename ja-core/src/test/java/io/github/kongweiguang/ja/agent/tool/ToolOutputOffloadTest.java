@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -20,6 +20,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -69,10 +70,10 @@ class ToolOutputOffloadTest {
         assertTrue(projectedText.contains("totalBytes=" + utf8Length(original)));
         assertTrue(projectedText.contains("totalLines=1"));
         assertTrue(projectedText.contains("call read_tool_output"));
-        JsonObject offload = ((JsonObject) projected.details()).getObject("offload");
-        String outputId = offload.getString("outputId");
-        assertEquals("BYTE_LIMIT", offload.getString("reason"));
-        assertEquals(utf8Length(original), offload.getInt("totalBytes"));
+        Map<String, Object> offload = JsonMaps.getObject(asMap(projected.details()), "offload");
+        String outputId = JsonMaps.getString(offload, "outputId");
+        assertEquals("BYTE_LIMIT", JsonMaps.getString(offload, "reason"));
+        assertEquals(utf8Length(original), JsonMaps.getInt(offload, "totalBytes"));
 
         Optional<ToolOutputSlice> readBack = store.readLines(ctx.sessionKey(), outputId, 1, 10);
         assertTrue(readBack.isPresent());
@@ -98,8 +99,8 @@ class ToolOutputOffloadTest {
         assertTrue(projected.text().startsWith("row-1\n"));
         assertTrue(projected.text().endsWith("row-50"));
         assertTrue(projected.text().contains("totalLines=50"));
-        JsonObject offload = ((JsonObject) projected.details()).getObject("offload");
-        assertEquals("LINE_LIMIT", offload.getString("reason"));
+        Map<String, Object> offload = JsonMaps.getObject(asMap(projected.details()), "offload");
+        assertEquals("LINE_LIMIT", JsonMaps.getString(offload, "reason"));
     }
 
     /** Verifies simultaneous byte and line overflow reports BYTE_AND_LINE_LIMIT. */
@@ -114,8 +115,8 @@ class ToolOutputOffloadTest {
         ToolResult projected = projector.project(
                 context("t1", "u1", "s1"), tool("log_dump", ToolFlags.defaults()), ToolResult.text(original));
 
-        JsonObject offload = ((JsonObject) projected.details()).getObject("offload");
-        assertEquals("BYTE_AND_LINE_LIMIT", offload.getString("reason"));
+        Map<String, Object> offload = JsonMaps.getObject(asMap(projected.details()), "offload");
+        assertEquals("BYTE_AND_LINE_LIMIT", JsonMaps.getString(offload, "reason"));
     }
 
     /** Verifies non-prunable tools are never offloaded even beyond both thresholds. */
@@ -183,8 +184,8 @@ class ToolOutputOffloadTest {
         assertTrue(projected.text().endsWith("-END"));
         assertTrue(projected.text().contains("[tool output truncated:"));
         assertTrue(utf8Length(projected.text()) <= 512);
-        JsonObject truncation = ((JsonObject) projected.details()).getObject("truncation");
-        assertEquals("BYTE_LIMIT", truncation.getString("reason"));
+        Map<String, Object> truncation = JsonMaps.getObject(asMap(projected.details()), "truncation");
+        assertEquals("BYTE_LIMIT", JsonMaps.getString(truncation, "reason"));
     }
 
     /** Verifies payloads exceeding the in-memory store byte budget fall back cleanly without evicting cache. */
@@ -251,7 +252,7 @@ class ToolOutputOffloadTest {
         SessionKey owner = new SessionKey("tenantA", "userA", "session1");
         StoredToolOutputRef ref = store.save(owner, "r1", "c1", "bash", "secret-token-123");
         ReadToolOutputTool readTool = new ReadToolOutputTool(store);
-        JsonObject args = JsonObject.builder().put("outputId", ref.outputId()).build();
+        Map<String, Object> args = JsonMaps.of("outputId", ref.outputId());
 
         List<ToolCallContext> unauthorized = List.of(
                 context("tenantB", "userA", "session1"),
@@ -394,11 +395,11 @@ class ToolOutputOffloadTest {
         assertFalse(decoded.contains("\uFFFD"));
         assertTrue(encoded.length <= 512);
 
-        JsonObject offload = ((JsonObject) projected.details()).getObject("offload");
-        assertEquals(expectedBytes, offload.getInt("totalBytes"));
-        assertEquals(3, offload.getInt("totalLines"));
+        Map<String, Object> offload = JsonMaps.getObject(asMap(projected.details()), "offload");
+        assertEquals(expectedBytes, JsonMaps.getInt(offload, "totalBytes"));
+        assertEquals(3, JsonMaps.getInt(offload, "totalLines"));
 
-        String outputId = offload.getString("outputId");
+        String outputId = JsonMaps.getString(offload, "outputId");
         ToolOutputSlice stored = store.readLines(ctx.sessionKey(), outputId, 2, 1).orElseThrow();
         assertEquals(line2, stored.content());
         assertEquals(expectedBytes, stored.totalBytes());
@@ -424,45 +425,43 @@ class ToolOutputOffloadTest {
 
         ToolResult capped = readTool.execute(
                 ctx,
-                JsonObject.builder()
-                        .put("outputId", ref.outputId())
-                        .put("startLine", 1)
-                        .put("maxLines", 9999)
-                        .build(),
+                JsonMaps.of(
+                        "outputId", ref.outputId(),
+                        "startLine", 1,
+                        "maxLines", 9999),
                 CancellationToken.none(),
                 ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .join();
         assertFalse(capped.isError());
-        JsonObject readDetails = (JsonObject) capped.details();
-        assertEquals(1, readDetails.getInt("startLine"));
-        assertEquals(ReadToolOutputTool.MAX_LINES_LIMIT, readDetails.getInt("endLine"));
-        assertEquals(Boolean.TRUE, readDetails.getBoolean("truncated"));
+        Map<String, Object> readDetails = asMap(capped.details());
+        assertEquals(1, JsonMaps.getInt(readDetails, "startLine"));
+        assertEquals(ReadToolOutputTool.MAX_LINES_LIMIT, JsonMaps.getInt(readDetails, "endLine"));
+        assertEquals(Boolean.TRUE, JsonMaps.getBoolean(readDetails, "truncated"));
 
         ToolResult searchCapped = readTool.execute(
                 ctx,
-                JsonObject.builder()
-                        .put("outputId", ref.outputId())
-                        .put("query", "ENTRY-")
-                        .put("maxMatches", 9999)
-                        .build(),
+                JsonMaps.of(
+                        "outputId", ref.outputId(),
+                        "query", "ENTRY-",
+                        "maxMatches", 9999),
                 CancellationToken.none(),
                 ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .join();
         assertFalse(searchCapped.isError());
-        JsonObject searchDetails = (JsonObject) searchCapped.details();
-        assertEquals(650, searchDetails.getInt("matchCount"));
-        assertEquals(Boolean.TRUE, searchDetails.getBoolean("truncated"));
-        assertEquals(ReadToolOutputTool.MAX_MATCHES_LIMIT, searchDetails.getInt("endLine"));
+        Map<String, Object> searchDetails = asMap(searchCapped.details());
+        assertEquals(650, JsonMaps.getInt(searchDetails, "matchCount"));
+        assertEquals(Boolean.TRUE, JsonMaps.getBoolean(searchDetails, "truncated"));
+        assertEquals(ReadToolOutputTool.MAX_MATCHES_LIMIT, JsonMaps.getInt(searchDetails, "endLine"));
 
-        assertTrue(readTool.execute(ctx, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+        assertTrue(readTool.execute(ctx, Map.of(), CancellationToken.none(), ToolUpdateSink.noop())
                 .toCompletableFuture()
                 .join()
                 .isError());
         assertTrue(readTool.execute(
                 ctx,
-                JsonObject.builder().put("outputId", ref.outputId()).put("startLine", 0).build(),
+                JsonMaps.of("outputId", ref.outputId(), "startLine", 0),
                 CancellationToken.none(),
                 ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -470,7 +469,7 @@ class ToolOutputOffloadTest {
                 .isError());
         assertTrue(readTool.execute(
                 ctx,
-                JsonObject.builder().put("outputId", ref.outputId()).put("query", "").build(),
+                JsonMaps.of("outputId", ref.outputId(), "query", ""),
                 CancellationToken.none(),
                 ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -510,10 +509,16 @@ class ToolOutputOffloadTest {
         return Tools.define(
                 name,
                 "test tool",
-                JsonObject.builder().put("type", "object").build(),
+                JsonMaps.of("type", "object"),
                 flags,
                 (context, arguments, cancellation, updates) -> CompletableFuture.completedFuture(
                         ToolResult.text("unused")));
+    }
+
+    /** Casts tool result details expected to be a JSON object map. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return (Map<String, Object>) value;
     }
 
     /** Computes exact UTF-8 byte length. */

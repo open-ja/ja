@@ -44,7 +44,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -380,7 +380,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
             AgentTool tool = Tools.define(
                     "dump_log",
                     "dump",
-                    JsonObject.empty(),
+                    JsonMaps.empty(),
                     (context, args, cancel, updates) ->
                             CompletableFuture.completedFuture(ToolResult.text("ok")));
             String oversized = "line1\nline2\nline3\nline4\nline5\n012345678901234567890123456789";

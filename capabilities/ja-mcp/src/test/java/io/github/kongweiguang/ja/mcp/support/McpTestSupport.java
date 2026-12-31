@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.mcp.support;
 
-import io.github.kongweiguang.ja.ai.json.JsonArray;
+import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
-import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.mcp.McpServerConfig;
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import okhttp3.mockwebserver.MockResponse;
@@ -71,10 +70,10 @@ public final class McpTestSupport {
 
     /** Builds a valid initialize result with the requested JSON-RPC id. */
     public static String initializeResult(long id) {
-        return envelope(id, JsonObject.builder()
+        return envelope(id, JsonMaps.builder()
                 .put("protocolVersion", "2025-03-26")
-                .put("capabilities", JsonObject.empty())
-                .put("serverInfo", JsonObject.builder()
+                .put("capabilities", JsonMaps.empty())
+                .put("serverInfo", JsonMaps.builder()
                         .put("name", "mock-server")
                         .put("version", "1.0.0")
                         .build())
@@ -88,12 +87,12 @@ public final class McpTestSupport {
 
     /** Builds a one-tool tools/list page with an optional continuation cursor. */
     public static String toolsPageResult(long id, String toolName, String nextCursor) {
-        JsonObject tool = JsonObject.builder()
+        Map<String, Object> tool = JsonMaps.builder()
                 .put("name", toolName)
                 .put("description", "Echo text through MCP")
                 .put("inputSchema", schema())
                 .build();
-        JsonObject.Builder result = JsonObject.builder().put("tools", JsonArray.of(tool));
+        JsonMaps.Builder result = JsonMaps.builder().put("tools", List.of(tool));
         if (nextCursor != null) {
             result.put("nextCursor", nextCursor);
         }
@@ -107,13 +106,13 @@ public final class McpTestSupport {
 
     /** Builds a tools/call result with an explicit tool-level error flag. */
     public static String callResult(long id, String text, boolean isError) {
-        JsonObject content = JsonObject.builder()
+        Map<String, Object> content = JsonMaps.builder()
                 .put("type", "text")
                 .put("text", text)
                 .build();
-        return envelope(id, JsonObject.builder()
-                .put("content", JsonArray.of(content))
-                .put("structuredContent", JsonObject.builder().put("value", text).build())
+        return envelope(id, JsonMaps.builder()
+                .put("content", List.of(content))
+                .put("structuredContent", JsonMaps.builder().put("value", text).build())
                 .put("isError", isError)
                 .build());
     }
@@ -138,18 +137,18 @@ public final class McpTestSupport {
     }
 
     /** Parses a recorded request body as a domain JSON object. */
-    public static JsonObject requestJson(RecordedRequest request) {
+    public static Map<String, Object> requestJson(RecordedRequest request) {
         return CODEC.parseObject(request.getBody().readUtf8());
     }
 
     /** Returns the permissive object schema used by the echo tool. */
-    public static JsonObject schema() {
-        return JsonObject.builder()
+    public static Map<String, Object> schema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("text", JsonObject.builder().put("type", "string").build())
+                .put("properties", JsonMaps.builder()
+                        .put("text", JsonMaps.builder().put("type", "string").build())
                         .build())
-                .put("required", JsonArray.of(JsonString.of("text")))
+                .put("required", List.of("text"))
                 .put("additionalProperties", false)
                 .build();
     }
@@ -165,8 +164,8 @@ public final class McpTestSupport {
     }
 
     /** Builds a JSON-RPC success envelope around a result object. */
-    public static String envelope(long id, JsonObject result) {
-        return CODEC.toJson(JsonObject.builder()
+    public static String envelope(long id, Map<String, Object> result) {
+        return CODEC.toJson(JsonMaps.builder()
                 .put("jsonrpc", "2.0")
                 .put("id", id)
                 .put("result", result)
@@ -175,13 +174,13 @@ public final class McpTestSupport {
 
     /** Builds a resources/list page with an optional continuation cursor. */
     public static String resourcesPageResult(long id, String uri, String name, String nextCursor) {
-        JsonObject resource = JsonObject.builder()
+        Map<String, Object> resource = JsonMaps.builder()
                 .put("uri", uri)
                 .put("name", name)
                 .put("description", "Sample resource")
                 .put("mimeType", "text/plain")
                 .build();
-        JsonObject.Builder result = JsonObject.builder().put("resources", JsonArray.of(resource));
+        JsonMaps.Builder result = JsonMaps.builder().put("resources", List.of(resource));
         if (nextCursor != null) {
             result.put("nextCursor", nextCursor);
         }
@@ -190,37 +189,37 @@ public final class McpTestSupport {
 
     /** Builds a textual resources/read result. */
     public static String resourceReadTextResult(long id, String uri, String mimeType, String text) {
-        JsonObject content = JsonObject.builder()
+        Map<String, Object> content = JsonMaps.builder()
                 .put("uri", uri)
                 .put("mimeType", mimeType)
                 .put("text", text)
                 .build();
-        return envelope(id, JsonObject.builder().put("contents", JsonArray.of(content)).build());
+        return envelope(id, JsonMaps.builder().put("contents", List.of(content)).build());
     }
 
     /** Builds a binary resources/read result. */
     public static String resourceReadBlobResult(long id, String uri, String mimeType, String blobBase64) {
-        JsonObject content = JsonObject.builder()
+        Map<String, Object> content = JsonMaps.builder()
                 .put("uri", uri)
                 .put("mimeType", mimeType)
                 .put("blob", blobBase64)
                 .build();
-        return envelope(id, JsonObject.builder().put("contents", JsonArray.of(content)).build());
+        return envelope(id, JsonMaps.builder().put("contents", List.of(content)).build());
     }
 
     /** Builds a prompts/list page with an optional continuation cursor. */
     public static String promptsPageResult(long id, String name, String nextCursor) {
-        JsonObject argument = JsonObject.builder()
+        Map<String, Object> argument = JsonMaps.builder()
                 .put("name", "topic")
                 .put("description", "Topic to summarize")
                 .put("required", true)
                 .build();
-        JsonObject prompt = JsonObject.builder()
+        Map<String, Object> prompt = JsonMaps.builder()
                 .put("name", name)
                 .put("description", "Summarize a topic")
-                .put("arguments", JsonArray.of(argument))
+                .put("arguments", List.of(argument))
                 .build();
-        JsonObject.Builder result = JsonObject.builder().put("prompts", JsonArray.of(prompt));
+        JsonMaps.Builder result = JsonMaps.builder().put("prompts", List.of(prompt));
         if (nextCursor != null) {
             result.put("nextCursor", nextCursor);
         }
@@ -229,16 +228,16 @@ public final class McpTestSupport {
 
     /** Builds a prompts/get result containing one user text message. */
     public static String promptGetResult(long id, String description, String text) {
-        JsonObject message = JsonObject.builder()
+        Map<String, Object> message = JsonMaps.builder()
                 .put("role", "user")
-                .put("content", JsonObject.builder()
+                .put("content", JsonMaps.builder()
                         .put("type", "text")
                         .put("text", text)
                         .build())
                 .build();
-        return envelope(id, JsonObject.builder()
+        return envelope(id, JsonMaps.builder()
                 .put("description", description)
-                .put("messages", JsonArray.of(message))
+                .put("messages", List.of(message))
                 .build());
     }
 

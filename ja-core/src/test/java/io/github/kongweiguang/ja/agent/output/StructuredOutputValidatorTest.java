@@ -7,9 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -18,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -40,7 +39,7 @@ class StructuredOutputValidatorTest {
         ValidationOutcome.Valid<Report> valid = valid(first);
         assertEquals(new Report("hello", 3), valid.value());
         assertEquals("{\"count\":3,\"title\":\"hello\"}", valid.canonicalJson());
-        assertEquals("hello", valid.jsonObject().getString("title"));
+        assertEquals("hello", JsonMaps.getString(valid.jsonObject(), "title"));
 
         ValidationOutcome<Report> reordered = validator.validate(
                 contract, "  {\"count\":3,\"title\":\"hello\"}  ");
@@ -49,17 +48,17 @@ class StructuredOutputValidatorTest {
         assertEquals(valid.jsonObject(), second.jsonObject());
     }
 
-    /** Verifies JsonObject contracts bypass DTO binding and return the parsed object directly. */
+    /** Verifies Map contracts bypass DTO binding and return the parsed object directly. */
     @Test
     void jsonObjectContractReturnsParsedObjectAndCanonicalJson() {
-        OutputContract<JsonObject> contract = OutputContracts.json("object", reportSchema());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("object", reportSchema());
 
-        ValidationOutcome<JsonObject> outcome = validator.validate(
+        ValidationOutcome<Map<String, Object>> outcome = validator.validate(
                 contract, "{\"title\":\"hello\",\"count\":3}");
 
-        ValidationOutcome.Valid<JsonObject> valid = valid(outcome);
-        assertEquals("hello", valid.value().getString("title"));
-        assertEquals(3, valid.value().getInt("count"));
+        ValidationOutcome.Valid<Map<String, Object>> valid = valid(outcome);
+        assertEquals("hello", JsonMaps.getString(valid.value(), "title"));
+        assertEquals(3, JsonMaps.getInt(valid.value(), "count"));
         assertEquals("{\"count\":3,\"title\":\"hello\"}", valid.canonicalJson());
     }
 
@@ -154,7 +153,7 @@ class StructuredOutputValidatorTest {
         assertEquals("Additional property is not allowed.", violation.message());
         assertFalse(violation.message().contains("sk-raw-secret-value"));
 
-        JsonObject parsed = decoder.parseStrictObject(raw);
+        Map<String, Object> parsed = decoder.parseStrictObject(raw);
         StructuredOutputParseException decodeError = assertThrows(
                 StructuredOutputParseException.class,
                 () -> decoder.decode(parsed, Report.class));
@@ -176,7 +175,7 @@ class StructuredOutputValidatorTest {
         assertEquals("Value must match the expected JSON type.", schemaViolation.message());
         assertFalse(schemaViolation.message().contains("123"));
 
-        JsonObject coercedObject = decoder.parseStrictObject(
+        Map<String, Object> coercedObject = decoder.parseStrictObject(
                 "{\"title\":\"ok\",\"count\":\"123\"}");
         StructuredOutputParseException coercionError = assertThrows(
                 StructuredOutputParseException.class,
@@ -184,12 +183,12 @@ class StructuredOutputValidatorTest {
         assertEquals("type_mismatch", coercionError.violationCode());
         assertFalse(coercionError.getMessage().contains("123"));
 
-        JsonObject floatObject = decoder.parseStrictObject("{\"title\":\"ok\",\"count\":1.5}");
+        Map<String, Object> floatObject = decoder.parseStrictObject("{\"title\":\"ok\",\"count\":1.5}");
         assertThrows(
                 StructuredOutputParseException.class,
                 () -> decoder.decode(floatObject, Report.class));
 
-        JsonObject nullObject = decoder.parseStrictObject("{\"title\":\"ok\",\"count\":null}");
+        Map<String, Object> nullObject = decoder.parseStrictObject("{\"title\":\"ok\",\"count\":null}");
         StructuredOutputParseException nullError = assertThrows(
                 StructuredOutputParseException.class,
                 () -> decoder.decode(nullObject, Report.class));
@@ -221,11 +220,11 @@ class StructuredOutputValidatorTest {
     /** Verifies schema violations are capped at eight and every message stays bounded. */
     @Test
     void capsSchemaViolationsAtEight() {
-        OutputContract<JsonObject> contract = OutputContracts.json("many", manyRequiredSchema(12));
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("many", manyRequiredSchema(12));
 
-        ValidationOutcome<JsonObject> outcome = validator.validate(contract, "{}");
+        ValidationOutcome<Map<String, Object>> outcome = validator.validate(contract, "{}");
 
-        ValidationOutcome.Invalid<JsonObject> invalid = invalid(outcome);
+        ValidationOutcome.Invalid<Map<String, Object>> invalid = invalid(outcome);
         assertEquals(8, invalid.violations().size());
         for (OutputViolation violation : invalid.violations()) {
             assertFalse(violation.message().isBlank());
@@ -284,32 +283,31 @@ class StructuredOutputValidatorTest {
     }
 
     /** Returns the strict report schema used across validator tests. */
-    private static JsonObject reportSchema() {
-        return JsonObject.builder()
+    private static Map<String, Object> reportSchema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .put("count", JsonObject.builder().put("type", "integer").build())
+                .put("properties", JsonMaps.builder()
+                        .put("title", JsonMaps.of("type", "string"))
+                        .put("count", JsonMaps.of("type", "integer"))
                         .build())
-                .put("required", JsonArray.of(
-                        new JsonString("title"), new JsonString("count")))
+                .put("required", List.of("title", "count"))
                 .put("additionalProperties", false)
                 .build();
     }
 
     /** Builds a closed object schema with the requested number of required string properties. */
-    private static JsonObject manyRequiredSchema(int count) {
-        JsonObject.Builder properties = JsonObject.builder();
-        List<io.github.kongweiguang.ja.ai.json.JsonValue> required = new ArrayList<>();
+    private static Map<String, Object> manyRequiredSchema(int count) {
+        JsonMaps.Builder properties = JsonMaps.builder();
+        List<String> required = new ArrayList<>();
         for (int index = 0; index < count; index++) {
             String name = "field" + index;
-            properties.put(name, JsonObject.builder().put("type", "string").build());
-            required.add(new JsonString(name));
+            properties.put(name, JsonMaps.of("type", "string"));
+            required.add(name);
         }
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties.build())
-                .put("required", JsonArray.of(required))
+                .put("required", required)
                 .put("additionalProperties", false)
                 .build();
     }

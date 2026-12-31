@@ -19,9 +19,7 @@ import io.github.kongweiguang.ja.sandbox.command.CommandResult;
 import io.github.kongweiguang.ja.sandbox.tool.ExecuteCommandTool;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -240,8 +239,8 @@ class DockerCommandExecutorTest {
                     0,
                     CancellationToken.none(),
                     ToolUpdateSink.noop());
-            JsonObject args = JsonObject.builder()
-                    .put("argv", JsonArray.of(JsonValue.of("echo"), JsonValue.of("hi")))
+            Map<String, Object> args = JsonMaps.builder()
+                    .put("argv", List.of("echo", "hi"))
                     .build();
 
             CompletionException error = assertThrows(

@@ -8,8 +8,8 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -93,7 +93,7 @@ public final class ApprovalScenario {
      * Submits typed form values to the first unresolved {@link SuspensionKind#USER_INPUT} item in
      * the run's open suspension batch.
      */
-    public SuspensionBatch submitInput(String runId, JsonObject values, String actor) {
+    public SuspensionBatch submitInput(String runId, Map<String, Object> values, String actor) {
         requireNonBlank(runId, "runId");
         Objects.requireNonNull(values, "values");
         requireNonBlank(actor, "actor");
@@ -120,7 +120,7 @@ public final class ApprovalScenario {
      * Submits typed form values to a specific {@code itemId} inside the run's open suspension batch.
      */
     public SuspensionBatch submitInput(
-            String runId, String itemId, JsonObject values, String actor) {
+            String runId, String itemId, Map<String, Object> values, String actor) {
         requireNonBlank(runId, "runId");
         requireNonBlank(itemId, "itemId");
         Objects.requireNonNull(values, "values");

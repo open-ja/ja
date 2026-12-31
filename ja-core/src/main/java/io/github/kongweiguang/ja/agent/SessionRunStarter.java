@@ -49,7 +49,7 @@ import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints;
 import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.ValidatedAttachment;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
@@ -321,7 +321,7 @@ final class SessionRunStarter {
                 List<JournalEventDraft> drafts = List.of(new JournalEventDraft(
                         "run.started",
                         firstEntryId,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("profileId", profileSnapshot.profileId())
                                 .build()));
                 StartRunCommand command = new StartRunCommand(

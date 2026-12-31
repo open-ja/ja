@@ -43,7 +43,7 @@ import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -289,15 +289,15 @@ class GovernanceAndProfileTest {
         for (int index = 0; index < 5; index++) {
             assertInstanceOf(
                     LoopGuardDecision.Continue.class,
-                    engine.recordCall("ask_user", JsonObject.empty(), false));
+                    engine.recordCall("ask_user", Map.of(), false));
             assertInstanceOf(
                     LoopGuardDecision.Continue.class,
-                    engine.recordCall("wait_subtasks", JsonObject.empty(), false));
+                    engine.recordCall("wait_subtasks", Map.of(), false));
         }
 
         // Key reordering still matches canonical JSON signature -> warn at threshold, terminate next.
-        JsonObject argsA = JsonObject.builder().put("b", 1).put("a", "x").build();
-        JsonObject argsB = JsonObject.builder().put("a", "x").put("b", 1).build();
+        Map<String, Object> argsA = JsonMaps.of("b", 1, "a", "x");
+        Map<String, Object> argsB = JsonMaps.of("a", "x", "b", 1);
         assertInstanceOf(LoopGuardDecision.Continue.class, engine.recordCall("search", argsA, false));
         assertInstanceOf(
                 LoopGuardDecision.WarnAndSelfCorrect.class,

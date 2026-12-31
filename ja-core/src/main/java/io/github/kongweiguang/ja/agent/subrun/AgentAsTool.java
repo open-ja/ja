@@ -13,15 +13,13 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -137,7 +135,7 @@ public final class AgentAsTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -152,29 +150,28 @@ public final class AgentAsTool implements AgentTool {
             return SubRunToolSupport.error(
                     "Invalid " + definition.name() + " arguments: unsupported field '" + unknown + "'");
         }
-        JsonValue taskValue = arguments.get("task");
-        if (!(taskValue instanceof JsonString taskString)) {
+        Object taskValue = arguments.get("task");
+        if (!(taskValue instanceof String task)) {
             return SubRunToolSupport.error(
                     "Invalid " + definition.name() + " arguments: 'task' must be a string");
         }
-        String task = taskString.value();
         if (task.isBlank() || task.length() > MAX_TASK_LENGTH) {
             return SubRunToolSupport.error(
                     "Invalid " + definition.name() + " arguments: 'task' must contain 1 to 20000 characters");
         }
         String backgroundSummary = null;
         if (arguments.containsKey("backgroundSummary")) {
-            JsonValue bgValue = arguments.get("backgroundSummary");
-            if (!(bgValue instanceof JsonString bgString)) {
+            Object bgValue = arguments.get("backgroundSummary");
+            if (!(bgValue instanceof String bgString)) {
                 return SubRunToolSupport.error(
                         "Invalid " + definition.name() + " arguments: 'backgroundSummary' must be a string");
             }
-            if (bgString.value().length() > MAX_BACKGROUND_LENGTH) {
+            if (bgString.length() > MAX_BACKGROUND_LENGTH) {
                 return SubRunToolSupport.error(
                         "Invalid " + definition.name()
                                 + " arguments: 'backgroundSummary' must not exceed 8000 characters");
             }
-            backgroundSummary = bgString.value();
+            backgroundSummary = bgString;
         }
         String finalBackground = backgroundSummary;
         CompletableFuture<ToolResult> future = new CompletableFuture<>();
@@ -269,22 +266,22 @@ public final class AgentAsTool implements AgentTool {
     }
 
     /** Builds the minimal invocation schema accepting a task and optional background summary. */
-    private static JsonObject toolSchema() {
-        JsonObject properties = JsonObject.builder()
-                .put("task", JsonObject.builder()
+    private static Map<String, Object> toolSchema() {
+        Map<String, Object> properties = JsonMaps.builder()
+                .put("task", JsonMaps.builder()
                         .put("type", "string")
                         .put("minLength", 1)
                         .put("maxLength", MAX_TASK_LENGTH)
                         .build())
-                .put("backgroundSummary", JsonObject.builder()
+                .put("backgroundSummary", JsonMaps.builder()
                         .put("type", "string")
                         .put("maxLength", MAX_BACKGROUND_LENGTH)
                         .build())
                 .build();
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
-                .put("required", JsonArray.of(new JsonString("task")))
+                .put("required", List.of("task"))
                 .put("additionalProperties", false)
                 .build();
     }

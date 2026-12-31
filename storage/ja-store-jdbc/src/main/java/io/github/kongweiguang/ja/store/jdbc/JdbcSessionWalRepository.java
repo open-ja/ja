@@ -12,12 +12,8 @@ import io.github.kongweiguang.ja.agent.store.memory.SessionStoreJson;
 import io.github.kongweiguang.ja.agent.store.wal.SessionIndexEntry;
 import io.github.kongweiguang.ja.agent.store.wal.SessionWalRepository;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -358,25 +354,21 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
         if (parentIds == null || parentIds.isEmpty()) {
             return "[]";
         }
-        List<JsonValue> items = new ArrayList<>(parentIds.size());
-        for (String id : parentIds) {
-            items.add(new JsonString(id));
-        }
-        return jsonCodec.toJson(JsonArray.of(items));
+        return jsonCodec.toJson(new ArrayList<>(parentIds));
     }
 
     private Set<String> decodeParentIds(String json) {
         if (json == null || json.isBlank() || "[]".equals(json)) {
             return Set.of();
         }
-        JsonValue parsed = jsonCodec.parse(json);
-        if (!(parsed instanceof JsonArray array) || array.values().isEmpty()) {
+        Object parsed = jsonCodec.parse(json);
+        if (!(parsed instanceof List<?> list) || list.isEmpty()) {
             return Set.of();
         }
         TreeSet<String> result = new TreeSet<>();
-        for (JsonValue item : array.values()) {
-            if (item instanceof JsonString s && !s.value().isBlank()) {
-                result.add(s.value());
+        for (Object item : list) {
+            if (item instanceof String s && !s.isBlank()) {
+                result.add(s);
             }
         }
         return result;
@@ -386,28 +378,28 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
         if (costs == null || costs.isEmpty()) {
             return "{}";
         }
-        JsonObject.Builder builder = JsonObject.builder();
+        Map<String, Object> encoded = LinkedHashMap.newLinkedHashMap(costs.size());
         for (Map.Entry<String, BigDecimal> entry : costs.entrySet()) {
-            builder.put(entry.getKey(), entry.getValue().toPlainString());
+            encoded.put(entry.getKey(), entry.getValue().toPlainString());
         }
-        return jsonCodec.toJson(builder.build());
+        return jsonCodec.toJson(encoded);
     }
 
     private Map<String, BigDecimal> decodeCostMap(String json) {
         if (json == null || json.isBlank() || "{}".equals(json)) {
             return Map.of();
         }
-        JsonObject object = jsonCodec.parseObject(json);
-        if (object.fields().isEmpty()) {
+        Map<String, Object> object = jsonCodec.parseObject(json);
+        if (object.isEmpty()) {
             return Map.of();
         }
         TreeMap<String, BigDecimal> result = new TreeMap<>();
-        for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
-            JsonValue value = entry.getValue();
-            if (value instanceof JsonString s) {
-                result.put(entry.getKey(), new BigDecimal(s.value()));
-            } else if (value instanceof JsonNumber n) {
-                result.put(entry.getKey(), n.value());
+        for (Map.Entry<String, Object> entry : object.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof String s) {
+                result.put(entry.getKey(), new BigDecimal(s));
+            } else if (value instanceof Number n) {
+                result.put(entry.getKey(), JsonMaps.toBigDecimal(n));
             }
         }
         return result;

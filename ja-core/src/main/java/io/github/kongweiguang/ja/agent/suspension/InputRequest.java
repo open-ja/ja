@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.suspension;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -16,13 +17,13 @@ import java.util.Objects;
 public record InputRequest(
         String title,
         String description,
-        JsonObject schema) implements SuspensionRequest {
+        Map<String, Object> schema) implements SuspensionRequest {
     /** Validates the title, bounded optional description, and non-null schema object. */
     public InputRequest {
         title = SuspensionValidation.requireToolField(title, "title");
         description = SuspensionValidation.normalizeOptionalText(
                 description, "description", SuspensionValidation.MAX_DESCRIPTION_LENGTH);
-        Objects.requireNonNull(schema, "schema");
+        schema = JsonMaps.copyObject(Objects.requireNonNull(schema, "schema"));
     }
 
     /** Returns {@link SuspensionKind#USER_INPUT}. */

@@ -13,7 +13,7 @@ import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.util.Set;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import java.net.URI;
@@ -88,7 +88,7 @@ class McpDomainModelTest {
     void callResultTakesDefensiveContentSnapshot() {
         List<ContentBlock> content = new ArrayList<>();
         content.add(TextContent.of("before"));
-        McpCallResult result = new McpCallResult(content, false, JsonObject.empty());
+        McpCallResult result = new McpCallResult(content, false, JsonMaps.empty());
         content.clear();
 
         assertEquals(1, result.content().size());
@@ -121,7 +121,7 @@ class McpDomainModelTest {
 
         List<McpToolDescriptor> mutableTools = new ArrayList<>();
         mutableTools.add(new McpToolDescriptor(
-                "echo", null, JsonObject.empty(), McpToolAnnotations.empty()));
+                "echo", null, JsonMaps.empty(), McpToolAnnotations.empty()));
         McpCatalogSnapshot snapshot = new McpCatalogSnapshot("srv", 1L, mutableTools, Instant.now());
         mutableTools.clear();
         assertEquals(1, snapshot.tools().size());

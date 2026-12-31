@@ -11,14 +11,12 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -84,7 +82,7 @@ public final class DelegateSubtaskTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -101,46 +99,45 @@ public final class DelegateSubtaskTool implements AgentTool {
         }
         String profileId = null;
         if (arguments.containsKey("profileId")) {
-            JsonValue profileValue = arguments.get("profileId");
-            if (!(profileValue instanceof JsonString profileString)
-                    || profileString.value().isBlank()
-                    || profileString.value().length() > MAX_PROFILE_ID_LENGTH) {
+            Object profileValue = arguments.get("profileId");
+            if (!(profileValue instanceof String profileString)
+                    || profileString.isBlank()
+                    || profileString.length() > MAX_PROFILE_ID_LENGTH) {
                 return SubRunToolSupport.error(
                         "Invalid delegate_subtask arguments: 'profileId' must be a non-blank string up to 128 characters");
             }
-            profileId = profileString.value().strip();
+            profileId = profileString.strip();
         }
-        JsonValue taskValue = arguments.get("task");
-        if (!(taskValue instanceof JsonString taskString)) {
+        Object taskValue = arguments.get("task");
+        if (!(taskValue instanceof String task)) {
             return SubRunToolSupport.error(
                     "Invalid delegate_subtask arguments: 'task' must be a string");
         }
-        String task = taskString.value();
         if (task.isBlank() || task.length() > MAX_TASK_LENGTH) {
             return SubRunToolSupport.error(
                     "Invalid delegate_subtask arguments: 'task' must contain 1 to 20000 characters");
         }
         String backgroundSummary = null;
         if (arguments.containsKey("backgroundSummary")) {
-            JsonValue backgroundValue = arguments.get("backgroundSummary");
-            if (!(backgroundValue instanceof JsonString backgroundString)) {
+            Object backgroundValue = arguments.get("backgroundSummary");
+            if (!(backgroundValue instanceof String backgroundString)) {
                 return SubRunToolSupport.error(
                         "Invalid delegate_subtask arguments: 'backgroundSummary' must be a string");
             }
-            if (backgroundString.value().length() > MAX_BACKGROUND_LENGTH) {
+            if (backgroundString.length() > MAX_BACKGROUND_LENGTH) {
                 return SubRunToolSupport.error(
                         "Invalid delegate_subtask arguments: 'backgroundSummary' must not exceed 8000 characters");
             }
-            backgroundSummary = backgroundString.value();
+            backgroundSummary = backgroundString;
         }
         boolean inheritContext = true;
         if (arguments.containsKey("inheritContext")) {
-            JsonValue inheritValue = arguments.get("inheritContext");
-            if (!(inheritValue instanceof JsonBoolean inheritFlag)) {
+            Object inheritValue = arguments.get("inheritContext");
+            if (!(inheritValue instanceof Boolean inheritFlag)) {
                 return SubRunToolSupport.error(
                         "Invalid delegate_subtask arguments: 'inheritContext' must be a boolean");
             }
-            inheritContext = inheritFlag.value();
+            inheritContext = inheritFlag;
         }
         try {
             RunKey parentRun = context.runKey();
@@ -154,7 +151,7 @@ public final class DelegateSubtaskTool implements AgentTool {
             // child lifetime to the parent run's live cancellation token instead.
             ChildRunHandle<String> handle = executor.spawn(
                     parentRun, scope.profile(), scope.depth(), request, CancellationToken.none());
-            JsonObject.Builder payload = JsonObject.builder()
+            JsonMaps.Builder payload = JsonMaps.builder()
                     .put("childSessionId", handle.childRunKey().sessionId())
                     .put("childRunId", handle.childRunKey().runId());
             if (profileId == null) {
@@ -179,30 +176,30 @@ public final class DelegateSubtaskTool implements AgentTool {
     }
 
     /** Builds the frozen model-facing schema excluding tenant, user, and policy overrides. */
-    private static JsonObject delegateSchema() {
-        JsonObject properties = JsonObject.builder()
-                .put("profileId", JsonObject.builder()
+    private static Map<String, Object> delegateSchema() {
+        Map<String, Object> properties = JsonMaps.builder()
+                .put("profileId", JsonMaps.builder()
                         .put("type", "string")
                         .put("minLength", 1)
                         .put("maxLength", MAX_PROFILE_ID_LENGTH)
                         .build())
-                .put("task", JsonObject.builder()
+                .put("task", JsonMaps.builder()
                         .put("type", "string")
                         .put("minLength", 1)
                         .put("maxLength", MAX_TASK_LENGTH)
                         .build())
-                .put("backgroundSummary", JsonObject.builder()
+                .put("backgroundSummary", JsonMaps.builder()
                         .put("type", "string")
                         .put("maxLength", MAX_BACKGROUND_LENGTH)
                         .build())
-                .put("inheritContext", JsonObject.builder()
+                .put("inheritContext", JsonMaps.builder()
                         .put("type", "boolean")
                         .build())
                 .build();
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
-                .put("required", JsonArray.of(new JsonString("task")))
+                .put("required", List.of("task"))
                 .put("additionalProperties", false)
                 .build();
     }

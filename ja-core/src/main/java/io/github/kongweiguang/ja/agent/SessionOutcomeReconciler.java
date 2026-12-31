@@ -32,7 +32,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Duration;
@@ -152,7 +152,7 @@ final class SessionOutcomeReconciler {
         JournalEventDraft resolutionDraft = new JournalEventDraft(
                 "tool.outcome_resolved",
                 checkpoint.expectedTipEntryId(),
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("batchId", request.batchId())
                         .put("callIndex", request.callIndex())
                         .put("toolCallId", target.toolCallId())

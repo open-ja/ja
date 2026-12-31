@@ -14,9 +14,7 @@ import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -24,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -35,27 +34,27 @@ class OutputContractTest {
     /** Verifies factory defaults and immutable wither helpers. */
     @Test
     void factoryAppliesDefaultsAndWithersPreserveContractShape() {
-        OutputContract<JsonObject> contract = OutputContracts.json("order.v1", objectSchema());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("order.v1", objectSchema());
 
         assertEquals("order.v1", contract.id());
-        assertEquals(JsonObject.class, contract.resultType());
+        assertEquals(Map.class, contract.resultType());
         assertEquals(OutputStrategyMode.AUTO, contract.strategy());
         assertEquals(2, contract.maxCorrectionAttempts());
         assertEquals(2, OutputContracts.DEFAULT_MAX_CORRECTION_ATTEMPTS);
         assertEquals(OutputStrategyMode.AUTO, OutputContracts.DEFAULT_STRATEGY);
 
-        OutputContract<JsonObject> nativeContract = contract.withStrategy(
+        OutputContract<Map<String, Object>> nativeContract = contract.withStrategy(
                 OutputStrategyMode.NATIVE_JSON_SCHEMA);
         assertEquals(OutputStrategyMode.NATIVE_JSON_SCHEMA, nativeContract.strategy());
         assertEquals(contract.fingerprint(), nativeContract.fingerprint());
         assertEquals(OutputStrategyMode.AUTO, contract.strategy());
 
-        OutputContract<JsonObject> bounded = contract.withMaxCorrectionAttempts(5);
+        OutputContract<Map<String, Object>> bounded = contract.withMaxCorrectionAttempts(5);
         assertEquals(5, bounded.maxCorrectionAttempts());
         assertEquals(contract.fingerprint(), bounded.fingerprint());
         assertEquals(2, contract.maxCorrectionAttempts());
 
-        OutputContract<JsonObject> explicit = OutputContracts.json(
+        OutputContract<Map<String, Object>> explicit = OutputContracts.json(
                 "order.v1", objectSchema(), OutputStrategyMode.TOOL_FALLBACK, 0);
         assertEquals(OutputStrategyMode.TOOL_FALLBACK, explicit.strategy());
         assertEquals(0, explicit.maxCorrectionAttempts());
@@ -109,17 +108,17 @@ class OutputContractTest {
     /** Verifies root schemas must be object-shaped and strategy/correction bounds are enforced. */
     @Test
     void validatesRootObjectSchemaAndPolicyBounds() {
-        JsonObject stringSchema = JsonObject.builder().put("type", "string").build();
+        Map<String, Object> stringSchema = JsonMaps.of("type", "string");
         JaException rootError = assertThrows(
                 JaException.class, () -> OutputContracts.json("bad_root", stringSchema));
         assertEquals(JaErrorCode.INVALID_ARGUMENT, rootError.errorCode());
 
         assertThrows(JaException.class, () -> OutputContracts.json(
-                "missing_type", JsonObject.builder().build()));
+                "missing_type", Map.of()));
         assertThrows(JaException.class, () -> OutputContracts.json(
-                "array_root", JsonObject.builder().put("type", "array").build()));
+                "array_root", JsonMaps.of("type", "array")));
         assertThrows(JaException.class, () -> OutputContracts.json(
-                "numeric_type", JsonObject.builder().put("type", 1).build()));
+                "numeric_type", JsonMaps.of("type", 1)));
         assertThrows(JaException.class, () -> OutputContracts.json("null_schema", null));
 
         assertEquals(0, OutputContracts.json(
@@ -134,7 +133,7 @@ class OutputContractTest {
                 "high_attempts", objectSchema(), OutputStrategyMode.AUTO, 6));
         assertEquals(JaErrorCode.INVALID_ARGUMENT, tooHigh.errorCode());
 
-        OutputContract<JsonObject> contract = OutputContracts.json("wither_bounds", objectSchema());
+        OutputContract<Map<String, Object>> contract = OutputContracts.json("wither_bounds", objectSchema());
         assertThrows(JaException.class, () -> contract.withMaxCorrectionAttempts(-1));
         assertThrows(JaException.class, () -> contract.withMaxCorrectionAttempts(6));
         assertThrows(JaException.class, () -> contract.withStrategy(null));
@@ -157,32 +156,24 @@ class OutputContractTest {
             assertTrue(error.getMessage().contains("$ref"));
         }
 
-        JsonObject localRef = JsonObject.builder()
-                .put("$ref", "#/$defs/item")
-                .build();
-        JsonObject localSchema = JsonObject.builder()
+        Map<String, Object> localRef = JsonMaps.of("$ref", "#/$defs/item");
+        Map<String, Object> localSchema = JsonMaps.builder()
                 .put("type", "object")
-                .put("$defs", JsonObject.builder()
-                        .put("item", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("properties", JsonObject.builder().put("item", localRef).build())
+                .put("$defs", JsonMaps.of("item", JsonMaps.of("type", "string")))
+                .put("properties", JsonMaps.of("item", localRef))
                 .build();
-        OutputContract<JsonObject> accepted = OutputContracts.json("local_ref", localSchema);
+        OutputContract<Map<String, Object>> accepted = OutputContracts.json("local_ref", localSchema);
         assertEquals("local_ref", accepted.id());
 
-        JsonObject arrayRefSchema = JsonObject.builder()
+        Map<String, Object> arrayRefSchema = JsonMaps.builder()
                 .put("type", "object")
-                .put("allOf", JsonArray.of(JsonObject.builder()
-                        .put("$ref", "https://evil.example/schema.json")
-                        .build()))
+                .put("allOf", List.of(JsonMaps.of("$ref", "https://evil.example/schema.json")))
                 .build();
         assertThrows(JaException.class, () -> OutputContracts.json("array_ref", arrayRefSchema));
 
-        JsonObject nonStringRefSchema = JsonObject.builder()
+        Map<String, Object> nonStringRefSchema = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("item", JsonObject.builder().put("$ref", 42).build())
-                        .build())
+                .put("properties", JsonMaps.of("item", JsonMaps.of("$ref", 42)))
                 .build();
         assertThrows(JaException.class, () -> OutputContracts.json("bad_ref_type", nonStringRefSchema));
     }
@@ -190,16 +181,10 @@ class OutputContractTest {
     /** Verifies fingerprints are deterministic, key-order independent, and follow the documented digest. */
     @Test
     void fingerprintIsDeterministicCanonicalAndSensitiveToShape() throws Exception {
-        JsonObject schemaA = JsonObject.builder()
-                .put("type", "object")
-                .put("title", "demo")
-                .build();
-        JsonObject schemaB = JsonObject.builder()
-                .put("title", "demo")
-                .put("type", "object")
-                .build();
-        OutputContract<JsonObject> first = OutputContracts.of("demo", JsonObject.class, schemaA);
-        OutputContract<JsonObject> reordered = OutputContracts.of("demo", JsonObject.class, schemaB);
+        Map<String, Object> schemaA = JsonMaps.of("type", "object", "title", "demo");
+        Map<String, Object> schemaB = JsonMaps.of("title", "demo", "type", "object");
+        OutputContract<Map<String, Object>> first = OutputContracts.json("demo", schemaA);
+        OutputContract<Map<String, Object>> reordered = OutputContracts.json("demo", schemaB);
 
         String fingerprint = first.fingerprint();
         assertTrue(fingerprint.matches("[0-9a-f]{64}"));
@@ -207,47 +192,44 @@ class OutputContractTest {
         assertEquals(fingerprint, first.withStrategy(OutputStrategyMode.NATIVE_JSON_SCHEMA).fingerprint());
         assertEquals(fingerprint, first.withMaxCorrectionAttempts(4).fingerprint());
 
-        String expectedMaterial = "demo|io.github.kongweiguang.ja.ai.json.JsonObject|"
+        String expectedMaterial = "demo|java.util.Map|"
                 + "{\"title\":\"demo\",\"type\":\"object\"}";
         String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(expectedMaterial.getBytes(StandardCharsets.UTF_8)));
         assertEquals(expected, fingerprint);
 
-        OutputContract<JsonObject> differentId = OutputContracts.of("demo2", JsonObject.class, schemaA);
+        OutputContract<Map<String, Object>> differentId = OutputContracts.json("demo2", schemaA);
         assertNotEquals(fingerprint, differentId.fingerprint());
         OutputContract<String> differentType = OutputContracts.of("demo", String.class, schemaA);
         assertNotEquals(fingerprint, differentType.fingerprint());
-        JsonObject otherSchema = JsonObject.builder()
-                .put("type", "object")
-                .put("title", "other")
-                .build();
-        OutputContract<JsonObject> differentSchema = OutputContracts.of("demo", JsonObject.class, otherSchema);
+        Map<String, Object> otherSchema = JsonMaps.of("type", "object", "title", "other");
+        OutputContract<Map<String, Object>> differentSchema = OutputContracts.json("demo", otherSchema);
         assertNotEquals(fingerprint, differentSchema.fingerprint());
     }
 
     /** Verifies canonical JSON handles nested sorted keys, escapes, arrays, and normalized numbers. */
     @Test
     void fingerprintCanonicalizesNestedJsonValues() {
-        JsonObject nestedA = JsonObject.builder()
+        Map<String, Object> nestedA = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("z", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("z", JsonMaps.builder()
                                 .put("type", "number")
                                 .put("default", 1.0)
                                 .build())
-                        .put("a", JsonObject.builder()
+                        .put("a", JsonMaps.builder()
                                 .put("type", "string")
-                                .put("enum", JsonArray.of(new JsonString("line\nbreak")))
+                                .put("enum", List.of("line\nbreak"))
                                 .build())
                         .build())
                 .build();
-        JsonObject nestedB = JsonObject.builder()
-                .put("properties", JsonObject.builder()
-                        .put("a", JsonObject.builder()
-                                .put("enum", JsonArray.of(new JsonString("line\nbreak")))
+        Map<String, Object> nestedB = JsonMaps.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("a", JsonMaps.builder()
+                                .put("enum", List.of("line\nbreak"))
                                 .put("type", "string")
                                 .build())
-                        .put("z", JsonObject.builder()
+                        .put("z", JsonMaps.builder()
                                 .put("default", 1)
                                 .put("type", "number")
                                 .build())
@@ -255,8 +237,8 @@ class OutputContractTest {
                 .put("type", "object")
                 .build();
         assertEquals(
-                OutputContracts.of("canonical", JsonObject.class, nestedA).fingerprint(),
-                OutputContracts.of("canonical", JsonObject.class, nestedB).fingerprint());
+                OutputContracts.json("canonical", nestedA).fingerprint(),
+                OutputContracts.json("canonical", nestedB).fingerprint());
     }
 
     /** Verifies completed runs require a value and strategy while failed/cancelled runs forbid values. */
@@ -388,28 +370,22 @@ class OutputContractTest {
     }
 
     /** Builds a minimal valid object-root schema. */
-    private static JsonObject objectSchema() {
-        return JsonObject.builder()
+    private static Map<String, Object> objectSchema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("name", JsonObject.builder().put("type", "string").build())
-                        .build())
+                .put("properties", JsonMaps.of("name", JsonMaps.of("type", "string")))
                 .build();
     }
 
     /** Builds an object schema containing a nested reference for recursion checks. */
-    private static JsonObject schemaWithNestedRef(String ref) {
-        JsonObject nested = JsonObject.builder()
+    private static Map<String, Object> schemaWithNestedRef(String ref) {
+        Map<String, Object> nested = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("item", JsonObject.builder()
-                                .put("$ref", ref)
-                                .build())
-                        .build())
+                .put("properties", JsonMaps.of("item", JsonMaps.of("$ref", ref)))
                 .build();
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder().put("child", nested).build())
+                .put("properties", JsonMaps.of("child", nested))
                 .build();
     }
 

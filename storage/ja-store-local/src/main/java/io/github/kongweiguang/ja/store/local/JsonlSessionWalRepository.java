@@ -10,7 +10,6 @@ import io.github.kongweiguang.ja.agent.store.memory.SessionStoreJson;
 import io.github.kongweiguang.ja.agent.store.wal.SessionIndexEntry;
 import io.github.kongweiguang.ja.agent.store.wal.SessionWalRepository;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore.DirectorySyncer;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore.DurabilityMode;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore.LockMode;
@@ -361,7 +360,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             String source = path.toString();
             for (int index = 0; index < nonBlank.size(); index++) {
                 String line = nonBlank.get(index);
-                JsonObject object;
+                Map<String, Object> object;
                 try {
                     object = SessionStoreJson.parseLine(line);
                 } catch (JaException parseError) {

@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.math.BigDecimal;
@@ -14,10 +16,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
- * AIR/BCDE tests for every JSON type, ordering, defensive copies, DTOs, and malformed input.
+ * AIR/BCDE tests for pure-JDK JSON maps/lists, ordering, defensive copies, DTOs, and strict parsing.
  *
  * @author kongweiguang
  */
@@ -27,26 +30,26 @@ class JsonValueCodecTest {
     /** Verifies correct round trips for all types, nesting, exact decimals, and field order. */
     @Test
     void roundTripsEveryTypeWithNestingAndFieldOrder() {
-        JsonObject original = JsonObject.builder()
+        List<Object> array = new ArrayList<>();
+        array.add("x");
+        array.add(Boolean.FALSE);
+        array.add(JsonMaps.builder().put("nested", 9).build());
+        Map<String, Object> original = JsonMaps.builder()
                 .put("string", "hello\n世界")
                 .put("integer", 7)
-                .put("decimal", new JsonNumber(new BigDecimal("1.2300")))
+                .put("decimal", new BigDecimal("1.2300"))
                 .put("boolean", true)
-                .putNull("nothing")
-                .put("array", new JsonArray(List.of(
-                        new JsonString("x"),
-                        JsonBoolean.FALSE,
-                        JsonObject.builder().put("nested", 9).build())))
+                .put("nothing", null)
+                .put("array", array)
                 .build();
 
         String json = codec.toJson(original);
-        JsonObject parsed = codec.parseObject(json);
+        Map<String, Object> parsed = codec.parseObject(json);
 
         assertEquals(original, parsed);
         assertEquals(List.of("string", "integer", "decimal", "boolean", "nothing", "array"),
-                List.copyOf(parsed.fields().keySet()));
-        assertEquals(0, new BigDecimal("1.2300").compareTo(
-                ((JsonNumber) parsed.get("decimal")).value()));
+                List.copyOf(parsed.keySet()));
+        assertEquals(0, new BigDecimal("1.2300").compareTo((BigDecimal) parsed.get("decimal")));
         assertEquals(json, codec.toJson(parsed));
     }
 
@@ -66,8 +69,8 @@ class JsonValueCodecTest {
      */
     @Test
     void strictObjectParsingRejectsDuplicateTrailingAndOversizedArguments() {
-        JsonObject valid = codec.parseStrictObject("{\"a\":1,\"nested\":{\"b\":true}}");
-        assertEquals(1, valid.getInt("a"));
+        Map<String, Object> valid = codec.parseStrictObject("{\"a\":1,\"nested\":{\"b\":true}}");
+        assertEquals(1, JsonMaps.getInt(valid, "a"));
 
         JaException duplicate = assertThrows(
                 JaException.class,
@@ -97,71 +100,117 @@ class JsonValueCodecTest {
                         .errorCode());
     }
 
-    /** Verifies generic DTO serialization and domain subtype deserialization share the SPI. */
+    /** Verifies generic DTO serialization and raw Map deserialization share the minimal SPI. */
     @Test
-    void serializesDtosAndDomainSubtypes() {
+    @SuppressWarnings("unchecked")
+    void serializesDtosAndRawMaps() {
         TestDto dto = new TestDto("ja", 21);
-        TestDto copy = codec.deserialize(codec.serialize(dto), TestDto.class);
-        JsonObject object = codec.deserialize("{\"name\":\"ja\"}", JsonObject.class);
+        TestDto copy = codec.fromJson(codec.toJson(dto), TestDto.class);
+        Map<String, Object> object = codec.fromJson("{\"name\":\"ja\"}", Map.class);
 
         assertEquals(dto, copy);
-        assertEquals("ja", object.getString("name"));
+        assertEquals("ja", JsonMaps.getString(object, "name"));
+        assertEquals("null", codec.toJson(null));
+    }
+
+    /** Verifies custom ObjectMapper formatting such as INDENT_OUTPUT is honored without mutation. */
+    @Test
+    void honorsCustomObjectMapperIndentOutput() {
+        ObjectMapper prettyMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+        JacksonJsonCodec prettyCodec = new JacksonJsonCodec(prettyMapper);
+        assertFalse(prettyCodec.usesDefaultFormatting());
+        assertTrue(codec.usesDefaultFormatting());
+
+        Map<String, Object> payload = JsonMaps.of("a", 1, "b", "two");
+        String pretty = prettyCodec.toJson(payload);
+        assertTrue(pretty.contains("\n"), "Expected indented JSON output: " + pretty);
+        assertEquals(payload, prettyCodec.parseObject(pretty));
+    }
+
+    /** Verifies virtual-thread serialization avoids shared ThreadLocal corruption. */
+    @Test
+    void serializesSafelyOnVirtualThreads() throws Exception {
+        Map<String, Object> payload = JsonMaps.of("thread", "virtual", "value", 42);
+        String expected = codec.toJson(payload);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            threads.add(Thread.startVirtualThread(() -> {
+                try {
+                    for (int j = 0; j < 20; j++) {
+                        assertEquals(expected, codec.toJson(payload));
+                    }
+                } catch (Throwable error) {
+                    failure.compareAndSet(null, error);
+                }
+            }));
+        }
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        assertNull(failure.get());
     }
 
     /** Verifies boundary accessors and that caller mutations cannot alter built values. */
     @Test
     void enforcesDefensiveCopiesAndAccessorBoundaries() {
-        LinkedHashMap<String, JsonValue> fields = new LinkedHashMap<>();
-        fields.put("name", new JsonString("before"));
-        JsonObject object = new JsonObject(fields);
-        fields.put("name", new JsonString("after"));
-        fields.put("later", JsonNull.INSTANCE);
+        LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
+        fields.put("name", "before");
+        Map<String, Object> object = JsonMaps.copyObject(fields);
+        fields.put("name", "after");
+        fields.put("later", null);
 
-        List<JsonValue> values = new ArrayList<>();
-        values.add(new JsonNumber(1));
-        JsonArray array = new JsonArray(values);
+        List<Object> values = new ArrayList<>();
+        values.add(1);
+        List<Object> array = JsonMaps.copyList(values);
         values.clear();
 
-        assertEquals("before", object.getString("name"));
+        assertEquals("before", JsonMaps.getString(object, "name"));
         assertFalse(object.containsKey("later"));
         assertEquals(1, array.size());
-        assertNull(object.getString("missing"));
+        assertEquals(1L, array.get(0));
+        assertNull(JsonMaps.getString(object, "missing"));
         assertTrue(object.containsKey("name"));
         assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
-                JaException.class, () -> object.getInt("name")).errorCode());
+                JaException.class, () -> JsonMaps.getInt(object, "name")).errorCode());
         assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
                 JaException.class,
-                () -> JsonObject.builder().put("n", new JsonNumber(1.5)).build().getInt("n"))
+                () -> JsonMaps.getInt(JsonMaps.of("n", 1.5), "n"))
                 .errorCode());
     }
 
-    /** Verifies toJava converts all sealed JsonValue subtypes into immutable canonical JDK graphs. */
+    /** Verifies canonicalValue normalizes all numeric forms into immutable canonical JDK graphs. */
     @Test
     @SuppressWarnings("unchecked")
-    void convertsAllJsonValueSubtypesToCanonicalJava() {
-        assertNull(JsonNull.INSTANCE.toJava());
-        assertEquals(Boolean.TRUE, JsonBoolean.TRUE.toJava());
-        assertEquals("text", JsonString.of("text").toJava());
-        assertEquals(new BigDecimal("42"), new JsonNumber(new BigDecimal("42.00")).toJava());
-        assertEquals(BigDecimal.ZERO, new JsonNumber(new BigDecimal("-0.00")).toJava());
-        assertEquals(new BigDecimal("100"), new JsonNumber(new BigDecimal("1E+2")).toJava());
+    void canonicalizesAllJsonCompatibleTypes() {
+        assertNull(JsonMaps.canonicalValue(null));
+        assertEquals(Boolean.TRUE, JsonMaps.canonicalValue(Boolean.TRUE));
+        assertEquals("text", JsonMaps.canonicalValue("text"));
+        assertEquals(new BigDecimal("42"), JsonMaps.canonicalNumber(new BigDecimal("42.00")));
+        assertEquals(BigDecimal.ZERO, JsonMaps.canonicalNumber(new BigDecimal("-0.00")));
+        assertEquals(new BigDecimal("100"), JsonMaps.canonicalNumber(new BigDecimal("1E+2")));
 
-        JsonObject object = JsonObject.builder()
-                .put("n", new JsonNumber(new BigDecimal("1.50")))
-                .putNull("empty")
-                .put("arr", JsonArray.of(new JsonNumber(42L), JsonNull.INSTANCE, JsonBoolean.FALSE))
-                .build();
-        Map<String, Object> javaMap = (Map<String, Object>) object.toJava();
-        assertEquals(List.of("n", "empty", "arr"), List.copyOf(javaMap.keySet()));
-        assertEquals(new BigDecimal("1.5"), javaMap.get("n"));
-        assertTrue(javaMap.containsKey("empty"));
-        assertNull(javaMap.get("empty"));
-        List<Object> javaList = (List<Object>) javaMap.get("arr");
+        List<Object> rawList = new ArrayList<>();
+        rawList.add(42L);
+        rawList.add(null);
+        rawList.add(Boolean.FALSE);
+        Map<String, Object> rawObject = new LinkedHashMap<>();
+        rawObject.put("n", new BigDecimal("1.50"));
+        rawObject.put("empty", null);
+        rawObject.put("arr", rawList);
+
+        Map<String, Object> canonical = JsonMaps.canonicalObject(rawObject);
+        assertEquals(List.of("n", "empty", "arr"), List.copyOf(canonical.keySet()));
+        assertEquals(new BigDecimal("1.5"), canonical.get("n"));
+        assertTrue(canonical.containsKey("empty"));
+        assertNull(canonical.get("empty"));
+        List<Object> javaList = (List<Object>) canonical.get("arr");
         assertEquals(new BigDecimal("42"), javaList.get(0));
         assertNull(javaList.get(1));
         assertEquals(Boolean.FALSE, javaList.get(2));
-        assertThrows(UnsupportedOperationException.class, () -> javaMap.put("x", "y"));
+        assertThrows(UnsupportedOperationException.class, () -> canonical.put("x", "y"));
         assertThrows(UnsupportedOperationException.class, () -> javaList.add("x"));
+        assertEquals("{\"arr\":[42,null,false],\"empty\":null,\"n\":1.5}", JsonMaps.canonical(canonical));
     }
 
     /** DTO fixture for generic codec verification. */

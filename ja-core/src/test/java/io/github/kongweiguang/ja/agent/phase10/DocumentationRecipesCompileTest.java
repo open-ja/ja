@@ -34,7 +34,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.provider.MockModelProvider;
@@ -48,6 +48,7 @@ import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
 import io.github.kongweiguang.ja.ai.spi.SseEventListener;
 import io.github.kongweiguang.ja.ai.stream.AssistantMessageEvent;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -113,18 +114,18 @@ class DocumentationRecipesCompileTest {
                 .enqueueToolCall(
                         "c1",
                         "refund_order",
-                        JsonObject.builder().put("orderId", "ORD-1024").build())
+                        JsonMaps.of("orderId", "ORD-1024"))
                 .enqueueText("Refund completed.");
         ToolGuardrail guardrail = (ctx, tool, args) -> {
             if ("refund_order".equals(tool.definition().name())) {
-                return new GuardrailDecision.AskApproval("Manual review required", JsonObject.empty());
+                return new GuardrailDecision.AskApproval("Manual review required", Map.of());
             }
             return new GuardrailDecision.Allow();
         };
         var pingTool = Tools.define(
                 "ping",
                 "Health check",
-                JsonObject.builder().put("type", "object").build(),
+                JsonMaps.of("type", "object"),
                 ToolFlags.builder().readOnly(true).concurrencySafe(true).build(),
                 (ctx, args, cancel, updates) -> CompletableFuture.completedFuture(ToolResult.text("pong")));
 

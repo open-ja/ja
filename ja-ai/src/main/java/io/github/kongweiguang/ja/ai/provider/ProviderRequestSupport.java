@@ -6,14 +6,8 @@ import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.media.BasicAttachmentValidator;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -196,13 +190,13 @@ public final class ProviderRequestSupport {
     }
 
     /** Returns a nullable string field or rejects an upstream type mismatch as C0200. */
-    public static String string(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    public static String string(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
         throw wrongType(key, "string");
     }
@@ -213,31 +207,30 @@ public final class ProviderRequestSupport {
      * <p>Error-event classification uses this helper so numeric gateway codes such as
      * {@code "code": 400} never mask an upstream overflow failure with a {@code PROTOCOL_ERROR}.
      */
-    public static String optionalString(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        return value instanceof JsonString string ? string.value() : null;
+    public static String optionalString(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        return value instanceof String string ? string : null;
     }
 
     /** Returns a boolean field with strict type validation, defaulting absent/null values to false. */
-    public static boolean booleanValue(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    public static boolean booleanValue(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return false;
         }
-        if (value instanceof JsonBoolean jsonBoolean) {
-            return jsonBoolean.value();
+        if (value instanceof Boolean bool) {
+            return bool;
         }
         throw wrongType(key, "boolean");
     }
 
     /** Returns whether a JSON object field is present and not JSON null. */
-    public static boolean present(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        return value != null && !(value instanceof JsonNull);
+    public static boolean present(Map<String, Object> object, String key) {
+        return object.get(key) != null;
     }
 
     /** Returns a long field when present and non-null, otherwise keeping {@code fallback}. */
-    public static long longOrDefault(JsonObject object, String key, long fallback) {
+    public static long longOrDefault(Map<String, Object> object, String key, long fallback) {
         return present(object, key) ? longValue(object, key) : fallback;
     }
 
@@ -264,38 +257,40 @@ public final class ProviderRequestSupport {
     }
 
     /** Returns a nullable object field or rejects an upstream type mismatch. */
-    public static JsonObject object(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> object(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonObject nested) {
-            return nested;
+        if (value instanceof Map<?, ?> nested) {
+            return (Map<String, Object>) nested;
         }
         throw wrongType(key, "object");
     }
 
     /** Returns a nullable array field or rejects an upstream type mismatch. */
-    public static JsonArray array(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    @SuppressWarnings("unchecked")
+    public static List<Object> array(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonArray array) {
-            return array;
+        if (value instanceof List<?> array) {
+            return (List<Object>) array;
         }
         throw wrongType(key, "array");
     }
 
     /** Returns a long field, defaulting absent and JSON null values to zero. */
-    public static long longValue(JsonObject object, String key) {
-        JsonValue value = object.get(key);
-        if (value == null || value instanceof JsonNull) {
+    public static long longValue(Map<String, Object> object, String key) {
+        Object value = object.get(key);
+        if (value == null) {
             return 0L;
         }
-        if (value instanceof JsonNumber number) {
+        if (value instanceof Number number) {
             try {
-                return number.value().longValueExact();
+                return JsonMaps.toBigDecimal(number).longValueExact();
             } catch (ArithmeticException error) {
                 throw new JaException(
                         io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
@@ -310,10 +305,11 @@ public final class ProviderRequestSupport {
     }
 
     /** Returns an array element as an object with strict type checking. */
-    public static JsonObject objectAt(JsonArray array, int index) {
-        JsonValue value = array.get(index);
-        if (value instanceof JsonObject object) {
-            return object;
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> objectAt(List<Object> array, int index) {
+        Object value = array.get(index);
+        if (value instanceof Map<?, ?> object) {
+            return (Map<String, Object>) object;
         }
         throw wrongType("[" + index + "]", "object");
     }
@@ -525,7 +521,7 @@ public final class ProviderRequestSupport {
      * {@code top_p} continue to merge normally.
      */
     public static void applyExtraBody(
-            JsonObject.Builder builder,
+            JsonMaps.Builder builder,
             CompatibilityProfile compatibility,
             JsonCodec codec) {
         applyExtraBody(builder, compatibility, codec, Set.of());
@@ -535,19 +531,19 @@ public final class ProviderRequestSupport {
      * Merges vendor body extensions last while protecting both shared and protocol-specific fields.
      */
     public static void applyExtraBody(
-            JsonObject.Builder builder,
+            JsonMaps.Builder builder,
             CompatibilityProfile compatibility,
             JsonCodec codec,
             Set<String> extraProtectedFields) {
         if (compatibility.extraBodyParams().isEmpty()) {
             return;
         }
-        JsonObject current = builder.build();
+        Map<String, Object> current = builder.build();
         compatibility.extraBodyParams().forEach((key, value) -> {
             if (PROTECTED_PROTOCOL_FIELDS.contains(key) || extraProtectedFields.contains(key)) {
                 throw protectedBodyConflict(key);
             }
-            JsonValue converted = jsonValue(value, codec);
+            Object converted = jsonValue(value, codec);
             if ("text".equals(key)
                     && (containsFormat(converted) || hasNestedField(current, "text", "format"))) {
                 throw protectedBodyConflict("text.format");
@@ -568,25 +564,22 @@ public final class ProviderRequestSupport {
     }
 
     /** Returns whether an extension value carries a nested protected format field. */
-    private static boolean containsFormat(JsonValue value) {
-        return value instanceof JsonObject object && object.containsKey("format");
+    private static boolean containsFormat(Object value) {
+        return value instanceof Map<?, ?> object && object.containsKey("format");
     }
 
     /** Returns whether the framework already populated a nested protected field. */
-    private static boolean hasNestedField(JsonObject object, String parent, String child) {
-        JsonValue value = object.get(parent);
-        return value instanceof JsonObject nested && nested.containsKey(child);
+    private static boolean hasNestedField(Map<String, Object> object, String parent, String child) {
+        Object value = object.get(parent);
+        return value instanceof Map<?, ?> nested && nested.containsKey(child);
     }
 
-    /** Converts an extension value through the codec SPI while preserving domain JSON values. */
-    public static JsonValue jsonValue(Object value, JsonCodec codec) {
+    /** Converts an extension value through the codec SPI into pure JDK JSON values. */
+    public static Object jsonValue(Object value, JsonCodec codec) {
         if (value == null) {
-            return JsonNull.INSTANCE;
+            return null;
         }
-        if (value instanceof JsonValue jsonValue) {
-            return jsonValue;
-        }
-        return codec.deserialize(codec.serialize(value), JsonValue.class);
+        return codec.parse(codec.toJson(value));
     }
 
     /**
@@ -611,7 +604,7 @@ public final class ProviderRequestSupport {
      * <p>Provider assembly must never canonicalize or re-serialize raw arguments through the
      * lenient mapper first, because duplicate keys and trailing tokens would be silently erased.
      */
-    public static JsonObject parseToolArguments(String rawArguments, JsonCodec codec) {
+    public static Map<String, Object> parseToolArguments(String rawArguments, JsonCodec codec) {
         String raw = rawArguments == null ? "" : rawArguments;
         return codec.parseStrictObject(raw);
     }

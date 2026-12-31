@@ -28,7 +28,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.EventStream;
@@ -36,6 +36,7 @@ import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -64,8 +65,8 @@ class AgentSseBridgeTest {
     @Test
     void replaysJournalAndFollowsLiveEvents() throws Exception {
         RecordingJournal journal = new RecordingJournal();
-        journal.append("run.started", JsonObject.builder().put("profileId", "default").build());
-        journal.append("turn.started", JsonObject.builder().put("turnIndex", 0).build());
+        journal.append("run.started", JsonMaps.builder().put("profileId", "default").build());
+        journal.append("turn.started", JsonMaps.builder().put("turnIndex", 0).build());
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
         EventDelivery delivery = delivery(journal, live, 64);
 
@@ -110,7 +111,7 @@ class AgentSseBridgeTest {
     @Test
     void emitsStreamGapOnEpochChangeAndAheadCursor() throws Exception {
         RecordingJournal journal = new RecordingJournal();
-        journal.append("run.started", JsonObject.empty());
+        journal.append("run.started", JsonMaps.empty());
         InMemoryLiveEventChannel live = new InMemoryLiveEventChannel();
         EventDelivery delivery = delivery(journal, live, 64);
 
@@ -188,7 +189,7 @@ class AgentSseBridgeTest {
             RecordingEmitter emitter = (RecordingEmitter) bridge.bridge(
                     RUN_KEY, DeliveryCursor.START, Duration.ofSeconds(5L));
 
-            JsonObject args = JsonObject.builder()
+            Map<String, Object> args = JsonMaps.builder()
                     .put("orderId", "ORD-1")
                     .put("apiKey", "sk-top-secret-123")
                     .build();
@@ -199,7 +200,7 @@ class AgentSseBridgeTest {
                     null,
                     new AgentEvent.ToolExecutionStart(RUN_KEY, "c1", "refund", "exec-1", 0, args)));
 
-            JsonObject details = JsonObject.builder()
+            Map<String, Object> details = JsonMaps.builder()
                     .put("authorizationHeader", "Bearer sk-detail-secret")
                     .build();
             live.publish(RUN_KEY, new LiveRunEvent(
@@ -609,7 +610,7 @@ class AgentSseBridgeTest {
     private static final class RecordingJournal implements RunEventJournal {
         private final List<JournalEvent> events = new CopyOnWriteArrayList<>();
 
-        void append(String eventType, JsonObject payload) {
+        void append(String eventType, Map<String, Object> payload) {
             events.add(new JournalEvent(RUN_KEY, events.size() + 1L, eventType, null, payload, NOW));
         }
 

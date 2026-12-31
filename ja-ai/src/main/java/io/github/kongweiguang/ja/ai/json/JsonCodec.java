@@ -1,33 +1,29 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.ai.json;
 
+import java.util.Map;
+
 /**
- * JSON codec port keeping Jackson-specific types outside the domain and provider contracts.
+ * Minimal pure-JDK JSON codec SPI keeping Jackson-specific types outside domain contracts.
  *
  * @author kongweiguang
  */
 public interface JsonCodec {
-    /** Serializes a domain JSON value. */
-    String toJson(JsonValue value);
+    /** Serializes a JSON-compatible value ({@code Map}, {@code List}, scalar, {@code null}, or DTO). */
+    String toJson(Object value);
 
-    /** Parses any JSON value and rejects malformed input with {@code JaException}. */
-    JsonValue parse(String json);
+    /** Parses any JSON value into pure JDK types ({@code Map}, {@code List}, {@code String}, {@code Long}/{@code BigDecimal}, {@code Boolean}, {@code null}). */
+    Object parse(String json);
 
-    /** Parses an object and rejects valid JSON of another root type. */
-    JsonObject parseObject(String json);
+    /** Parses a JSON object root and rejects non-object roots with {@code JaException}. */
+    Map<String, Object> parseObject(String json);
 
     /**
-     * Parses a tool-argument object with strict duplicate-key and trailing-token rejection.
-     *
-     * <p>This is a mandatory codec contract rather than a convenience default: every
-     * implementation must reject duplicate keys and trailing tokens at the first raw JSON boundary
-     * so no provider adapter can silently downgrade strict parsing to {@link #parseObject(String)}.
+     * Parses a tool-argument JSON object with strict duplicate-key, trailing-token, and parser
+     * size/depth rejection at the first raw JSON boundary.
      */
-    JsonObject parseStrictObject(String json);
+    Map<String, Object> parseStrictObject(String json);
 
-    /** Serializes an arbitrary DTO through the configured infrastructure codec. */
-    <T> String serialize(T value);
-
-    /** Deserializes a DTO or a domain {@link JsonValue} subtype. */
-    <T> T deserialize(String json, Class<T> type);
+    /** Deserializes a DTO or concrete Java type from JSON text. */
+    <T> T fromJson(String json, Class<T> type);
 }

@@ -49,9 +49,7 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -73,6 +71,7 @@ import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -135,7 +134,7 @@ class Phase10SubRunSuspensionEventsTest {
                 String childRunId = extractFieldFromLatestToolResult(request, "childRunId");
                 if (childRunId == null) {
                     int iter = iterationCounter.incrementAndGet();
-                    JsonObject delegateArgs = JsonObject.builder()
+                    Map<String, Object> delegateArgs = JsonMaps.builder()
                             .put("profileId", "reviewer")
                             .put("task", "review-" + iter)
                             .put("inheritContext", false)
@@ -145,8 +144,8 @@ class Phase10SubRunSuspensionEventsTest {
                 }
                 String outcomes = extractFieldFromLatestToolResult(request, "outcomes");
                 if (outcomes == null) {
-                    JsonObject waitArgs = JsonObject.builder()
-                            .put("childRunIds", JsonArray.of(JsonString.of(childRunId)))
+                    Map<String, Object> waitArgs = JsonMaps.builder()
+                            .put("childRunIds", List.of(childRunId))
                             .put("requireAll", true)
                             .put("timeoutSeconds", 10)
                             .build();
@@ -235,7 +234,7 @@ class Phase10SubRunSuspensionEventsTest {
                 }
                 String childRunId = extractFieldFromLatestToolResult(request, "childRunId");
                 if (childRunId == null) {
-                    JsonObject delegateArgs = JsonObject.builder()
+                    Map<String, Object> delegateArgs = JsonMaps.builder()
                             .put("profileId", "worker")
                             .put("task", "long-task")
                             .put("inheritContext", false)
@@ -243,8 +242,8 @@ class Phase10SubRunSuspensionEventsTest {
                     return assistantToolCall(
                             request.model(), "del-cancel", DelegateSubtaskTool.TOOL_NAME, delegateArgs, safeSink);
                 }
-                JsonObject waitArgs = JsonObject.builder()
-                        .put("childRunIds", JsonArray.of(JsonString.of(childRunId)))
+                Map<String, Object> waitArgs = JsonMaps.builder()
+                        .put("childRunIds", List.of(childRunId))
                         .put("requireAll", true)
                         .put("timeoutSeconds", 60)
                         .build();
@@ -350,7 +349,7 @@ class Phase10SubRunSuspensionEventsTest {
                     "item-1",
                     0,
                     null,
-                    new ApprovalRequest("tc-1", "read_order", JsonObject.empty(), "check"),
+                    new ApprovalRequest("tc-1", "read_order", Map.of(), "check"),
                     now.plusSeconds(60L),
                     io.github.kongweiguang.ja.agent.suspension.ItemState.ANSWERED,
                     new ApprovalAnswer(true, "ok"),
@@ -439,7 +438,7 @@ class Phase10SubRunSuspensionEventsTest {
                             request.model(),
                             "del-fast",
                             DelegateSubtaskTool.TOOL_NAME,
-                            JsonObject.builder()
+                            JsonMaps.builder()
                                     .put("profileId", "fast")
                                     .put("task", "instant")
                                     .put("inheritContext", false)
@@ -451,8 +450,8 @@ class Phase10SubRunSuspensionEventsTest {
                             request.model(),
                             "wait-fast",
                             WaitSubtasksTool.TOOL_NAME,
-                            JsonObject.builder()
-                                    .put("childRunIds", JsonArray.of(JsonString.of(childRunId)))
+                            JsonMaps.builder()
+                                    .put("childRunIds", List.of(childRunId))
                                     .put("requireAll", true)
                                     .put("timeoutSeconds", 10)
                                     .build(),
@@ -504,9 +503,9 @@ class Phase10SubRunSuspensionEventsTest {
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text("ok")));
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c1", "risky_op", JsonObject.empty())
+                .enqueueToolCall("c1", "risky_op", Map.of())
                 .enqueueText("done")
-                .enqueueToolCall("c2", "risky_op", JsonObject.empty())
+                .enqueueToolCall("c2", "risky_op", Map.of())
                 .enqueueText("after-expiry");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -631,7 +630,7 @@ class Phase10SubRunSuspensionEventsTest {
                 });
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("charge-1", "charge_card", JsonObject.empty())
+                .enqueueToolCall("charge-1", "charge_card", Map.of())
                 .enqueueText("after-resolve");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -758,7 +757,7 @@ class Phase10SubRunSuspensionEventsTest {
 
     /** Emits a single tool-call assistant message. */
     private static EventStream<AssistantMessageEvent, AssistantMessage> assistantToolCall(
-            ModelRef model, String id, String name, JsonObject arguments, ModelEventSink sink) {
+            ModelRef model, String id, String name, Map<String, Object> arguments, ModelEventSink sink) {
         return Phase9TestFixtures.ScriptedProvider.emitAssistant(
                 assistantMessage(List.of(ToolCall.of(id, name, arguments)), StopReason.TOOL_USE, model),
                 List.of(),

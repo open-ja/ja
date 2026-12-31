@@ -32,7 +32,7 @@ import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -110,7 +111,7 @@ final class RunSegmentContext {
     OutputStrategyMode selectedOutputStrategy;
     List<OutputViolation> pendingOutputViolations = List.of();
     Object validatedStructuredValue;
-    JsonObject validatedStructuredJson;
+    Map<String, Object> validatedStructuredJson;
     RunState terminalState;
     JaException terminalFailure;
     String terminationReason;
@@ -254,7 +255,7 @@ final class RunSegmentContext {
                     ? List.of(RunCommitSupport.milestoneDraft(
                             "run.resumed",
                             null,
-                            JsonObject.builder()
+                            JsonMaps.builder()
                                     .put("profileId", checkpoint.profile().profileId())
                                     .put("turnIndex", checkpoint.turnIndex())
                                     .build()))

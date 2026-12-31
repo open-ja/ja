@@ -10,18 +10,14 @@ import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -85,7 +81,7 @@ public final class WaitSubtasksTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -100,8 +96,8 @@ public final class WaitSubtasksTool implements AgentTool {
             return SubRunToolSupport.error(
                     "Invalid wait_subtasks arguments: unsupported field '" + unknown + "'");
         }
-        JsonValue idsValue = arguments.get("childRunIds");
-        if (!(idsValue instanceof JsonArray idsArray) || idsArray.size() == 0) {
+        Object idsValue = arguments.get("childRunIds");
+        if (!(idsValue instanceof List<?> idsArray) || idsArray.isEmpty()) {
             return SubRunToolSupport.error(
                     "Invalid wait_subtasks arguments: 'childRunIds' must be a non-empty array of strings");
         }
@@ -110,31 +106,31 @@ public final class WaitSubtasksTool implements AgentTool {
                     "Invalid wait_subtasks arguments: 'childRunIds' cannot exceed " + MAX_CHILD_IDS);
         }
         LinkedHashSet<String> childRunIds = new LinkedHashSet<>();
-        for (JsonValue element : idsArray.values()) {
-            if (!(element instanceof JsonString idString) || idString.value().isBlank()) {
+        for (Object element : idsArray) {
+            if (!(element instanceof String idString) || idString.isBlank()) {
                 return SubRunToolSupport.error(
                         "Invalid wait_subtasks arguments: every entry in 'childRunIds' must be a non-blank string");
             }
-            childRunIds.add(idString.value());
+            childRunIds.add(idString);
         }
         boolean requireAll = true;
         if (arguments.containsKey("requireAll")) {
-            JsonValue requireAllValue = arguments.get("requireAll");
-            if (!(requireAllValue instanceof JsonBoolean flag)) {
+            Object requireAllValue = arguments.get("requireAll");
+            if (!(requireAllValue instanceof Boolean flag)) {
                 return SubRunToolSupport.error(
                         "Invalid wait_subtasks arguments: 'requireAll' must be a boolean");
             }
-            requireAll = flag.value();
+            requireAll = flag;
         }
         int timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
         if (arguments.containsKey("timeoutSeconds")) {
-            JsonValue timeoutValue = arguments.get("timeoutSeconds");
-            if (!(timeoutValue instanceof JsonNumber number)) {
+            Object timeoutValue = arguments.get("timeoutSeconds");
+            if (!(timeoutValue instanceof Number number)) {
                 return SubRunToolSupport.error(
                         "Invalid wait_subtasks arguments: 'timeoutSeconds' must be an integer");
             }
             try {
-                timeoutSeconds = number.intValueExact();
+                timeoutSeconds = JsonMaps.toBigDecimal(number).intValueExact();
             } catch (ArithmeticException overflow) {
                 return SubRunToolSupport.error(
                         "Invalid wait_subtasks arguments: 'timeoutSeconds' must be an exact integer");
@@ -159,7 +155,7 @@ public final class WaitSubtasksTool implements AgentTool {
             }
             ChildWaitResult result = executor.waitForChildren(
                     parentRun, childKeys, requireAll, Duration.ofSeconds(timeoutSeconds), effectiveCancel);
-            JsonObject payload = SubRunToolSupport.encodeChildWaitResult(result);
+            Map<String, Object> payload = SubRunToolSupport.encodeChildWaitResult(result);
             return SubRunToolSupport.text(SubRunToolSupport.json(payload));
         } catch (RuntimeException error) {
             return SubRunToolSupport.error(
@@ -168,30 +164,30 @@ public final class WaitSubtasksTool implements AgentTool {
     }
 
     /** Builds the bounded wait schema matching the frozen tool contract. */
-    private static JsonObject waitSchema() {
-        JsonObject properties = JsonObject.builder()
-                .put("childRunIds", JsonObject.builder()
+    private static Map<String, Object> waitSchema() {
+        Map<String, Object> properties = JsonMaps.builder()
+                .put("childRunIds", JsonMaps.builder()
                         .put("type", "array")
-                        .put("items", JsonObject.builder()
+                        .put("items", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("minLength", 1)
                                 .build())
                         .put("minItems", 1)
                         .put("maxItems", MAX_CHILD_IDS)
                         .build())
-                .put("requireAll", JsonObject.builder()
+                .put("requireAll", JsonMaps.builder()
                         .put("type", "boolean")
                         .build())
-                .put("timeoutSeconds", JsonObject.builder()
+                .put("timeoutSeconds", JsonMaps.builder()
                         .put("type", "integer")
                         .put("minimum", 0)
                         .put("maximum", MAX_TIMEOUT_SECONDS)
                         .build())
                 .build();
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
-                .put("required", JsonArray.of(new JsonString("childRunIds")))
+                .put("required", List.of("childRunIds"))
                 .put("additionalProperties", false)
                 .build();
     }

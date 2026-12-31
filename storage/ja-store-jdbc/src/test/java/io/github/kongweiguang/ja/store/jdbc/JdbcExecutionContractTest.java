@@ -51,7 +51,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.time.Clock;
 import java.time.Instant;
@@ -95,12 +95,12 @@ class JdbcExecutionContractTest {
         ToolOrigin extOrigin = ToolOrigin.extension("audit-ext");
         ToolIntent inFlight = new ToolIntent(
                 runKey, "b-1", 0, "tc-0", "refund_charge",
-                JsonObject.builder().put("id", "c-0").build(), "fp-0", ReplayPolicy.NEVER,
+                JsonMaps.builder().put("id", "c-0").build(), "fp-0", ReplayPolicy.NEVER,
                 "ek-0", ToolIntentState.PREPARED, 0, fence.generation(), null, null, null, T0,
                 mcpOrigin, null);
         ToolIntent notStarted = new ToolIntent(
                 runKey, "b-1", 1, "tc-1", "audit_note",
-                JsonObject.builder().put("id", "c-1").build(), "fp-1", ReplayPolicy.SAFE,
+                JsonMaps.builder().put("id", "c-1").build(), "fp-1", ReplayPolicy.SAFE,
                 "ek-1", ToolIntentState.PREPARED, 0, fence.generation(), null, null, null, T0,
                 extOrigin, null);
         RunCheckpoint cpPrep = JdbcV1TestFixtures.checkpoint(
@@ -241,7 +241,7 @@ class JdbcExecutionContractTest {
                 ToolIntentState.PREPARED, 0, live.generation(), null, T0);
         SuspensionItem item = new SuspensionItem(
                 "item-susp", 0, suspIntent.intentId(),
-                new ApprovalRequest("tc-s", "refund_order", JsonObject.empty(), "approve"),
+                new ApprovalRequest("tc-s", "refund_order", JsonMaps.empty(), "approve"),
                 T0.plusSeconds(300), ItemState.PENDING, null, null, null, null);
         SuspensionBatch batch = new SuspensionBatch(
                 "b-susp", suspRun, 0L, SuspensionState.OPEN, List.of(item), T0, null);
@@ -285,11 +285,11 @@ class JdbcExecutionContractTest {
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("erp", "post_ledger");
         ToolIntent i0 = new ToolIntent(
-                runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0",
+                runKey, "b-mu", 0, "tc-0", "post_ledger", JsonMaps.empty(), "fp-0",
                 ReplayPolicy.NEVER, "ek-mu-0", ToolIntentState.PREPARED, 0, fence.generation(),
                 null, null, null, T0, mcpOrigin, null);
         ToolIntent i1 = new ToolIntent(
-                runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
+                runKey, "b-mu", 1, "tc-1", "post_ledger", JsonMaps.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.PREPARED, 0, fence.generation(),
                 null, null, null, T0, mcpOrigin, null);
         RunCheckpoint cpPrep = JdbcV1TestFixtures.checkpoint(
@@ -322,7 +322,7 @@ class JdbcExecutionContractTest {
 
         ToolResult ok = JdbcV1TestFixtures.toolResult("confirmed", false);
         ToolIntent resolved0 = new ToolIntent(
-                runKey, "b-mu", 0, "tc-0", "post_ledger", JsonObject.empty(), "fp-0",
+                runKey, "b-mu", 0, "tc-0", "post_ledger", JsonMaps.empty(), "fp-0",
                 ReplayPolicy.NEVER, "ek-mu-0", ToolIntentState.SUCCEEDED, 1, fence.generation(),
                 ok, "ops", "checked ledger", T0, mcpOrigin, null);
         OutcomeResolutionRequest res0 = new OutcomeResolutionRequest(
@@ -345,7 +345,7 @@ class JdbcExecutionContractTest {
 
         // AUTHORIZE_RETRY on intent 1 MUST be blocked because cancellation intent exists.
         ToolIntent retry1 = new ToolIntent(
-                runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
+                runKey, "b-mu", 1, "tc-1", "post_ledger", JsonMaps.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.PREPARED, 1, fence.generation(),
                 null, "ops", "try again", T0, mcpOrigin, null);
         OutcomeResolutionRequest retryReq = new OutcomeResolutionRequest(
@@ -360,7 +360,7 @@ class JdbcExecutionContractTest {
 
         // Confirming intent 1 now satisfies the batch guard and allows resuming to RUNNING.
         ToolIntent resolved1 = new ToolIntent(
-                runKey, "b-mu", 1, "tc-1", "post_ledger", JsonObject.empty(), "fp-1",
+                runKey, "b-mu", 1, "tc-1", "post_ledger", JsonMaps.empty(), "fp-1",
                 ReplayPolicy.NEVER, "ek-mu-1", ToolIntentState.SUCCEEDED, 1, fence.generation(),
                 ok, "ops", "confirmed #2", T0, mcpOrigin, null);
         OutcomeResolutionRequest res1 = new OutcomeResolutionRequest(
@@ -395,7 +395,7 @@ class JdbcExecutionContractTest {
 
         ToolOrigin mcpOrigin = ToolOrigin.mcp("srv-alpha", "do_work");
         ToolIntent preparedIntent = new ToolIntent(
-                runKey, "b-o", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
+                runKey, "b-o", 0, "tc-o", "do_work", JsonMaps.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-o", ToolIntentState.PREPARED, 0, 5L,
                 null, "auditor", "approved note", T0, mcpOrigin, null);
         RunCheckpoint cpPrep = JdbcV1TestFixtures.checkpoint(
@@ -408,7 +408,7 @@ class JdbcExecutionContractTest {
         // Simulate stale executor snapshot with lower generation and null resolution metadata.
         ToolResult res = JdbcV1TestFixtures.toolResult("done", false);
         ToolIntent staleCopy = new ToolIntent(
-                runKey, "b-o", 0, "tc-o", "do_work", JsonObject.empty(), "fp-o",
+                runKey, "b-o", 0, "tc-o", "do_work", JsonMaps.empty(), "fp-o",
                 ReplayPolicy.NEVER, "ek-o", ToolIntentState.SUCCEEDED, 1, 1L,
                 res, null, null, T0, mcpOrigin, null);
         SessionEntry tr = JdbcV1TestFixtures.toolResultEntry(
@@ -512,7 +512,7 @@ class JdbcExecutionContractTest {
                     ExecutionPhase.CALL_MODEL, RunState.RUNNING, cpModel, List.of(), List.of()));
             SuspensionItem item = new SuspensionItem(
                     "same-item", 0, null,
-                    new InputRequest("info", null, JsonObject.empty()),
+                    new InputRequest("info", null, JsonMaps.empty()),
                     T0.minusSeconds(1), ItemState.PENDING, null, null, null, null);
             SuspensionBatch batch = new SuspensionBatch(
                     "same-batch", rk, 0L, SuspensionState.OPEN, List.of(item), T0, null);
@@ -568,8 +568,8 @@ class JdbcExecutionContractTest {
                 started.run().key(), 0L, started.session().tipEntryId(), fence,
                 ExecutionPhase.CALL_MODEL, RunState.RUNNING, cp,
                 List.of(
-                        new JournalEventDraft("turn.started", started.session().tipEntryId(), JsonObject.empty()),
-                        new JournalEventDraft("model.requested", started.session().tipEntryId(), JsonObject.empty())),
+                        new JournalEventDraft("turn.started", started.session().tipEntryId(), JsonMaps.empty()),
+                        new JournalEventDraft("model.requested", started.session().tipEntryId(), JsonMaps.empty())),
                 List.of()));
         assertEquals(List.of(2L, 3L), advanced.appendedEvents().stream().map(JournalEvent::cursor).toList());
         assertEquals(

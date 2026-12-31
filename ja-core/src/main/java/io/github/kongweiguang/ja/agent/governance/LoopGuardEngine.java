@@ -2,14 +2,7 @@
 package io.github.kongweiguang.ja.agent.governance;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
-import java.math.BigDecimal;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,7 +13,6 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 
 /**
  * Sliding-window loop detector flagging repeated identical tool calls and consecutive failures.
@@ -71,13 +63,13 @@ public final class LoopGuardEngine {
      * @param isError whether the invocation failed
      * @return loop escalation decision
      */
-    public LoopGuardDecision recordCall(String toolName, JsonObject arguments, boolean isError) {
+    public LoopGuardDecision recordCall(String toolName, Map<String, Object> arguments, boolean isError) {
         Objects.requireNonNull(toolName, "toolName");
         if (!policy.enabled() || policy.isExempt(toolName)) {
             return CONTINUE;
         }
 
-        String argsHash = canonicalArgsSha256(arguments == null ? JsonObject.empty() : arguments);
+        String argsHash = canonicalArgsSha256(arguments == null ? Map.of() : arguments);
         CallSignature signature = new CallSignature(toolName, argsHash);
 
         synchronized (lock) {
@@ -153,82 +145,15 @@ public final class LoopGuardEngine {
         return "Consecutive tool failures reached " + count;
     }
 
-    private static String canonicalArgsSha256(JsonObject arguments) {
-        StringBuilder canonical = new StringBuilder();
-        appendCanonical(canonical, arguments);
+    private static String canonicalArgsSha256(Map<String, Object> arguments) {
+        String canonical = JsonMaps.canonical(arguments);
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException error) {
             throw JaException.internalError("SHA-256 is unavailable", error);
         }
-    }
-
-    private static void appendCanonical(StringBuilder out, JsonValue value) {
-        switch (value) {
-            case JsonNull ignored -> out.append("null");
-            case JsonBoolean bool -> out.append(bool.value() ? "true" : "false");
-            case JsonNumber number -> out.append(canonicalNumber(number.value()));
-            case JsonString string -> appendJsonString(out, string.value());
-            case JsonArray array -> {
-                out.append('[');
-                for (int i = 0; i < array.size(); i++) {
-                    if (i > 0) {
-                        out.append(',');
-                    }
-                    appendCanonical(out, array.get(i));
-                }
-                out.append(']');
-            }
-            case JsonObject object -> {
-                TreeMap<String, JsonValue> sorted = new TreeMap<>(object.fields());
-                out.append('{');
-                boolean first = true;
-                for (Map.Entry<String, JsonValue> entry : sorted.entrySet()) {
-                    if (!first) {
-                        out.append(',');
-                    }
-                    first = false;
-                    appendJsonString(out, entry.getKey());
-                    out.append(':');
-                    appendCanonical(out, entry.getValue());
-                }
-                out.append('}');
-            }
-            default -> throw JaException.invalidArgument(
-                    "Unsupported JSON value type: " + value.getClass().getName());
-        }
-    }
-
-    private static String canonicalNumber(BigDecimal value) {
-        // Aligns with JsonNumber equality where 1, 1.0, and -0.0 denote the same number.
-        BigDecimal normalized = value.signum() == 0 ? BigDecimal.ZERO : value.stripTrailingZeros();
-        return normalized.toPlainString();
-    }
-
-    private static void appendJsonString(StringBuilder out, String value) {
-        out.append('"');
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            switch (ch) {
-                case '"' -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                case '\b' -> out.append("\\b");
-                case '\f' -> out.append("\\f");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
-                    if (ch < 0x20) {
-                        out.append(String.format("\\u%04x", (int) ch));
-                    } else {
-                        out.append(ch);
-                    }
-                }
-            }
-        }
-        out.append('"');
     }
 
     private record CallSignature(String toolName, String argsHash) {

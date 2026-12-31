@@ -9,13 +9,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -52,8 +53,10 @@ class AttachmentToolProjectionTest {
         assertTrue(utf8Length(cropped.text()) <= DefaultToolOutputProjector.DEFAULT_MAX_BYTES);
         assertEquals(image, projected.content().get(1));
         assertEquals(document, projected.content().get(2));
-        JsonObject truncation = ((JsonObject) projected.details()).getObject("truncation");
-        assertEquals("BYTE_LIMIT", truncation.getString("reason"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> details = (Map<String, Object>) projected.details();
+        Map<String, Object> truncation = JsonMaps.getObject(details, "truncation");
+        assertEquals("BYTE_LIMIT", JsonMaps.getString(truncation, "reason"));
     }
 
     /** Crops line-overflow text while keeping attachments untouched. */
@@ -131,7 +134,7 @@ class AttachmentToolProjectionTest {
         return Tools.define(
                 "tool",
                 "tool",
-                JsonObject.builder().put("type", "object").build(),
+                JsonMaps.of("type", "object"),
                 flags,
                 (context, arguments, cancellation, updates) -> CompletableFuture.completedFuture(
                         ToolResult.text("unused")));

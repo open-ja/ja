@@ -31,7 +31,7 @@ import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
@@ -407,7 +407,7 @@ public final class DefaultSubRunExecutor implements SubRunExecutor {
         List<JournalEventDraft> events = List.of(new JournalEventDraft(
                 "subrun.admitted",
                 null,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("parentSessionId", parentKey.sessionId())
                         .put("parentRunId", parentRun.runId())
                         .put("childSessionId", childKey.sessionId())

@@ -24,7 +24,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import java.time.Clock;
@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -55,11 +56,11 @@ class DefaultAgentRunCursorTest {
         DefaultAgentRun<String> run = createRun(published);
 
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 10L, "context.usage_updated", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 11L, "context.compaction_ended", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 12L, "run.resumed", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 13L, "suspension.item_resolved", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 14L, "sub_run.ended", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 10L, "context.usage_updated", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 11L, "context.compaction_ended", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 12L, "run.resumed", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 13L, "suspension.item_resolved", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 14L, "sub_run.ended", null, Map.of(), T0)));
 
         run.emit(new AgentEvent.ContextUsageUpdated(RUN_KEY, sampleUsage()));
         run.emit(new AgentEvent.ContextCompactionEnded(
@@ -84,10 +85,10 @@ class DefaultAgentRunCursorTest {
         DefaultAgentRun<String> run = createRun(published);
 
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 20L, "suspension.item_resolved", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 21L, "suspension.item_resolved", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 22L, "sub_run.ended", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 23L, "sub_run.ended", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 20L, "suspension.item_resolved", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 21L, "suspension.item_resolved", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 22L, "sub_run.ended", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 23L, "sub_run.ended", null, Map.of(), T0)));
 
         run.emit(new AgentEvent.SuspensionItemResolved(
                 RUN_KEY, "batch-1", resolvedItem("item-1", 0), 2L));
@@ -117,35 +118,35 @@ class DefaultAgentRunCursorTest {
                         30L,
                         "tool.execution_end",
                         null,
-                        JsonObject.builder().put("toolCallId", "tc-1").build(),
+                        JsonMaps.of("toolCallId", "tc-1"),
                         T0),
                 new JournalEvent(
                         RUN_KEY,
                         31L,
                         "tool.execution_end",
                         null,
-                        JsonObject.builder().put("toolCallId", "tc-2").build(),
+                        JsonMaps.of("toolCallId", "tc-2"),
                         T0),
                 new JournalEvent(
                         RUN_KEY,
                         32L,
                         "tool.outcome_unknown",
                         null,
-                        JsonObject.builder().put("toolCallId", "tc-3").build(),
+                        JsonMaps.of("toolCallId", "tc-3"),
                         T0),
                 new JournalEvent(
                         RUN_KEY,
                         33L,
                         "tool.outcome_unknown",
                         null,
-                        JsonObject.builder().put("toolCallId", "tc-4").build(),
+                        JsonMaps.of("toolCallId", "tc-4"),
                         T0),
                 new JournalEvent(
                         RUN_KEY,
                         34L,
                         "tool.outcome_resolved",
                         null,
-                        JsonObject.builder().put("toolCallId", "tc-3").build(),
+                        JsonMaps.of("toolCallId", "tc-3"),
                         T0)));
 
         // Emit in reverse toolCallId order to confirm exact key matching rather than FIFO fallback.
@@ -171,8 +172,8 @@ class DefaultAgentRunCursorTest {
         DefaultAgentRun<String> run = createRun(published);
 
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 40L, "run.resumed", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 41L, "run.resumed", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 40L, "run.resumed", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 41L, "run.resumed", null, Map.of(), T0)));
 
         run.emit(new AgentEvent.RunResumed(RUN_KEY, "explicit", 1), 40L);
         run.emit(new AgentEvent.RunResumed(RUN_KEY, "queued-sibling", 2));
@@ -191,7 +192,7 @@ class DefaultAgentRunCursorTest {
         DefaultAgentRun<String> run = createRun(published);
 
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 50L, "run.completed", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 50L, "run.completed", null, Map.of(), T0)));
 
         AgentResult<String> result = new AgentResult<>(
                 RUN_KEY,
@@ -224,14 +225,14 @@ class DefaultAgentRunCursorTest {
 
         // Journal-only audit milestones have no AgentEvent and must never be queued.
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 60L, "tool.batch_prepared", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 61L, "tool.batch_committed", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 60L, "tool.batch_prepared", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 61L, "tool.batch_committed", null, Map.of(), T0)));
         assertEquals(0, run.pendingCommittedCursorCount());
 
         // An explicit non-matching cursor must NOT blindly pollFirst() an unrelated older cursor.
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 70L, "run.resumed", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 71L, "run.resumed", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 70L, "run.resumed", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 71L, "run.resumed", null, Map.of(), T0)));
         run.emit(new AgentEvent.RunResumed(RUN_KEY, "explicit-unrelated", 1), 99L);
         assertEquals(2, run.pendingCommittedCursorCount());
         run.emit(new AgentEvent.RunResumed(RUN_KEY, "first-queued", 2));
@@ -243,8 +244,8 @@ class DefaultAgentRunCursorTest {
 
         // Residual unconsumed cursors are cleared when complete() or failObservation() finishes.
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 80L, "context.usage_updated", null, JsonObject.empty(), T0),
-                new JournalEvent(RUN_KEY, 81L, "run.completed", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 80L, "context.usage_updated", null, Map.of(), T0),
+                new JournalEvent(RUN_KEY, 81L, "run.completed", null, Map.of(), T0)));
         assertEquals(2, run.pendingCommittedCursorCount());
         run.complete(new AgentResult<>(
                 RUN_KEY,
@@ -261,12 +262,12 @@ class DefaultAgentRunCursorTest {
 
         // Late commits after terminal state are ignored; observation failure also clears residuals.
         run.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 82L, "context.usage_updated", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 82L, "context.usage_updated", null, Map.of(), T0)));
         assertEquals(0, run.pendingCommittedCursorCount());
 
         DefaultAgentRun<String> failedRun = createRun(new ArrayList<>());
         failedRun.onCommittedEvents(List.of(
-                new JournalEvent(RUN_KEY, 90L, "context.usage_updated", null, JsonObject.empty(), T0)));
+                new JournalEvent(RUN_KEY, 90L, "context.usage_updated", null, Map.of(), T0)));
         assertEquals(1, failedRun.pendingCommittedCursorCount());
         failedRun.failObservation(JaException.internalError("lost observation", null));
         assertEquals(0, failedRun.pendingCommittedCursorCount());
@@ -334,7 +335,7 @@ class DefaultAgentRunCursorTest {
                 itemId,
                 ordinal,
                 null,
-                new InputRequest("Confirm", "Confirm value", JsonObject.empty()),
+                new InputRequest("Confirm", "Confirm value", Map.of()),
                 null,
                 ItemState.ANSWERED,
                 null,

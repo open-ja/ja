@@ -15,9 +15,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import io.github.kongweiguang.ja.ai.provider.ProviderRequestSupport;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -154,15 +154,19 @@ class GoogleGeminiProviderTest {
         assertFalse(path.contains("test-key"), "API key value must never appear in URL: " + path);
         assertFalse(path.contains("?alt=sse?alt=sse"), "Must not duplicate alt=sse");
 
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
         assertFalse(body.containsKey("stream_options"));
-        JsonArray systemParts = body.getObject("systemInstruction").getArray("parts");
+        List<Object> systemParts = JsonMaps.getList(
+                JsonMaps.getObject(body, "systemInstruction"), "parts");
         assertEquals(2, systemParts.size());
-        assertEquals("Stable instructions", ((JsonObject) systemParts.get(0)).getString("text"));
-        assertEquals("Current date: 2026-12-22", ((JsonObject) systemParts.get(1)).getString("text"));
-        JsonObject generationConfig = body.getObject("generationConfig");
-        assertEquals(Integer.valueOf(512), generationConfig.getInt("maxOutputTokens"));
-        assertEquals(Integer.valueOf(2_048), generationConfig.getObject("thinkingConfig").getInt("thinkingBudget"));
+        assertEquals("Stable instructions",
+                JsonMaps.getString(ProviderRequestSupport.objectAt(systemParts, 0), "text"));
+        assertEquals("Current date: 2026-12-22",
+                JsonMaps.getString(ProviderRequestSupport.objectAt(systemParts, 1), "text"));
+        Map<String, Object> generationConfig = JsonMaps.getObject(body, "generationConfig");
+        assertEquals(Integer.valueOf(512), JsonMaps.getInt(generationConfig, "maxOutputTokens"));
+        assertEquals(Integer.valueOf(2_048),
+                JsonMaps.getInt(JsonMaps.getObject(generationConfig, "thinkingConfig"), "thinkingBudget"));
         collector.close();
     }
 
@@ -180,15 +184,12 @@ class GoogleGeminiProviderTest {
         ToolDefinition weatherTool = new ToolDefinition(
                 "get_weather",
                 "Gets weather",
-                JsonObject.builder()
-                        .put("$schema", "https://json-schema.org/draft/2020-12/schema")
-                        .put("type", "object")
-                        .put("additionalProperties", false)
-                        .put("properties", JsonObject.builder()
-                                .put("city", JsonObject.builder().put("type", "string").build())
-                                .build())
-                        .put("required", new JsonArray(List.of(new JsonString("city"))))
-                        .build());
+                JsonMaps.of(
+                        "$schema", "https://json-schema.org/draft/2020-12/schema",
+                        "type", "object",
+                        "additionalProperties", false,
+                        "properties", JsonMaps.of("city", JsonMaps.of("type", "string")),
+                        "required", List.of("city")));
 
         CompletionRequest firstReq = CompletionRequest.builder()
                 .model(model)
@@ -209,21 +210,25 @@ class GoogleGeminiProviderTest {
         ToolCall secondCall = firstMessage.toolCalls().get(1);
         assertEquals("gemini-call-0", firstCall.id());
         assertEquals("get_weather", firstCall.name());
-        assertEquals("Tokyo", firstCall.arguments().getString("city"));
+        assertEquals("Tokyo", JsonMaps.getString(firstCall.arguments(), "city"));
         assertEquals("srv-2", secondCall.id());
         assertEquals("get_time", secondCall.name());
 
         RecordedRequest firstRecorded = takeRequest(server);
-        JsonObject firstBody = CODEC.parseObject(firstRecorded.getBody().readUtf8());
-        JsonObject decl = (JsonObject) ((JsonObject) firstBody.getArray("tools").get(0))
-                .getArray("functionDeclarations").get(0);
-        JsonObject params = decl.getObject("parameters");
+        Map<String, Object> firstBody = CODEC.parseObject(firstRecorded.getBody().readUtf8());
+        Map<String, Object> decl = ProviderRequestSupport.objectAt(
+                JsonMaps.getList(
+                        ProviderRequestSupport.objectAt(JsonMaps.getList(firstBody, "tools"), 0),
+                        "functionDeclarations"),
+                0);
+        Map<String, Object> params = JsonMaps.getObject(decl, "parameters");
         assertNull(params.get("$schema"));
         assertNull(params.get("additionalProperties"));
-        assertEquals("object", params.getString("type"));
-        JsonObject fnConfig = firstBody.getObject("toolConfig").getObject("functionCallingConfig");
-        assertEquals("ANY", fnConfig.getString("mode"));
-        assertEquals("get_weather", ((JsonString) fnConfig.getArray("allowedFunctionNames").get(0)).value());
+        assertEquals("object", JsonMaps.getString(params, "type"));
+        Map<String, Object> fnConfig = JsonMaps.getObject(
+                JsonMaps.getObject(firstBody, "toolConfig"), "functionCallingConfig");
+        assertEquals("ANY", JsonMaps.getString(fnConfig, "mode"));
+        assertEquals("get_weather", JsonMaps.getList(fnConfig, "allowedFunctionNames").get(0));
         firstCollector.close();
 
         // Round-trip assistant functionCall + user functionResponse (one ok, one error).
@@ -245,27 +250,33 @@ class GoogleGeminiProviderTest {
         assertEquals("Sunny in Tokyo.", secondMessage.text());
 
         RecordedRequest secondRecorded = takeRequest(server);
-        JsonObject secondBody = CODEC.parseObject(secondRecorded.getBody().readUtf8());
-        JsonArray contents = secondBody.getArray("contents");
+        Map<String, Object> secondBody = CODEC.parseObject(secondRecorded.getBody().readUtf8());
+        List<Object> contents = JsonMaps.getList(secondBody, "contents");
         assertEquals(4, contents.size());
 
-        JsonObject modelContent = (JsonObject) contents.get(1);
-        assertEquals("model", modelContent.getString("role"));
-        JsonObject replayedCall = ((JsonObject) modelContent.getArray("parts").get(0)).getObject("functionCall");
-        assertEquals("get_weather", replayedCall.getString("name"));
-        assertEquals("Tokyo", replayedCall.getObject("args").getString("city"));
+        Map<String, Object> modelContent = ProviderRequestSupport.objectAt(contents, 1);
+        assertEquals("model", JsonMaps.getString(modelContent, "role"));
+        Map<String, Object> replayedCall = JsonMaps.getObject(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(modelContent, "parts"), 0),
+                "functionCall");
+        assertEquals("get_weather", JsonMaps.getString(replayedCall, "name"));
+        assertEquals("Tokyo", JsonMaps.getString(JsonMaps.getObject(replayedCall, "args"), "city"));
 
-        JsonObject okContent = (JsonObject) contents.get(2);
-        assertEquals("user", okContent.getString("role"));
-        JsonObject okResponse = ((JsonObject) okContent.getArray("parts").get(0)).getObject("functionResponse");
-        assertEquals("get_weather", okResponse.getString("name"));
-        assertEquals("gemini-call-0", okResponse.getString("id"));
-        assertEquals("22C Sunny", okResponse.getObject("response").getString("result"));
+        Map<String, Object> okContent = ProviderRequestSupport.objectAt(contents, 2);
+        assertEquals("user", JsonMaps.getString(okContent, "role"));
+        Map<String, Object> okResponse = JsonMaps.getObject(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(okContent, "parts"), 0),
+                "functionResponse");
+        assertEquals("get_weather", JsonMaps.getString(okResponse, "name"));
+        assertEquals("gemini-call-0", JsonMaps.getString(okResponse, "id"));
+        assertEquals("22C Sunny", JsonMaps.getString(JsonMaps.getObject(okResponse, "response"), "result"));
 
-        JsonObject errContent = (JsonObject) contents.get(3);
-        JsonObject errResponse = ((JsonObject) errContent.getArray("parts").get(0)).getObject("functionResponse");
-        assertEquals("get_time", errResponse.getString("name"));
-        assertEquals("timeout", errResponse.getObject("response").getString("error"));
+        Map<String, Object> errContent = ProviderRequestSupport.objectAt(contents, 3);
+        Map<String, Object> errResponse = JsonMaps.getObject(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(errContent, "parts"), 0),
+                "functionResponse");
+        assertEquals("get_time", JsonMaps.getString(errResponse, "name"));
+        assertEquals("timeout", JsonMaps.getString(JsonMaps.getObject(errResponse, "response"), "error"));
         secondCollector.close();
     }
 
@@ -275,14 +286,11 @@ class GoogleGeminiProviderTest {
         enqueueSse(sse("{\"candidates\":[{\"content\":{\"role\":\"model\","
                 + "\"parts\":[{\"text\":\"{\\\"ok\\\":true}\"}]},\"finishReason\":\"STOP\"}]}"));
 
-        JsonObject schema = JsonObject.builder()
-                .put("$schema", "https://json-schema.org/draft/2020-12/schema")
-                .put("type", "object")
-                .put("additionalProperties", false)
-                .put("properties", JsonObject.builder()
-                        .put("ok", JsonObject.builder().put("type", "boolean").build())
-                        .build())
-                .build();
+        Map<String, Object> schema = JsonMaps.of(
+                "$schema", "https://json-schema.org/draft/2020-12/schema",
+                "type", "object",
+                "additionalProperties", false,
+                "properties", JsonMaps.of("ok", JsonMaps.of("type", "boolean")));
 
         ModelRef model = ModelRef.gemini("gemini-2.5-flash", baseUri())
                 .withCapabilities(ModelCapabilities.geminiOfficialDefaults())
@@ -301,11 +309,11 @@ class GoogleGeminiProviderTest {
 
         assertEquals("{\"ok\":true}", message.text());
         RecordedRequest recorded = takeRequest(server);
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        JsonObject generationConfig = body.getObject("generationConfig");
-        assertEquals("application/json", generationConfig.getString("responseMimeType"));
-        JsonObject responseSchema = generationConfig.getObject("responseSchema");
-        assertEquals("object", responseSchema.getString("type"));
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        Map<String, Object> generationConfig = JsonMaps.getObject(body, "generationConfig");
+        assertEquals("application/json", JsonMaps.getString(generationConfig, "responseMimeType"));
+        Map<String, Object> responseSchema = JsonMaps.getObject(generationConfig, "responseSchema");
+        assertEquals("object", JsonMaps.getString(responseSchema, "type"));
         assertNull(responseSchema.get("$schema"));
         assertNull(responseSchema.get("additionalProperties"));
         collector.close();
@@ -537,11 +545,12 @@ class GoogleGeminiProviderTest {
         secondCollector.awaitTerminal();
 
         RecordedRequest secondRecorded = takeRequest(server);
-        JsonObject secondBody = CODEC.parseObject(secondRecorded.getBody().readUtf8());
-        JsonArray modelParts = ((JsonObject) secondBody.getArray("contents").get(1)).getArray("parts");
-        JsonObject signedPart = (JsonObject) modelParts.get(0);
-        JsonObject unsignedPart = (JsonObject) modelParts.get(1);
-        assertEquals(sig, signedPart.getString("thoughtSignature"));
+        Map<String, Object> secondBody = CODEC.parseObject(secondRecorded.getBody().readUtf8());
+        List<Object> modelParts = JsonMaps.getList(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(secondBody, "contents"), 1), "parts");
+        Map<String, Object> signedPart = ProviderRequestSupport.objectAt(modelParts, 0);
+        Map<String, Object> unsignedPart = ProviderRequestSupport.objectAt(modelParts, 1);
+        assertEquals(sig, JsonMaps.getString(signedPart, "thoughtSignature"));
         assertNull(unsignedPart.get("thoughtSignature"));
         secondCollector.close();
     }

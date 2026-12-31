@@ -24,8 +24,6 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.agent.session.SessionConflictException;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
@@ -1210,9 +1208,9 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 && !"tool.outcome_resolved".equals(eventType)) {
             return null;
         }
-        JsonValue value = journalEvent.payload().get("toolCallId");
-        if (value instanceof JsonString string && !string.value().isBlank()) {
-            return string.value();
+        Object value = journalEvent.payload().get("toolCallId");
+        if (value instanceof String string && !string.isBlank()) {
+            return string;
         }
         return null;
     }

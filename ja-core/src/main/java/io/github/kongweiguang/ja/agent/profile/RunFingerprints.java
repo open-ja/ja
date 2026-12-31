@@ -9,7 +9,6 @@ import io.github.kongweiguang.ja.agent.governance.LoopGuardPolicy;
 import io.github.kongweiguang.ja.agent.governance.MoneyAmount;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.subrun.ChildRunRequest;
@@ -17,7 +16,7 @@ import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
@@ -498,10 +497,6 @@ public final class RunFingerprints {
 
     /** Canonicalizes arbitrary JSON-compatible values so numeric wrappers hash identically. */
     private static void writeCanonicalValue(MessageDigest digest, String label, Object value) {
-        if (value instanceof JsonValue jsonValue) {
-            writeCanonicalValue(digest, label, jsonValue.toJava());
-            return;
-        }
         if (value == null) {
             writeNull(digest, label);
             return;
@@ -515,14 +510,7 @@ public final class RunFingerprints {
             return;
         }
         if (value instanceof Number number) {
-            BigDecimal decimal = number instanceof BigDecimal bd
-                    ? bd
-                    : (number instanceof Integer
-                            || number instanceof Long
-                            || number instanceof Short
-                            || number instanceof Byte
-                            ? BigDecimal.valueOf(number.longValue())
-                            : new BigDecimal(number.toString()));
+            BigDecimal decimal = JsonMaps.toBigDecimal(number);
             String canonical = decimal.compareTo(BigDecimal.ZERO) == 0
                     ? "0"
                     : decimal.stripTrailingZeros().toPlainString();
@@ -647,7 +635,7 @@ public final class RunFingerprints {
                             prefix + ".arguments",
                             toolCall.arguments() == null
                                     ? null
-                                    : StructuredOutputJson.canonical(toolCall.arguments()));
+                                    : JsonMaps.canonical(toolCall.arguments()));
                     writeString(digest, prefix + ".argumentsError", toolCall.argumentsError());
                 }
                 case AttachmentContent attachment -> {

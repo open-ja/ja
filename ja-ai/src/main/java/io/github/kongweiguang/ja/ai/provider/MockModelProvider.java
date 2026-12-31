@@ -3,7 +3,7 @@ package io.github.kongweiguang.ja.ai.provider;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import java.util.Map;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -82,7 +82,7 @@ public final class MockModelProvider implements ModelProvider {
     }
 
     /** Enqueues a valid tool call and emits its serialized arguments as one fragment. */
-    public MockModelProvider enqueueToolCall(String id, String name, JsonObject arguments) {
+    public MockModelProvider enqueueToolCall(String id, String name, Map<String, Object> arguments) {
         steps.add(new ToolStep(ToolCall.of(id, name, arguments)));
         return this;
     }

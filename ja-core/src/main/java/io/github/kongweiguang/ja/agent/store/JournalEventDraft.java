@@ -5,8 +5,9 @@ import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -26,7 +27,7 @@ import java.util.Set;
 public record JournalEventDraft(
         String eventType,
         String entryId,
-        JsonObject payload) {
+        Map<String, Object> payload) {
     private static final Set<String> FORBIDDEN_STREAMING_EVENTS = Set.of(
             "delta",
             "token_delta",
@@ -49,7 +50,7 @@ public record JournalEventDraft(
         if (entryId != null && entryId.isBlank()) {
             throw new IllegalArgumentException("entryId cannot be blank");
         }
-        payload = Objects.requireNonNull(payload, "payload");
+        payload = JsonMaps.copyObject(Objects.requireNonNull(payload, "payload"));
     }
 
     /** Rejects transient streaming delta and live-only event types so only durable milestones are journaled. */

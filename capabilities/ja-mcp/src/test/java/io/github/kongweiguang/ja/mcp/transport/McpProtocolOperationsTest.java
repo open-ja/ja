@@ -9,12 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -32,7 +31,7 @@ class McpProtocolOperationsTest {
     @Test
     void initializeAcceptsSupportedVersionsAndPublishesNegotiatedVersionBeforeNotification() {
         for (String version : McpProtocolOperations.SUPPORTED_PROTOCOL_VERSIONS) {
-            FakeExchange exchange = new FakeExchange(ignored -> result(JsonObject.builder()
+            FakeExchange exchange = new FakeExchange(ignored -> result(JsonMaps.builder()
                     .put("protocolVersion", version)
                     .build()));
             List<String> events = exchange.events;
@@ -45,9 +44,14 @@ class McpProtocolOperationsTest {
                     List.of("request:initialize", "version:" + version,
                             "notify:notifications/initialized"),
                     events);
-            assertEquals("2025-03-26", exchange.requestParams.getFirst().getString("protocolVersion"));
-            assertEquals("Ja Agent MCP",
-                    exchange.requestParams.getFirst().getObject("clientInfo").getString("name"));
+            assertEquals(
+                    "2025-03-26",
+                    JsonMaps.getString(exchange.requestParams.getFirst(), "protocolVersion"));
+            assertEquals(
+                    "Ja Agent MCP",
+                    JsonMaps.getString(
+                            JsonMaps.getObject(exchange.requestParams.getFirst(), "clientInfo"),
+                            "name"));
         }
     }
 
@@ -57,8 +61,8 @@ class McpProtocolOperationsTest {
         for (String version : new String[] {null, "", "1999-01-01"}) {
             FakeExchange exchange = new FakeExchange(ignored -> result(
                     version == null
-                            ? JsonObject.empty()
-                            : JsonObject.builder().put("protocolVersion", version).build()));
+                            ? JsonMaps.empty()
+                            : JsonMaps.builder().put("protocolVersion", version).build()));
             AtomicBoolean callbackCalled = new AtomicBoolean();
 
             JaException failure = assertThrows(
@@ -77,8 +81,8 @@ class McpProtocolOperationsTest {
     /** Verifies a repeated continuation cursor is rejected instead of looping forever. */
     @Test
     void paginateListDetectsRepeatedCursorCycle() {
-        FakeExchange exchange = new FakeExchange(ignored -> result(JsonObject.builder()
-                .put("tools", JsonArray.of(JsonString.of("tool")))
+        FakeExchange exchange = new FakeExchange(ignored -> result(JsonMaps.builder()
+                .put("tools", List.of("tool"))
                 .put("nextCursor", "repeat")
                 .build()));
 
@@ -88,7 +92,7 @@ class McpProtocolOperationsTest {
                         exchange,
                         "tools/list",
                         "tools",
-                        value -> ((JsonString) value).value(),
+                        value -> (String) value,
                         CancellationToken.none()));
 
         assertEquals(JaErrorCode.PROTOCOL_ERROR, failure.errorCode());
@@ -99,8 +103,8 @@ class McpProtocolOperationsTest {
     /** Verifies unique cursors cannot bypass the maximum page bound. */
     @Test
     void paginateListEnforcesMaximumPageCount() {
-        FakeExchange exchange = new FakeExchange(count -> result(JsonObject.builder()
-                .put("tools", JsonArray.of())
+        FakeExchange exchange = new FakeExchange(count -> result(JsonMaps.builder()
+                .put("tools", List.of())
                 .put("nextCursor", "cursor-" + count)
                 .build()));
 
@@ -119,25 +123,25 @@ class McpProtocolOperationsTest {
     }
 
     /** Wraps a result object in the already-decoded envelope expected from an exchange. */
-    private static JsonObject result(JsonObject result) {
-        return JsonObject.builder().put("result", result).build();
+    private static Map<String, Object> result(Map<String, Object> result) {
+        return JsonMaps.builder().put("result", result).build();
     }
 
     /** Records requests and returns deterministic response envelopes for protocol tests. */
     private static final class FakeExchange implements McpExchange {
-        private final Function<Integer, JsonObject> responder;
+        private final Function<Integer, Map<String, Object>> responder;
         private final List<String> events = new ArrayList<>();
-        private final List<JsonObject> requestParams = new ArrayList<>();
+        private final List<Map<String, Object>> requestParams = new ArrayList<>();
 
         /** Creates an exchange whose responder receives the one-based request sequence. */
-        private FakeExchange(Function<Integer, JsonObject> responder) {
+        private FakeExchange(Function<Integer, Map<String, Object>> responder) {
             this.responder = responder;
         }
 
         /** Records a request and returns the next scripted result. */
         @Override
-        public JsonObject request(
-                String method, JsonObject params, CancellationToken cancellation) {
+        public Map<String, Object> request(
+                String method, Map<String, Object> params, CancellationToken cancellation) {
             events.add("request:" + method);
             requestParams.add(params);
             return responder.apply(requestParams.size());
@@ -145,7 +149,8 @@ class McpProtocolOperationsTest {
 
         /** Records a notification without producing a response. */
         @Override
-        public void notify(String method, JsonObject params, CancellationToken cancellation) {
+        public void notify(
+                String method, Map<String, Object> params, CancellationToken cancellation) {
             events.add("notify:" + method);
         }
     }

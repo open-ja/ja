@@ -30,7 +30,7 @@ import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
@@ -241,7 +241,7 @@ final class FinalizeTurnPhase {
             if (contract != null
                     && (segment.validatedStructuredValue == null
                             || (segment.validatedStructuredJson == null
-                                    && !(segment.validatedStructuredValue instanceof JsonObject)))) {
+                                    && !(segment.validatedStructuredValue instanceof Map<?, ?>)))) {
                 throw JaException.outputValidationFailed(
                         "Structured output contract '"
                                 + contract.id()
@@ -374,7 +374,7 @@ final class FinalizeTurnPhase {
                     maxAttempts,
                     contract.id(),
                     "Output failed contract validation; requesting correction");
-            JsonObject.Builder payload = JsonObject.builder()
+            JsonMaps.Builder payload = JsonMaps.builder()
                     .put("turnIndex", event.turnIndex())
                     .put("attempt", event.attempt())
                     .put("maxAttempts", event.maxAttempts())

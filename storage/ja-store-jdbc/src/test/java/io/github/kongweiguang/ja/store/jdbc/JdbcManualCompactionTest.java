@@ -35,10 +35,6 @@ import io.github.kongweiguang.ja.agent.store.StoredOperation;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -58,6 +54,7 @@ import io.github.kongweiguang.ja.ai.stream.ModelEventSink;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -435,7 +432,7 @@ class JdbcManualCompactionTest {
 
     /** Asserts the Frozen Contract #2 fields on a manual compaction run's terminalResultJson. */
     private static void assertTerminalJson(
-            JsonObject terminalJson,
+            Map<String, Object> terminalJson,
             String expectedTrigger,
             String expectedStatus,
             String expectedReason,
@@ -447,15 +444,15 @@ class JdbcManualCompactionTest {
         if (expectedReason != null) {
             assertEquals(expectedReason, stringField(terminalJson, "reason"));
         }
-        JsonValue deadlineValue = terminalJson.get("deadlineExceeded");
-        assertTrue(deadlineValue instanceof JsonBoolean, "deadlineExceeded must be a boolean");
-        assertEquals(expectedDeadlineExceeded, ((JsonBoolean) deadlineValue).value());
+        Object deadlineValue = terminalJson.get("deadlineExceeded");
+        assertTrue(deadlineValue instanceof Boolean, "deadlineExceeded must be a boolean");
+        assertEquals(expectedDeadlineExceeded, ((Boolean) deadlineValue).booleanValue());
     }
 
     /** Reads a string field from a JSON object or returns null when absent. */
-    private static String stringField(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return value instanceof JsonString string ? string.value() : null;
+    private static String stringField(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        return value instanceof String string ? string : null;
     }
 
     /** Creates a fast mock provider returning verbose assistant text for conversation seeding. */

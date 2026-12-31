@@ -2,10 +2,7 @@
 package io.github.kongweiguang.ja.agent.context;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -112,19 +109,19 @@ public final class ContextProjection {
     public static long estimateAttachmentTokens(SessionEntry entry, TokenEstimator estimator) {
         Objects.requireNonNull(entry, "entry");
         Objects.requireNonNull(estimator, "estimator");
-        if (entry.type() != EntryType.MESSAGE || !(entry.payload() instanceof JsonObject object)) {
+        if (entry.type() != EntryType.MESSAGE || !(entry.payload() instanceof Map<?, ?> object)) {
             return 0L;
         }
         long tokens = 0L;
         for (AttachmentRef reference : MessageCodec.extractAttachmentRefs(object)) {
             tokens = Math.addExact(tokens, estimator.estimateAttachmentRef(reference));
         }
-        JsonValue content = object.get("content");
-        if (!(content instanceof JsonArray array)) {
+        Object content = object.get("content");
+        if (!(content instanceof List<?> array)) {
             return tokens;
         }
-        for (JsonValue value : array.values()) {
-            if (!(value instanceof JsonObject block)) {
+        for (Object value : array) {
+            if (!(value instanceof Map<?, ?> block)) {
                 continue;
             }
             String type = optionalString(block, "type");
@@ -227,7 +224,7 @@ public final class ContextProjection {
      * @return decoded message
      */
     static Message decodePersistedMessage(
-            JsonValue payload, AttachmentResolver resolver, boolean includeAttachments) {
+            Object payload, AttachmentResolver resolver, boolean includeAttachments) {
         if (includeAttachments) {
             return MessageCodec.fromJson(payload, resolver);
         }
@@ -365,7 +362,7 @@ public final class ContextProjection {
     }
 
     /** Estimates an inline document JSON block from base64 length and MIME type without decoding. */
-    private static long estimateInlineDocumentTokens(JsonObject block, TokenEstimator estimator) {
+    private static long estimateInlineDocumentTokens(Map<?, ?> block, TokenEstimator estimator) {
         String base64Data = optionalString(block, "base64Data");
         long decodedBytes = base64Data == null ? 0L : base64Data.length() * 3L / 4L;
         String mimeType = optionalString(block, "mimeType");
@@ -404,7 +401,7 @@ public final class ContextProjection {
      *
      * <p>The sanitized call preserves the original {@code id} and {@code name} so the paired
      * historical {@link ToolResultMessage} still correlates cleanly. Arguments become
-     * {@link JsonObject#empty()} and the error marker is cleared, making the call protocol-valid
+     * {@link Map#of()} and the error marker is cleared, making the call protocol-valid
      * for all three provider serializers (OpenAI Completions, OpenAI Responses, Anthropic Messages).
      * The model sees the empty-argument call alongside the error result and can self-correct.
      *
@@ -420,7 +417,7 @@ public final class ContextProjection {
                 boolean assistantChanged = false;
                 for (ContentBlock block : assistant.content()) {
                     if (block instanceof ToolCall call && call.hasArgumentsError()) {
-                        content.add(ToolCall.of(call.id(), call.name(), JsonObject.empty()));
+                        content.add(ToolCall.of(call.id(), call.name(), Map.of()));
                         assistantChanged = true;
                     } else {
                         content.add(block);
@@ -460,7 +457,7 @@ public final class ContextProjection {
         int pendingBatchStart = -1;
         for (int index = 0; index < path.size(); index++) {
             SessionEntry entry = path.get(index);
-            if (entry.type() != EntryType.MESSAGE || !(entry.payload() instanceof JsonObject payload)) {
+            if (entry.type() != EntryType.MESSAGE || !(entry.payload() instanceof Map<?, ?> payload)) {
                 continue;
             }
             String type = optionalString(payload, "type");
@@ -490,14 +487,14 @@ public final class ContextProjection {
     }
 
     /** Extracts tool-call correlation ids from persisted assistant content without decoding attachments. */
-    private static List<String> toolCallIds(JsonObject payload) {
-        JsonValue content = payload.get("content");
-        if (!(content instanceof JsonArray array)) {
+    private static List<String> toolCallIds(Map<?, ?> payload) {
+        Object content = payload.get("content");
+        if (!(content instanceof List<?> array)) {
             return List.of();
         }
         List<String> ids = new ArrayList<>();
-        for (JsonValue value : array.values()) {
-            if (value instanceof JsonObject block && "tool-call".equals(optionalString(block, "type"))) {
+        for (Object value : array) {
+            if (value instanceof Map<?, ?> block && "tool-call".equals(optionalString(block, "type"))) {
                 String id = optionalString(block, "id");
                 if (id != null) {
                     ids.add(id);
@@ -513,20 +510,20 @@ public final class ContextProjection {
      * <p>The transform operates on JSON before codec decoding so an omitted attachment never invokes
      * an {@link AttachmentResolver} or carries a binary payload into model context.
      */
-    private static JsonValue omitAttachments(JsonValue payload) {
-        if (!(payload instanceof JsonObject object)) {
+    private static Object omitAttachments(Object payload) {
+        if (!(payload instanceof Map<?, ?> object)) {
             return payload;
         }
-        JsonValue content = object.get("content");
-        if (!(content instanceof JsonArray array)) {
+        Object content = object.get("content");
+        if (!(content instanceof List<?> array)) {
             return object;
         }
-        List<JsonValue> blocks = new ArrayList<>(array.size());
-        for (JsonValue value : array.values()) {
-            if (value instanceof JsonObject block) {
+        List<Object> blocks = new ArrayList<>(array.size());
+        for (Object value : array) {
+            if (value instanceof Map<?, ?> block) {
                 String type = optionalString(block, "type");
                 if ("attachment".equals(type) || "image".equals(type) || "document".equals(type)) {
-                    blocks.add(JsonObject.builder()
+                    blocks.add(JsonMaps.builder()
                             .put("type", "text")
                             .put("text", omittedAttachmentMarker(
                                     optionalString(block, "mimeType"),
@@ -537,12 +534,13 @@ public final class ContextProjection {
             }
             blocks.add(value);
         }
-        JsonObject.Builder builder = JsonObject.builder();
-        for (Map.Entry<String, JsonValue> field : object.fields().entrySet()) {
-            if ("content".equals(field.getKey())) {
-                builder.put("content", JsonArray.of(blocks));
+        JsonMaps.Builder builder = JsonMaps.builder();
+        for (Map.Entry<?, ?> field : object.entrySet()) {
+            String key = String.valueOf(field.getKey());
+            if ("content".equals(key)) {
+                builder.put("content", blocks);
             } else {
-                builder.put(field.getKey(), field.getValue());
+                builder.put(key, field.getValue());
             }
         }
         return builder.build();
@@ -569,9 +567,9 @@ public final class ContextProjection {
     }
 
     /** Reads a JSON string field when present, treating null and other types as absent metadata. */
-    private static String optionalString(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return value instanceof JsonString string ? string.value() : null;
+    private static String optionalString(Map<?, ?> object, String name) {
+        Object value = object.get(name);
+        return value instanceof String string ? string : null;
     }
 
     /** Finds an entry by identity within the active path prefix. */

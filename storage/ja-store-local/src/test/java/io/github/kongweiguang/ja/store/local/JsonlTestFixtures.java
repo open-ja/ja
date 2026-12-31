@@ -27,7 +27,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -87,7 +87,7 @@ final class JsonlTestFixtures {
                 callIndex,
                 toolCallId,
                 toolName,
-                JsonObject.builder().build(),
+                JsonMaps.empty(),
                 "fp-" + toolName,
                 ReplayPolicy.NEVER,
                 executionKey,
@@ -118,7 +118,7 @@ final class JsonlTestFixtures {
                         0,
                         batchId + ":0",
                         new ApprovalRequest(
-                                toolCallId, toolName, JsonObject.builder().build(), "approval needed"),
+                                toolCallId, toolName, JsonMaps.empty(), "approval needed"),
                         expiresAt,
                         ItemState.PENDING,
                         null,
@@ -187,6 +187,6 @@ final class JsonlTestFixtures {
     /** Creates a milestone journal draft with minimal JSON metadata. */
     static JournalEventDraft milestone(String eventType, String entryId) {
         return new JournalEventDraft(
-                eventType, entryId, JsonObject.builder().put("event", eventType).build());
+                eventType, entryId, JsonMaps.builder().put("event", eventType).build());
     }
 }

@@ -3,9 +3,7 @@ package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.mcp.McpCallResult;
 import io.github.kongweiguang.ja.mcp.McpClient;
@@ -24,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,7 +47,6 @@ public final class StdioMcpClient implements McpClient, McpResourceClient, McpPr
 
     private final McpServerConfig config;
     private final StdioMcpTransport transport;
-    private final JacksonJsonCodec codec;
     private final McpProtocolOperations protocol;
     private final boolean ownsTransport;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -130,8 +126,8 @@ public final class StdioMcpClient implements McpClient, McpResourceClient, McpPr
             JacksonJsonCodec codec) {
         this.config = Objects.requireNonNull(config, "config");
         this.transport = Objects.requireNonNull(transport, "transport");
-        this.codec = Objects.requireNonNull(codec, "codec");
-        this.protocol = new McpProtocolOperations(new McpResponseDecoder(codec));
+        this.protocol = new McpProtocolOperations(
+                new McpResponseDecoder(Objects.requireNonNull(codec, "codec")));
         this.ownsTransport = ownsTransport;
         this.notificationExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.transportListChangedRegistration =
@@ -189,7 +185,7 @@ public final class StdioMcpClient implements McpClient, McpResourceClient, McpPr
     /** Invokes a tool under this client's single fixed execution identity. */
     @Override
     public McpCallResult callTool(
-            String toolName, JsonObject arguments, CancellationToken cancellation) {
+            String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
         try {
             Objects.requireNonNull(toolName, "toolName");
             Objects.requireNonNull(arguments, "arguments");
@@ -224,7 +220,7 @@ public final class StdioMcpClient implements McpClient, McpResourceClient, McpPr
     @Override
     public McpCallResult callTool(
             String toolName,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             McpRequestContext context,
             CancellationToken cancellation) {
         return callTool(toolName, arguments, cancellation);
@@ -390,50 +386,23 @@ public final class StdioMcpClient implements McpClient, McpResourceClient, McpPr
         StringBuilder canonical = new StringBuilder();
         McpTransportSupport.appendLengthPrefixed(canonical, descriptor.name());
         McpTransportSupport.appendLengthPrefixed(canonical, descriptor.description());
-        McpTransportSupport.appendLengthPrefixed(canonical, canonicalJson(descriptor.inputSchema()));
+        McpTransportSupport.appendLengthPrefixed(
+                canonical, JsonMaps.canonical(descriptor.inputSchema()));
         return McpTransportSupport.sha256Hex(
                 canonical.toString(), "MCP stdio descriptor drift detection");
-    }
-
-    private String canonicalJson(JsonValue value) {
-        if (value instanceof JsonObject object) {
-            StringBuilder canonical = new StringBuilder("{");
-            boolean first = true;
-            for (Map.Entry<String, JsonValue> entry : new TreeMap<>(object.fields()).entrySet()) {
-                if (!first) {
-                    canonical.append(',');
-                }
-                first = false;
-                canonical.append(codec.toJson(JsonValue.of(entry.getKey())))
-                        .append(':')
-                        .append(canonicalJson(entry.getValue()));
-            }
-            return canonical.append('}').toString();
-        }
-        if (value instanceof JsonArray array) {
-            StringBuilder canonical = new StringBuilder("[");
-            for (int index = 0; index < array.values().size(); index++) {
-                if (index > 0) {
-                    canonical.append(',');
-                }
-                canonical.append(canonicalJson(array.values().get(index)));
-            }
-            return canonical.append(']').toString();
-        }
-        return codec.toJson(value);
     }
 
     private static McpExchange exchangeFor(StdioMcpTransport.StdioSession session) {
         return new McpExchange() {
             @Override
-            public JsonObject request(
-                    String method, JsonObject params, CancellationToken cancellation) {
+            public Map<String, Object> request(
+                    String method, Map<String, Object> params, CancellationToken cancellation) {
                 return session.sendRequest(method, params, cancellation);
             }
 
             @Override
             public void notify(
-                    String method, JsonObject params, CancellationToken cancellation) {
+                    String method, Map<String, Object> params, CancellationToken cancellation) {
                 session.sendNotification(method, params, cancellation);
             }
         };

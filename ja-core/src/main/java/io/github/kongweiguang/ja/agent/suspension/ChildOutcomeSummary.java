@@ -3,7 +3,8 @@ package io.github.kongweiguang.ja.agent.suspension;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -20,11 +21,12 @@ public record ChildOutcomeSummary(
         RunKey childKey,
         RunState state,
         String summaryText,
-        JsonObject structuredValue,
+        Map<String, Object> structuredValue,
         String errorMessage) {
     /** Requires non-null child identity and observed run state. */
     public ChildOutcomeSummary {
         Objects.requireNonNull(childKey, "childKey");
         Objects.requireNonNull(state, "state");
+        structuredValue = structuredValue == null ? null : JsonMaps.copyObject(structuredValue);
     }
 }

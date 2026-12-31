@@ -89,7 +89,7 @@ import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -147,7 +147,7 @@ class Phase10RemediationTest {
                 "Confirm", "desc", Phase9TestFixtures.openObjectSchema());
         ToolGuardrail askApprovalGuardrail = (ctx, tool, args) ->
                 tool.definition().name().equals("transfer")
-                        ? new GuardrailDecision.AskApproval("needs ok", JsonObject.empty())
+                        ? new GuardrailDecision.AskApproval("needs ok", Map.of())
                         : new GuardrailDecision.Allow();
         ToolBatchPreflight preflight = new ToolBatchPreflight(
                 new NetworkntJsonSchemaValidator(),
@@ -158,8 +158,8 @@ class Phase10RemediationTest {
                 call -> Optional.empty());
         AssistantMessage assistant = Phase9TestFixtures.assistantMessage(
                 List.of(
-                        ToolCall.of("c1", "delete_db", JsonObject.empty()),
-                        ToolCall.of("c2", "transfer", JsonObject.empty())),
+                        ToolCall.of("c1", "delete_db", Map.of()),
+                        ToolCall.of("c2", "transfer", Map.of())),
                 StopReason.TOOL_USE,
                 Usage.ZERO,
                 holder.model);
@@ -199,7 +199,7 @@ class Phase10RemediationTest {
                 0,
                 "call-1",
                 "wipe_all",
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(sensitive, ApprovalPolicy.defaults()),
                 ReplayPolicy.NEVER,
                 "ek-did",
@@ -494,7 +494,7 @@ class Phase10RemediationTest {
                     return ToolResult.text("late");
                 }));
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c1", "charge", JsonObject.empty())
+                .enqueueToolCall("c1", "charge", Map.of())
                 .enqueueText("next-run-ok");
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .store(store)
@@ -603,7 +603,7 @@ class Phase10RemediationTest {
                         "item-1",
                         0,
                         "batch-cancel:0",
-                        new ApprovalRequest("c1", "noop", JsonObject.empty(), "ok"),
+                        new ApprovalRequest("c1", "noop", Map.of(), "ok"),
                         BASE_TIME.plusSeconds(60L),
                         ItemState.CANCELLED,
                         null,
@@ -625,7 +625,7 @@ class Phase10RemediationTest {
                 ToolFlags.builder().readOnly(false).requiresApproval(true).replayPolicy(ReplayPolicy.NEVER).build(),
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text("ran")));
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c1", "approve_me", JsonObject.empty());
+                .enqueueToolCall("c1", "approve_me", Map.of());
         InMemoryAgentStore store = new InMemoryAgentStore();
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .store(store)
@@ -659,8 +659,8 @@ class Phase10RemediationTest {
                 List.of());
         AssistantMessage assistant = Phase9TestFixtures.assistantMessage(
                 List.of(
-                        ToolCall.of("c1", "allowed_tool", JsonObject.empty()),
-                        ToolCall.of("c2", "hidden_tool", JsonObject.empty())),
+                        ToolCall.of("c1", "allowed_tool", Map.of()),
+                        ToolCall.of("c2", "hidden_tool", Map.of())),
                 StopReason.TOOL_USE,
                 Usage.ZERO,
                 holder.model);
@@ -721,14 +721,14 @@ class Phase10RemediationTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return base.execute(context, arguments, cancellation, updates);
             }
         };
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c1", "env_exec", JsonObject.empty())
+                .enqueueToolCall("c1", "env_exec", Map.of())
                 .enqueueText("done-after-reject");
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .tool(dynamicEnvTool)
@@ -852,7 +852,7 @@ class Phase10RemediationTest {
                 0,
                 "c1",
                 "vanished_tool",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-old",
                 ReplayPolicy.NEVER,
                 "ek-vanished",
@@ -903,7 +903,7 @@ class Phase10RemediationTest {
                 .enqueueToolCall(
                         "stray-1",
                         ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL,
-                        JsonObject.builder().put("summary", "wrong-channel").build())
+                        JsonMaps.of("summary", "wrong-channel"))
                 .enqueueText("{\"summary\":\"recovered-json\"}");
         InMemoryAgentStore store = new InMemoryAgentStore();
         ModelRef model = ModelRef.mock("native-schema-stray");
@@ -928,7 +928,7 @@ class Phase10RemediationTest {
     void commitToolBatchPersistsToolExecutionEndInDurableJournal() throws Exception {
         AgentTool echoTool = Phase9TestFixtures.readOnlyTool("echo_msg", args -> "pong");
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-echo", "echo_msg", JsonObject.empty())
+                .enqueueToolCall("call-echo", "echo_msg", Map.of())
                 .enqueueText("done");
         InMemoryAgentStore store = new InMemoryAgentStore();
         ModelRef model = ModelRef.mock("durable-tool-end");
@@ -948,10 +948,10 @@ class Phase10RemediationTest {
                     .filter(event -> "tool.execution_end".equals(event.eventType()))
                     .findFirst()
                     .orElseThrow(() -> new AssertionError("Expected durable tool.execution_end event"));
-            assertEquals("call-echo", toolEnd.payload().getString("toolCallId"));
-            assertEquals("echo_msg", toolEnd.payload().getString("toolName"));
-            assertNotNull(toolEnd.payload().getString("executionKey"));
-            assertNotNull(toolEnd.payload().getObject("result"));
+            assertEquals("call-echo", JsonMaps.getString(toolEnd.payload(), "toolCallId"));
+            assertEquals("echo_msg", JsonMaps.getString(toolEnd.payload(), "toolName"));
+            assertNotNull(JsonMaps.getString(toolEnd.payload(), "executionKey"));
+            assertNotNull(JsonMaps.getObject(toolEnd.payload(), "result"));
             long batchCommittedIndex = -1L;
             long toolEndIndex = -1L;
             for (int i = 0; i < events.size(); i++) {
@@ -980,7 +980,7 @@ class Phase10RemediationTest {
                 callIndex,
                 callId,
                 tool.definition().name(),
-                JsonObject.empty(),
+                Map.of(),
                 ToolBatchPreflight.computeToolFingerprint(tool, policy),
                 tool.flags().replayPolicy(),
                 "ek-" + batchId + "-" + callIndex,
@@ -1012,7 +1012,7 @@ class Phase10RemediationTest {
                 userEntryId, sessionKey.sessionId(), header.tipEntryId(), header.version() + 1L,
                 UserMessage.text("go"), now);
         AssistantMessage assistant = Phase9TestFixtures.assistantMessage(
-                List.of(ToolCall.of(callId, toolName, JsonObject.empty())),
+                List.of(ToolCall.of(callId, toolName, Map.of())),
                 StopReason.TOOL_USE,
                 Usage.ZERO,
                 snapshot.defaultModel());
@@ -1085,7 +1085,7 @@ class Phase10RemediationTest {
                 0,
                 "c-rd",
                 "direct_tool",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-rd",
                 ReplayPolicy.SAFE,
                 "ek-rd",
@@ -1130,7 +1130,7 @@ class Phase10RemediationTest {
                 0,
                 "c-rd",
                 "direct_tool",
-                JsonObject.empty(),
+                Map.of(),
                 "fp-rd",
                 ReplayPolicy.SAFE,
                 "ek-rd",

@@ -17,8 +17,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -88,12 +87,12 @@ class SuspensionDomainTest {
     /** Verifies request/answer kind symmetry across APPROVAL, USER_INPUT, and CHILD_WAIT. */
     @Test
     void enforcesRequestAnswerKindSymmetryAndBatchResolution() {
-        ApprovalRequest approvalReq = new ApprovalRequest("call-1", "refund", JsonObject.empty(), "risk");
-        InputRequest inputReq = new InputRequest("Confirm", "details", JsonObject.empty());
+        ApprovalRequest approvalReq = new ApprovalRequest("call-1", "refund", Map.of(), "risk");
+        InputRequest inputReq = new InputRequest("Confirm", "details", Map.of());
         ChildWaitRequest waitReq = new ChildWaitRequest(List.of(CHILD_KEY), true, NOW.plusSeconds(60L));
 
         ApprovalAnswer approvalAns = new ApprovalAnswer(true, "ok");
-        InputSubmission inputAns = new InputSubmission(JsonObject.builder().put("ok", true).build());
+        InputSubmission inputAns = new InputSubmission(JsonMaps.of("ok", true));
         ChildWaitResult waitAns = new ChildWaitResult(
                 List.of(new ChildOutcomeSummary(CHILD_KEY, RunState.COMPLETED, "done", null, null)),
                 false);
@@ -150,7 +149,7 @@ class SuspensionDomainTest {
         SuspensionSubmission approval = new SuspensionSubmission(
                 "item-1", 0L, "op-1", "user-1", new ApprovalAnswer(true, "approved"));
         SuspensionSubmission input = new SuspensionSubmission(
-                "item-2", 0L, "op-2", "user-1", new InputSubmission(JsonObject.empty()));
+                "item-2", 0L, "op-2", "user-1", new InputSubmission(Map.of()));
         SuspensionSubmission forgedChild = new SuspensionSubmission(
                 "item-3", 0L, "op-3", "user-1", new ChildWaitResult(List.of(), false));
 
@@ -168,36 +167,36 @@ class SuspensionDomainTest {
         AgentTool tool = Tools.define(
                 "deploy",
                 "deploy",
-                JsonObject.builder().put("type", "object").build(),
+                JsonMaps.of("type", "object"),
                 ToolFlags.defaults(),
                 (c, args, cancel, sink) -> CompletableFuture.completedFuture(ToolResult.text("ok")));
-        JsonObject arguments = JsonObject.builder()
+        Map<String, Object> arguments = JsonMaps.builder()
                 .put("apiKey", "sk-secret-123456")
                 .put("authorizationHeader", "Bearer super-secret")
                 .put("service", "billing-" + "x".repeat(300))
                 .put("max_tokens", 128)
-                .put("payload", JsonObject.builder().put("nested", "secret").build())
-                .put("tags", JsonArray.of())
+                .put("payload", JsonMaps.of("nested", "secret"))
+                .put("tags", List.of())
                 .build();
 
-        JsonObject strict = DefaultApprovalArgumentProjector.strictDefault().project(ctx, tool, arguments);
-        assertEquals(DefaultApprovalArgumentProjector.REDACTED, strict.getString("apiKey"));
-        assertEquals(DefaultApprovalArgumentProjector.REDACTED, strict.getString("authorizationHeader"));
-        assertEquals("string", strict.getObject("service").getString("type"));
-        assertEquals("number", strict.getObject("max_tokens").getString("type"));
-        assertEquals("object", strict.getObject("payload").getString("type"));
-        assertEquals("array", strict.getObject("tags").getString("type"));
+        Map<String, Object> strict = DefaultApprovalArgumentProjector.strictDefault().project(ctx, tool, arguments);
+        assertEquals(DefaultApprovalArgumentProjector.REDACTED, JsonMaps.getString(strict, "apiKey"));
+        assertEquals(DefaultApprovalArgumentProjector.REDACTED, JsonMaps.getString(strict, "authorizationHeader"));
+        assertEquals("string", JsonMaps.getString(JsonMaps.getObject(strict, "service"), "type"));
+        assertEquals("number", JsonMaps.getString(JsonMaps.getObject(strict, "max_tokens"), "type"));
+        assertEquals("object", JsonMaps.getString(JsonMaps.getObject(strict, "payload"), "type"));
+        assertEquals("array", JsonMaps.getString(JsonMaps.getObject(strict, "tags"), "type"));
 
         DefaultApprovalArgumentProjector allowlisted = DefaultApprovalArgumentProjector.withAllowedFields(
                 Map.of("*", List.of("apiKey", "service", "payload")));
-        JsonObject projected = allowlisted.project(ctx, tool, arguments);
+        Map<String, Object> projected = allowlisted.project(ctx, tool, arguments);
         // Sensitive keys are always redacted even when allowlisted.
-        assertEquals(DefaultApprovalArgumentProjector.REDACTED, projected.getString("apiKey"));
+        assertEquals(DefaultApprovalArgumentProjector.REDACTED, JsonMaps.getString(projected, "apiKey"));
         assertEquals(
                 DefaultApprovalArgumentProjector.MAX_ALLOWLISTED_STRING_LENGTH,
-                projected.getString("service").length());
+                JsonMaps.getString(projected, "service").length());
         // Nested objects remain metadata-only even when allowlisted.
-        assertEquals("object", projected.getObject("payload").getString("type"));
+        assertEquals("object", JsonMaps.getString(JsonMaps.getObject(projected, "payload"), "type"));
     }
 
     /** Verifies DueSuspension exposes itemId and rejects missing or blank ownership fields. */
@@ -207,7 +206,7 @@ class SuspensionDomainTest {
                 "item-due-1",
                 0,
                 null,
-                new ApprovalRequest("call-1", "delete", JsonObject.empty(), "confirm"),
+                new ApprovalRequest("call-1", "delete", Map.of(), "confirm"),
                 NOW,
                 ItemState.PENDING,
                 null,

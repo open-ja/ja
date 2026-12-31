@@ -15,13 +15,7 @@ import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -30,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,30 +61,30 @@ class Wave5JsonAndWireRegressionTest {
         String specialKey = "k\"\\\t\n\u0000\u001F";
         String unicodeText = "hello 世界 \uD83D\uDE80 \uD83D\uDE00 \"quoted\" \\slash\\";
 
-        JsonObject nested = JsonObject.builder()
+        Map<String, Object> nested = JsonMaps.builder()
                 .put("controls", controlChars.toString())
                 .put(specialKey, unicodeText)
-                .put("emptyObj", JsonObject.empty())
-                .put("emptyArr", JsonArray.of(List.of()))
-                .put("boolTrue", JsonBoolean.TRUE)
-                .put("boolFalse", JsonBoolean.FALSE)
-                .putNull("nullVal")
-                .put("zero", JsonNumber.of(0L))
-                .put("negOne", JsonNumber.of(-1L))
-                .put("int1024", JsonNumber.of(1024L))
-                .put("longMin", JsonNumber.of(Long.MIN_VALUE))
-                .put("longMax", JsonNumber.of(Long.MAX_VALUE))
-                .put("bdScale", JsonNumber.of(new BigDecimal("1.00")))
-                .put("bdSmall", JsonNumber.of(new BigDecimal("0.005")))
-                .put("bdExp", JsonNumber.of(new BigDecimal("1E+10")))
-                .put("bdNegZero", JsonNumber.of(new BigDecimal("-0.0")))
-                .put("arr", JsonArray.of(List.of(
-                        JsonNull.INSTANCE,
-                        JsonBoolean.TRUE,
-                        JsonBoolean.FALSE,
-                        JsonString.of(controlChars.toString()),
-                        JsonNumber.of(new BigDecimal("1.00")),
-                        JsonObject.builder().put("inner", unicodeText).build())))
+                .put("emptyObj", Map.of())
+                .put("emptyArr", List.of())
+                .put("boolTrue", Boolean.TRUE)
+                .put("boolFalse", Boolean.FALSE)
+                .put("nullVal", null)
+                .put("zero", 0L)
+                .put("negOne", -1L)
+                .put("int1024", 1024L)
+                .put("longMin", Long.MIN_VALUE)
+                .put("longMax", Long.MAX_VALUE)
+                .put("bdScale", new BigDecimal("1.00"))
+                .put("bdSmall", new BigDecimal("0.005"))
+                .put("bdExp", new BigDecimal("1E+10"))
+                .put("bdNegZero", new BigDecimal("-0.0"))
+                .put("arr", Arrays.asList(
+                        null,
+                        Boolean.TRUE,
+                        Boolean.FALSE,
+                        controlChars.toString(),
+                        new BigDecimal("1.00"),
+                        JsonMaps.of("inner", unicodeText)))
                 .build();
 
         Map<String, Object> referenceGraph = new LinkedHashMap<>();
@@ -123,16 +118,16 @@ class Wave5JsonAndWireRegressionTest {
         assertEquals(expected, actual);
 
         // Verify scalar roots match Jackson directly as well.
-        List<JsonValue> scalars = List.of(
-                JsonNull.INSTANCE,
-                JsonBoolean.TRUE,
-                JsonBoolean.FALSE,
-                JsonString.of(controlChars.toString()),
-                JsonString.of(unicodeText),
-                JsonNumber.of(new BigDecimal("1.00")),
-                JsonNumber.of(new BigDecimal("0.005")),
-                JsonNumber.of(new BigDecimal("1E+10")),
-                JsonNumber.of(new BigDecimal("-0.0")));
+        List<Object> scalars = Arrays.asList(
+                null,
+                Boolean.TRUE,
+                Boolean.FALSE,
+                controlChars.toString(),
+                unicodeText,
+                new BigDecimal("1.00"),
+                new BigDecimal("0.005"),
+                new BigDecimal("1E+10"),
+                new BigDecimal("-0.0"));
         List<Object> refScalars = new ArrayList<>();
         refScalars.add(null);
         refScalars.add(Boolean.TRUE);
@@ -149,9 +144,9 @@ class Wave5JsonAndWireRegressionTest {
 
         // Verify large payload past the 8 KiB retention cap leaves subsequent platform-thread encodes clean.
         String huge = "x".repeat(16_384) + "\n\"\\";
-        String hugeJson = shared.toJson(JsonString.of(huge));
+        String hugeJson = shared.toJson(huge);
         assertEquals(reference.writeValueAsString(huge), hugeJson);
-        assertEquals("\"ok\"", shared.toJson(JsonString.of("ok")));
+        assertEquals("\"ok\"", shared.toJson("ok"));
     }
 
     /** Verifies fast-path wire delta emission matches Jackson generator output byte-for-byte. */
@@ -187,7 +182,7 @@ class Wave5JsonAndWireRegressionTest {
         JacksonJsonCodec indentedCodec = new JacksonJsonCodec(indentedMapper);
         assertFalse(indentedCodec.usesDefaultFormatting());
 
-        JsonObject sample = JsonObject.builder().put("a", 1).put("b", "two").build();
+        Map<String, Object> sample = JsonMaps.of("a", 1, "b", "two");
         String indentedJson = indentedCodec.toJson(sample);
         assertTrue(indentedJson.contains("\n"), () -> "Expected indented JSON, got: " + indentedJson);
         assertTrue(indentedJson.contains("  \"a\""), () -> "Expected indented field, got: " + indentedJson);
@@ -205,7 +200,7 @@ class Wave5JsonAndWireRegressionTest {
         ObjectMapper escapingMapper = new ObjectMapper();
         escapingMapper.getFactory().setCharacterEscapes(new AngleBracketEscapes());
         JacksonJsonCodec escapingCodec = new JacksonJsonCodec(escapingMapper);
-        assertEquals("\"\\u003Ctag\\u003E\"", escapingCodec.toJson(JsonString.of("<tag>")));
+        assertEquals("\"\\u003Ctag\\u003E\"", escapingCodec.toJson("<tag>"));
 
         AgentEventWireCodec escapingWireCodec = new AgentEventWireCodec(escapingCodec);
         AgentEvent.MessageDelta htmlDelta = new AgentEvent.MessageDelta(
@@ -239,11 +234,11 @@ class Wave5JsonAndWireRegressionTest {
                     for (int i = 0; i < 20; i++) {
                         String payload = "v-" + workerId + "-" + i + "-\t\n\"\\\u0007世界\uD83D\uDE80"
                                 + (i == 19 ? "z".repeat(10_000) : "");
-                        JsonObject obj = JsonObject.builder()
+                        Map<String, Object> obj = JsonMaps.builder()
                                 .put("w", workerId)
                                 .put("i", i)
                                 .put("p", payload)
-                                .put("d", JsonNumber.of(new BigDecimal("1.00")))
+                                .put("d", new BigDecimal("1.00"))
                                 .build();
                         Map<String, Object> refMap = new LinkedHashMap<>();
                         refMap.put("w", workerId);

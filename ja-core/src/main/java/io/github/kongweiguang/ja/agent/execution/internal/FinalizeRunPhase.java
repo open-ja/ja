@@ -18,10 +18,11 @@ import io.github.kongweiguang.ja.agent.store.transition.RunTransitionRules;
 import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,11 +91,11 @@ final class FinalizeRunPhase {
                     ? RunSupport.safeError(segment.run.errorMessage())
                     : RunSupport.safeError(failure.getMessage());
         }
-        JsonObject terminalJson = targetState == RunState.COMPLETED
+        Map<String, Object> terminalJson = targetState == RunState.COMPLETED
                 ? (segment.validatedStructuredJson != null
                         ? segment.validatedStructuredJson
-                        : (segment.validatedStructuredValue instanceof JsonObject jsonObject
-                                ? jsonObject
+                        : (segment.validatedStructuredValue instanceof Map<?, ?> map
+                                ? JsonMaps.copyObject(map)
                                 : segment.run.terminalResultJson()))
                 : null;
         ensureStructuredOutputSatisfiedForCompletion(segment, targetState, terminalJson);
@@ -356,7 +357,7 @@ final class FinalizeRunPhase {
      * run without its required durable JSON payload.
      */
     private static void ensureStructuredOutputSatisfiedForCompletion(
-            RunSegmentContext segment, RunState targetState, JsonObject terminalJson) {
+            RunSegmentContext segment, RunState targetState, Map<String, Object> terminalJson) {
         if (targetState != RunState.COMPLETED) {
             return;
         }

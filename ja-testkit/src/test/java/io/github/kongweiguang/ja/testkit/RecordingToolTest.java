@@ -9,7 +9,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
 import java.time.Duration;
@@ -48,7 +48,7 @@ final class RecordingToolTest {
         ToolCallContext ctx = context("call-1", "exec-1");
         ExecutionException firstError = Assertions.assertThrows(
                 ExecutionException.class,
-                () -> tool.execute(ctx, JsonObject.empty(), CancellationToken.none(), ToolUpdateSink.noop())
+                () -> tool.execute(ctx, JsonMaps.empty(), CancellationToken.none(), ToolUpdateSink.noop())
                         .toCompletableFuture()
                         .get(5L, TimeUnit.SECONDS));
         Assertions.assertInstanceOf(IllegalStateException.class, firstError.getCause());
@@ -56,7 +56,7 @@ final class RecordingToolTest {
         clock.advance(Duration.ofSeconds(5L));
         ToolResult second = tool.execute(
                         ctx,
-                        JsonObject.builder().put("amount", 10L).build(),
+                        JsonMaps.builder().put("amount", 10L).build(),
                         CancellationToken.none(),
                         ToolUpdateSink.noop())
                 .toCompletableFuture()
@@ -66,7 +66,7 @@ final class RecordingToolTest {
         Assertions.assertEquals(ManualClock.DEFAULT_INITIAL, tool.invocations().get(0).startedAt());
         Assertions.assertEquals(
                 ManualClock.DEFAULT_INITIAL.plusSeconds(5L), tool.invocations().get(1).startedAt());
-        Assertions.assertEquals(10, tool.lastInvocation().arguments().getInt("amount"));
+        Assertions.assertEquals(10, JsonMaps.getInt(tool.lastInvocation().arguments(), "amount"));
 
         tool.reset();
         Assertions.assertEquals(0, tool.invocationCount());
@@ -83,7 +83,7 @@ final class RecordingToolTest {
             CompletableFuture<ToolResult> future = CompletableFuture.supplyAsync(() ->
                     tool.execute(
                                     context("call-cancel", "exec-cancel"),
-                                    JsonObject.empty(),
+                                    JsonMaps.empty(),
                                     cts,
                                     ToolUpdateSink.noop())
                             .toCompletableFuture()

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.middleware;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -31,10 +32,10 @@ public sealed interface GuardrailDecision permits
     }
 
     /** Replaces arguments and forces revalidation before any tool execution proceeds. */
-    record Transform(JsonObject arguments) implements GuardrailDecision {
-        /** Rejects null replacement arguments. */
+    record Transform(Map<String, Object> arguments) implements GuardrailDecision {
+        /** Rejects null replacement arguments and freezes an insertion-ordered copy. */
         public Transform {
-            Objects.requireNonNull(arguments, "arguments");
+            arguments = JsonMaps.copyObject(Objects.requireNonNull(arguments, "arguments"));
         }
     }
 
@@ -42,19 +43,19 @@ public sealed interface GuardrailDecision permits
      * Suspends the tool batch for explicit human approval carrying a redacted argument summary so
      * reviewers never see raw secrets or unauthorized fields.
      */
-    record AskApproval(String reason, JsonObject argumentSummary) implements GuardrailDecision {
+    record AskApproval(String reason, Map<String, Object> argumentSummary) implements GuardrailDecision {
         /** Validates that approval requests carry a non-blank reason and non-null summary. */
         public AskApproval {
             Objects.requireNonNull(reason, "reason");
             if (reason.isBlank()) {
                 throw new IllegalArgumentException("reason cannot be blank");
             }
-            Objects.requireNonNull(argumentSummary, "argumentSummary");
+            argumentSummary = JsonMaps.copyObject(Objects.requireNonNull(argumentSummary, "argumentSummary"));
         }
     }
 
     /** Suspends the tool batch to collect structured user input validated against {@code schema}. */
-    record AskInput(String title, String description, JsonObject schema) implements GuardrailDecision {
+    record AskInput(String title, String description, Map<String, Object> schema) implements GuardrailDecision {
         /** Validates that interactive prompts carry a non-blank title, description, and schema. */
         public AskInput {
             Objects.requireNonNull(title, "title");
@@ -62,7 +63,7 @@ public sealed interface GuardrailDecision permits
                 throw new IllegalArgumentException("title cannot be blank");
             }
             Objects.requireNonNull(description, "description");
-            Objects.requireNonNull(schema, "schema");
+            schema = JsonMaps.copyObject(Objects.requireNonNull(schema, "schema"));
         }
     }
 }

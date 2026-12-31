@@ -2,7 +2,6 @@
 package io.github.kongweiguang.ja.agent.tool.search;
 
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -154,8 +153,8 @@ public final class Bm25ToolSearchStrategy implements ToolSearchStrategy {
         } else if (candidate.origin() instanceof ToolOrigin.Extension ext) {
             secondary.addAll(tokenize(ext.extensionId()));
         }
-        if (candidate.parametersSchema().get("properties") instanceof JsonObject props) {
-            props.fields().keySet().forEach(key -> secondary.addAll(tokenize(key)));
+        if (candidate.parametersSchema().get("properties") instanceof Map<?, ?> props) {
+            props.keySet().forEach(key -> secondary.addAll(tokenize(String.valueOf(key))));
         }
         List<String> descTokens = tokenize(candidate.description());
         Map<String, Integer> descFreq = new HashMap<>();

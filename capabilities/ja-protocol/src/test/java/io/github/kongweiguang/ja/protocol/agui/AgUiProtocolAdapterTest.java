@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.protocol.agui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -39,9 +40,8 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -100,12 +100,12 @@ class AgUiProtocolAdapterTest {
                 () -> adapter.encodeResponse(result, ProtocolResponseOptions.defaults()));
         assertEquals(JaErrorCode.INVALID_ARGUMENT, rejected.errorCode());
 
-        JsonObject errorJson = CODEC.parseObject(adapter.encodeError(
+        Map<String, Object> errorJson = CODEC.parseObject(adapter.encodeError(
                 JaException.unauthorized("Invalid key sk-secret-token-999")));
-        assertEquals("RUN_ERROR", errorJson.getString("type"));
-        assertEquals(JaErrorCode.UNAUTHORIZED.code(), errorJson.getString("code"));
-        assertNotNull(errorJson.getString("message"));
-        assertFalse(errorJson.getString("message").contains("sk-secret-token-999"));
+        assertEquals("RUN_ERROR", JsonMaps.getString(errorJson, "type"));
+        assertEquals(JaErrorCode.UNAUTHORIZED.code(), JsonMaps.getString(errorJson, "code"));
+        assertNotNull(JsonMaps.getString(errorJson, "message"));
+        assertFalse(JsonMaps.getString(errorJson, "message").contains("sk-secret-token-999"));
         assertFalse(errorJson.containsKey("error"));
         assertNotNull(errorJson.get("timestamp"));
     }
@@ -201,7 +201,7 @@ class AgUiProtocolAdapterTest {
                 live(seq++, new AgentEvent.MessageDelta(RUN_KEY, "a1",
                         new AssistantMessageEvent.ThinkingDelta(0, " weather.", emptyAssistant(StopReason.STOP)))),
                 2L));
-        ToolCall call = ToolCall.of("tc-1", "get_weather", JsonObject.builder().put("city", "Shanghai").build());
+        ToolCall call = ToolCall.of("tc-1", "get_weather", JsonMaps.of("city", "Shanghai"));
         allFrames.addAll(session.onLiveEvent(
                 live(seq++, new AgentEvent.MessageDelta(RUN_KEY, "a1",
                         new AssistantMessageEvent.ToolCallStart(1, "tc-1", "get_weather", emptyAssistant(StopReason.TOOL_USE)))),
@@ -244,8 +244,8 @@ class AgUiProtocolAdapterTest {
         allFrames.addAll(session.onComplete(new WireCompletionContext(RUN_KEY, 1L, RunState.COMPLETED, true)));
         assertTrue(session.onHeartbeat().isEmpty(), "Post-terminal heartbeat must emit no frames");
 
-        List<JsonObject> events = parseDataFrames(allFrames);
-        List<String> types = events.stream().map(obj -> obj.getString("type")).toList();
+        List<Map<String, Object>> events = parseDataFrames(allFrames);
+        List<String> types = events.stream().map(obj -> JsonMaps.getString(obj, "type")).toList();
         assertEquals(List.of(
                 "RUN_STARTED",
                 "STEP_STARTED",
@@ -268,19 +268,19 @@ class AgUiProtocolAdapterTest {
                 "STEP_FINISHED",
                 "RUN_FINISHED"), types);
 
-        assertEquals("thread-1", events.get(0).getString("threadId"));
-        assertEquals("run-1", events.get(0).getString("runId"));
-        assertEquals("turn-0", events.get(1).getString("stepName"));
-        assertEquals("reasoning", events.get(3).getString("role"));
-        assertEquals("get_weather", events.get(8).getString("toolCallName"));
+        assertEquals("thread-1", JsonMaps.getString(events.get(0), "threadId"));
+        assertEquals("run-1", JsonMaps.getString(events.get(0), "runId"));
+        assertEquals("turn-0", JsonMaps.getString(events.get(1), "stepName"));
+        assertEquals("reasoning", JsonMaps.getString(events.get(3), "role"));
+        assertEquals("get_weather", JsonMaps.getString(events.get(8), "toolCallName"));
         assertFalse(events.get(8).containsKey("parentMessageId"),
                 "TOOL_CALL_START must omit parentMessageId when no text message preceded it");
-        assertEquals("tool", events.get(11).getString("role"));
-        assertEquals("tool-res-tc-1", events.get(11).getString("messageId"));
-        assertEquals("Sunny 26C", events.get(11).getString("content"));
-        assertEquals("ja.usage", events.get(12).getString("name"));
-        assertEquals("assistant", events.get(15).getString("role"));
-        assertEquals("success", events.get(19).getObject("outcome").getString("type"));
+        assertEquals("tool", JsonMaps.getString(events.get(11), "role"));
+        assertEquals("tool-res-tc-1", JsonMaps.getString(events.get(11), "messageId"));
+        assertEquals("Sunny 26C", JsonMaps.getString(events.get(11), "content"));
+        assertEquals("ja.usage", JsonMaps.getString(events.get(12), "name"));
+        assertEquals("assistant", JsonMaps.getString(events.get(15), "role"));
+        assertEquals("success", JsonMaps.getString(JsonMaps.getObject(events.get(19), "outcome"), "type"));
     }
 
     @Test
@@ -307,18 +307,18 @@ class AgUiProtocolAdapterTest {
                 live(4L, new AgentEvent.RunCompleted(RUN_KEY, completedResult("clean answer"))),
                 3L));
 
-        List<JsonObject> events = parseDataFrames(frames);
-        List<JsonObject> starts = events.stream()
-                .filter(e -> "TEXT_MESSAGE_START".equals(e.getString("type")))
+        List<Map<String, Object>> events = parseDataFrames(frames);
+        List<Map<String, Object>> starts = events.stream()
+                .filter(e -> "TEXT_MESSAGE_START".equals(JsonMaps.getString(e, "type")))
                 .toList();
-        List<JsonObject> ends = events.stream()
-                .filter(e -> "TEXT_MESSAGE_END".equals(e.getString("type")))
+        List<Map<String, Object>> ends = events.stream()
+                .filter(e -> "TEXT_MESSAGE_END".equals(JsonMaps.getString(e, "type")))
                 .toList();
         assertEquals(2, starts.size());
         assertEquals(2, ends.size());
-        assertNotEquals(starts.get(0).getString("messageId"), starts.get(1).getString("messageId"));
-        assertEquals(starts.get(0).getString("messageId"), ends.get(0).getString("messageId"));
-        assertEquals(starts.get(1).getString("messageId"), ends.get(1).getString("messageId"));
+        assertNotEquals(JsonMaps.getString(starts.get(0), "messageId"), JsonMaps.getString(starts.get(1), "messageId"));
+        assertEquals(JsonMaps.getString(starts.get(0), "messageId"), JsonMaps.getString(ends.get(0), "messageId"));
+        assertEquals(JsonMaps.getString(starts.get(1), "messageId"), JsonMaps.getString(ends.get(1), "messageId"));
     }
 
     @Test
@@ -327,7 +327,7 @@ class AgUiProtocolAdapterTest {
         WireTranslationSession session = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START));
 
-        JsonObject schema = JsonObject.builder().put("type", "object").build();
+        Map<String, Object> schema = JsonMaps.of("type", "object");
         SuspensionBatch batch = new SuspensionBatch(
                 "batch-9",
                 RUN_KEY,
@@ -337,7 +337,7 @@ class AgUiProtocolAdapterTest {
                         new SuspensionItem(
                                 "item-1", 0, "intent-1",
                                 new ApprovalRequest("tc-approve", "delete_row",
-                                        JsonObject.builder().put("id", 7).build(), "Confirm deletion"),
+                                        JsonMaps.of("id", 7), "Confirm deletion"),
                                 null, ItemState.PENDING, null, null, null, null),
                         new SuspensionItem(
                                 "item-2", 1, null,
@@ -346,7 +346,7 @@ class AgUiProtocolAdapterTest {
                         new SuspensionItem(
                                 "item-3", 2, "intent-3",
                                 new ExternalCallRequest("tc-ext", "client_sign",
-                                        JsonObject.builder().put("doc", "a").build(), "browser", "exec-3", null),
+                                        JsonMaps.of("doc", "a"), "browser", "exec-3", null),
                                 null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(),
                 null);
@@ -358,31 +358,31 @@ class AgUiProtocolAdapterTest {
         frames.addAll(session.onLiveEvent(live(2L, new AgentEvent.RunSuspended(RUN_KEY, "batch-9", 0)), 3L));
         frames.addAll(session.onComplete(new WireCompletionContext(RUN_KEY, 1L, RunState.SUSPENDED, true)));
 
-        List<JsonObject> events = parseDataFrames(frames);
+        List<Map<String, Object>> events = parseDataFrames(frames);
         assertEquals(List.of("RUN_STARTED", "STEP_STARTED", "STEP_FINISHED", "RUN_FINISHED"),
-                events.stream().map(e -> e.getString("type")).toList());
-        JsonObject finish = events.getLast();
-        JsonObject outcome = finish.getObject("outcome");
-        assertEquals("interrupt", outcome.getString("type"));
-        JsonArray interrupts = outcome.getArray("interrupts");
+                events.stream().map(e -> JsonMaps.getString(e, "type")).toList());
+        Map<String, Object> finish = events.getLast();
+        Map<String, Object> outcome = JsonMaps.getObject(finish, "outcome");
+        assertEquals("interrupt", JsonMaps.getString(outcome, "type"));
+        List<Object> interrupts = JsonMaps.getList(outcome, "interrupts");
         assertEquals(3, interrupts.size());
 
-        JsonObject first = (JsonObject) interrupts.get(0);
-        assertEquals("batch-9:item-1", first.getString("id"));
-        assertEquals("approval", first.getString("reason"));
-        assertEquals("tc-approve", first.getString("toolCallId"));
-        assertEquals("batch-9", first.getObject("metadata").getString("batchId"));
-        assertEquals("item-1", first.getObject("metadata").getString("itemId"));
-        assertEquals(2, first.getObject("metadata").getInt("revision"));
-        assertEquals("APPROVAL", first.getObject("metadata").getString("kind"));
+        Map<String, Object> first = asMap(interrupts.get(0));
+        assertEquals("batch-9:item-1", JsonMaps.getString(first, "id"));
+        assertEquals("approval", JsonMaps.getString(first, "reason"));
+        assertEquals("tc-approve", JsonMaps.getString(first, "toolCallId"));
+        assertEquals("batch-9", JsonMaps.getString(JsonMaps.getObject(first, "metadata"), "batchId"));
+        assertEquals("item-1", JsonMaps.getString(JsonMaps.getObject(first, "metadata"), "itemId"));
+        assertEquals(2, JsonMaps.getInt(JsonMaps.getObject(first, "metadata"), "revision"));
+        assertEquals("APPROVAL", JsonMaps.getString(JsonMaps.getObject(first, "metadata"), "kind"));
 
-        JsonObject second = (JsonObject) interrupts.get(1);
-        assertEquals("input", second.getString("reason"));
-        assertEquals(schema, second.getObject("responseSchema"));
+        Map<String, Object> second = asMap(interrupts.get(1));
+        assertEquals("input", JsonMaps.getString(second, "reason"));
+        assertEquals(schema, JsonMaps.getObject(second, "responseSchema"));
 
-        JsonObject third = (JsonObject) interrupts.get(2);
-        assertEquals("external_call", third.getString("reason"));
-        assertEquals("tc-ext", third.getString("toolCallId"));
+        Map<String, Object> third = asMap(interrupts.get(2));
+        assertEquals("external_call", JsonMaps.getString(third, "reason"));
+        assertEquals("tc-ext", JsonMaps.getString(third, "toolCallId"));
     }
 
     @Test
@@ -408,8 +408,8 @@ class AgUiProtocolAdapterTest {
                 2L));
         frames.addAll(session.onComplete(new WireCompletionContext(RUN_KEY, 1L, RunState.FAILED, false)));
 
-        List<JsonObject> events = parseDataFrames(frames);
-        List<String> types = events.stream().map(e -> e.getString("type")).toList();
+        List<Map<String, Object>> events = parseDataFrames(frames);
+        List<String> types = events.stream().map(e -> JsonMaps.getString(e, "type")).toList();
         assertEquals(List.of(
                 "RUN_STARTED",
                 "STEP_STARTED",
@@ -422,9 +422,9 @@ class AgUiProtocolAdapterTest {
                 "TOOL_CALL_END",
                 "STEP_FINISHED",
                 "RUN_ERROR"), types);
-        JsonObject runError = events.getLast();
-        assertEquals("Upstream boom", runError.getString("message"));
-        assertEquals(JaErrorCode.PROVIDER_ERROR.code(), runError.getString("code"));
+        Map<String, Object> runError = events.getLast();
+        assertEquals("Upstream boom", JsonMaps.getString(runError, "message"));
+        assertEquals(JaErrorCode.PROVIDER_ERROR.code(), JsonMaps.getString(runError, "code"));
         assertFalse(runError.containsKey("error"));
     }
 
@@ -447,7 +447,7 @@ class AgUiProtocolAdapterTest {
         RunKey childKey = RunKey.of(SessionKey.of("child-session"), "child-run");
         frames.addAll(session.onLiveEvent(
                 live(2L, new AgentEvent.SubRunEventForwarded(
-                        RUN_KEY, childKey, "turn.started", JsonObject.builder().put("turn", 0).build(), Instant.now())),
+                        RUN_KEY, childKey, "turn.started", JsonMaps.of("turn", 0), Instant.now())),
                 1L));
         frames.addAll(session.onLiveEvent(
                 live(3L, new AgentEvent.GuardrailTriggered(
@@ -461,8 +461,8 @@ class AgUiProtocolAdapterTest {
                 live(5L, new AgentEvent.RunCompleted(RUN_KEY, completedResult("Part 1 Part 2"))),
                 3L));
 
-        List<JsonObject> events = parseDataFrames(frames);
-        List<String> types = events.stream().map(e -> e.getString("type")).toList();
+        List<Map<String, Object>> events = parseDataFrames(frames);
+        List<String> types = events.stream().map(e -> JsonMaps.getString(e, "type")).toList();
         assertEquals(List.of(
                 "RUN_STARTED",
                 "TOOL_CALL_RESULT",
@@ -473,10 +473,10 @@ class AgUiProtocolAdapterTest {
                 "TEXT_MESSAGE_CONTENT",
                 "TEXT_MESSAGE_END",
                 "RUN_FINISHED"), types);
-        assertEquals("ja.subrun", events.get(4).getString("name"));
-        assertEquals("ja.guardrail", events.get(5).getString("name"));
-        assertEquals(events.get(2).getString("messageId"), events.get(6).getString("messageId"));
-        assertEquals(events.get(2).getString("messageId"), events.get(7).getString("messageId"));
+        assertEquals("ja.subrun", JsonMaps.getString(events.get(4), "name"));
+        assertEquals("ja.guardrail", JsonMaps.getString(events.get(5), "name"));
+        assertEquals(JsonMaps.getString(events.get(2), "messageId"), JsonMaps.getString(events.get(6), "messageId"));
+        assertEquals(JsonMaps.getString(events.get(2), "messageId"), JsonMaps.getString(events.get(7), "messageId"));
     }
 
     @Test
@@ -511,7 +511,7 @@ class AgUiProtocolAdapterTest {
         SuspensionBatch openBatch = new SuspensionBatch(
                 "b-agui", RUN_KEY, 1L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-1", 0, "int-1",
-                        new ApprovalRequest("tc-1", "deploy", JsonObject.empty(), "Approve deploy"),
+                        new ApprovalRequest("tc-1", "deploy", JsonMaps.empty(), "Approve deploy"),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         WireHistoryLookup lookup = new WireHistoryLookup() {
@@ -534,45 +534,45 @@ class AgUiProtocolAdapterTest {
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START, Map.of(), lookup));
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replaySession.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 1L, "message.end", "entry-1", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(RUN_KEY, 1L, "message.end", "entry-1", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replaySession.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 2L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-agui").build(), Instant.now()), 1L));
-        List<JsonObject> replayEvents = parseDataFrames(replayed);
-        assertTrue(replayEvents.stream().anyMatch(e -> "TEXT_MESSAGE_CONTENT".equals(e.getString("type"))
-                && "Hydrated AG-UI text".equals(e.getString("delta"))));
-        JsonObject replayFinish = replayEvents.getLast();
-        assertEquals("RUN_FINISHED", replayFinish.getString("type"));
-        assertEquals("interrupt", replayFinish.getObject("outcome").getString("type"));
+                        JsonMaps.of("batchId", "b-agui"), Instant.now()), 1L));
+        List<Map<String, Object>> replayEvents = parseDataFrames(replayed);
+        assertTrue(replayEvents.stream().anyMatch(e -> "TEXT_MESSAGE_CONTENT".equals(JsonMaps.getString(e, "type"))
+                && "Hydrated AG-UI text".equals(JsonMaps.getString(e, "delta"))));
+        Map<String, Object> replayFinish = replayEvents.getLast();
+        assertEquals("RUN_FINISHED", JsonMaps.getString(replayFinish, "type"));
+        assertEquals("interrupt", JsonMaps.getString(JsonMaps.getObject(replayFinish, "outcome"), "type"));
         assertEquals("b-agui:it-1",
-                ((JsonObject) replayFinish.getObject("outcome").getArray("interrupts").get(0)).getString("id"));
+                JsonMaps.getString(asMap(JsonMaps.getList(JsonMaps.getObject(replayFinish, "outcome"), "interrupts").get(0)), "id"));
 
         // 4. Replayed run.failed with flat keys emits accurate RUN_ERROR.
         WireTranslationSession flatFail = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START));
-        List<JsonObject> failEvents = parseDataFrames(flatFail.onReplayedJournal(
+        List<Map<String, Object>> failEvents = parseDataFrames(flatFail.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 1L, "run.failed", null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("errorCode", JaErrorCode.PROVIDER_ERROR.code())
                                 .put("errorMessage", "Upstream outage")
                                 .build(),
                         Instant.now()), 1L));
-        assertEquals("RUN_ERROR", failEvents.getLast().getString("type"));
-        assertEquals("Upstream outage", failEvents.getLast().getString("message"));
-        assertEquals(JaErrorCode.PROVIDER_ERROR.code(), failEvents.getLast().getString("code"));
+        assertEquals("RUN_ERROR", JsonMaps.getString(failEvents.getLast(), "type"));
+        assertEquals("Upstream outage", JsonMaps.getString(failEvents.getLast(), "message"));
+        assertEquals(JaErrorCode.PROVIDER_ERROR.code(), JsonMaps.getString(failEvents.getLast(), "code"));
 
         // 5. RunPaused emits RUN_FINISHED with interrupt reason="paused" (NOT success).
         WireTranslationSession pauseSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START));
-        List<JsonObject> pauseEvents = parseDataFrames(pauseSession.onLiveEvent(
+        List<Map<String, Object>> pauseEvents = parseDataFrames(pauseSession.onLiveEvent(
                 live(0L, new AgentEvent.RunPaused(RUN_KEY, "admin", "Maintenance window", Instant.now())), 1L));
-        JsonObject pauseFinish = pauseEvents.getLast();
-        assertEquals("RUN_FINISHED", pauseFinish.getString("type"));
-        assertEquals("interrupt", pauseFinish.getObject("outcome").getString("type"));
-        JsonObject pauseItem = (JsonObject) pauseFinish.getObject("outcome").getArray("interrupts").get(0);
-        assertEquals("pause:run-1", pauseItem.getString("id"));
-        assertEquals("paused", pauseItem.getString("reason"));
-        assertEquals("Maintenance window", pauseItem.getString("message"));
+        Map<String, Object> pauseFinish = pauseEvents.getLast();
+        assertEquals("RUN_FINISHED", JsonMaps.getString(pauseFinish, "type"));
+        assertEquals("interrupt", JsonMaps.getString(JsonMaps.getObject(pauseFinish, "outcome"), "type"));
+        Map<String, Object> pauseItem = asMap(JsonMaps.getList(JsonMaps.getObject(pauseFinish, "outcome"), "interrupts").get(0));
+        assertEquals("pause:run-1", JsonMaps.getString(pauseItem, "id"));
+        assertEquals("paused", JsonMaps.getString(pauseItem, "reason"));
+        assertEquals("Maintenance window", JsonMaps.getString(pauseItem, "message"));
 
         // 6. RunOutcomeUnknown closes open blocks/step and emits RUN_ERROR with code="OUTCOME_UNKNOWN".
         WireTranslationSession unknownSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -582,10 +582,10 @@ class AgUiProtocolAdapterTest {
         unknownFrames.addAll(unknownSession.onLiveEvent(live(0L, new AgentEvent.TurnStarted(RUN_KEY, 0, MODEL)), 1L));
         unknownFrames.addAll(unknownSession.onLiveEvent(
                 live(1L, new AgentEvent.RunOutcomeUnknown(RUN_KEY, "batch-x", List.of("tc-1"))), 2L));
-        List<JsonObject> unknownEvents = parseDataFrames(unknownFrames);
+        List<Map<String, Object>> unknownEvents = parseDataFrames(unknownFrames);
         assertEquals(List.of("RUN_STARTED", "STEP_STARTED", "STEP_FINISHED", "RUN_ERROR"),
-                unknownEvents.stream().map(e -> e.getString("type")).toList());
-        assertEquals("OUTCOME_UNKNOWN", unknownEvents.getLast().getString("code"));
+                unknownEvents.stream().map(e -> JsonMaps.getString(e, "type")).toList());
+        assertEquals("OUTCOME_UNKNOWN", JsonMaps.getString(unknownEvents.getLast(), "code"));
     }
 
     @Test
@@ -622,24 +622,24 @@ class AgUiProtocolAdapterTest {
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START, Map.of(), resumedLookup));
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 1L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b-1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 2L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(RUN_KEY, 2L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 3L, "message.end", "e-final", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(RUN_KEY, 3L, "message.end", "e-final", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 4L, "run.completed", null, JsonObject.empty(), Instant.now()), 1L));
-        List<JsonObject> replayEvents = parseDataFrames(replayed);
-        assertTrue(replayEvents.stream().anyMatch(e -> "TEXT_MESSAGE_CONTENT".equals(e.getString("type"))
-                && "AG-UI resumed answer".equals(e.getString("delta"))));
-        assertEquals("RUN_FINISHED", replayEvents.getLast().getString("type"));
-        assertEquals("success", replayEvents.getLast().getObject("outcome").getString("type"));
+                new JournalEvent(RUN_KEY, 4L, "run.completed", null, JsonMaps.empty(), Instant.now()), 1L));
+        List<Map<String, Object>> replayEvents = parseDataFrames(replayed);
+        assertTrue(replayEvents.stream().anyMatch(e -> "TEXT_MESSAGE_CONTENT".equals(JsonMaps.getString(e, "type"))
+                && "AG-UI resumed answer".equals(JsonMaps.getString(e, "delta"))));
+        assertEquals("RUN_FINISHED", JsonMaps.getString(replayEvents.getLast(), "type"));
+        assertEquals("success", JsonMaps.getString(JsonMaps.getObject(replayEvents.getLast(), "outcome"), "type"));
 
         // 2. M6: ToolCallStart followed directly by ToolCallEnd without ToolCallDelta emits TOOL_CALL_ARGS.
         WireTranslationSession argsSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START));
-        ToolCall call = ToolCall.of("tc-no-delta", "lookup", JsonObject.builder().put("id", 7).build());
+        ToolCall call = ToolCall.of("tc-no-delta", "lookup", JsonMaps.of("id", 7));
         List<WireFrame> argsFrames = new ArrayList<>();
         argsFrames.addAll(argsSession.onOpen());
         argsFrames.addAll(argsSession.onLiveEvent(live(0L, new AgentEvent.MessageDelta(
@@ -648,10 +648,10 @@ class AgUiProtocolAdapterTest {
         argsFrames.addAll(argsSession.onLiveEvent(live(1L, new AgentEvent.MessageDelta(
                 RUN_KEY, "a1", new AssistantMessageEvent.ToolCallEnd(
                         0, call, emptyAssistant(StopReason.TOOL_USE)))), 1L));
-        List<JsonObject> argsEvents = parseDataFrames(argsFrames);
+        List<Map<String, Object>> argsEvents = parseDataFrames(argsFrames);
         assertEquals(List.of("RUN_STARTED", "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END"),
-                argsEvents.stream().map(e -> e.getString("type")).toList());
-        assertEquals("{\"id\":7}", argsEvents.get(2).getString("delta"));
+                argsEvents.stream().map(e -> JsonMaps.getString(e, "type")).toList());
+        assertEquals("{\"id\":7}", JsonMaps.getString(argsEvents.get(2), "delta"));
 
         // 3. M7: replayToolExecutionEnd closes an open tool call cleanly before TOOL_CALL_RESULT.
         WireTranslationSession closeSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -663,16 +663,14 @@ class AgUiProtocolAdapterTest {
                         0, "tc-open-replay", "search", emptyAssistant(StopReason.TOOL_USE)))), 1L));
         closeFrames.addAll(closeSession.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 2L, "tool.execution_end", null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("toolCallId", "tc-open-replay")
-                                .put("result", JsonObject.builder()
-                                        .put("content", JsonArray.of(JsonObject.builder().put("text", "found").build()))
-                                        .build())
+                                .put("result", JsonMaps.of("content", List.of(JsonMaps.of("text", "found"))))
                                 .build(),
                         Instant.now()), 1L));
-        List<JsonObject> closeEvents = parseDataFrames(closeFrames);
+        List<Map<String, Object>> closeEvents = parseDataFrames(closeFrames);
         assertEquals(List.of("RUN_STARTED", "TOOL_CALL_START", "TOOL_CALL_END", "TOOL_CALL_RESULT"),
-                closeEvents.stream().map(e -> e.getString("type")).toList());
+                closeEvents.stream().map(e -> JsonMaps.getString(e, "type")).toList());
 
         // 4. Task 15: AgUiRunInput validation throws JaException.invalidArgument.
         assertEquals(JaErrorCode.INVALID_ARGUMENT,
@@ -691,7 +689,7 @@ class AgUiProtocolAdapterTest {
         SuspensionBatch batch2 = new SuspensionBatch(
                 "b2", RUN_KEY, 2L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-2", 0, "int-2",
-                        new ApprovalRequest("tc-2", "deploy", JsonObject.empty(), "Approve b2"),
+                        new ApprovalRequest("tc-2", "deploy", JsonMaps.empty(), "Approve b2"),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         StoredRun suspendedRun = new StoredRun(
@@ -727,24 +725,24 @@ class AgUiProtocolAdapterTest {
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START, Map.of(), multiWaitLookup));
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 1L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 2L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 3L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(RUN_KEY, 3L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 4L, "run.paused", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(RUN_KEY, 4L, "run.paused", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 5L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L).isEmpty());
-        List<JsonObject> terminalEvents = parseDataFrames(replay.onReplayedJournal(
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L).isEmpty());
+        List<Map<String, Object>> terminalEvents = parseDataFrames(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 6L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L));
-        JsonObject finish = terminalEvents.getLast();
-        assertEquals("RUN_FINISHED", finish.getString("type"));
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L));
+        Map<String, Object> finish = terminalEvents.getLast();
+        assertEquals("RUN_FINISHED", JsonMaps.getString(finish, "type"));
         assertEquals("b2:it-2",
-                ((JsonObject) finish.getObject("outcome").getArray("interrupts").get(0)).getString("id"));
+                JsonMaps.getString(asMap(JsonMaps.getList(JsonMaps.getObject(finish, "outcome"), "interrupts").get(0)), "id"));
 
         // 2. Live race: stale RunSuspended(b1) & RunPaused must NOT terminate stream.
         WireTranslationSession liveRace = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -753,26 +751,31 @@ class AgUiProtocolAdapterTest {
                 live(0L, new AgentEvent.RunSuspended(RUN_KEY, "b1", 0)), 2L).isEmpty());
         assertTrue(liveRace.onLiveEvent(
                 live(1L, new AgentEvent.RunPaused(RUN_KEY, "op", "old", Instant.now())), 4L).isEmpty());
-        List<JsonObject> liveB2 = parseDataFrames(liveRace.onLiveEvent(
+        List<Map<String, Object>> liveB2 = parseDataFrames(liveRace.onLiveEvent(
                 live(2L, new AgentEvent.RunSuspended(RUN_KEY, "b2", 1)), 6L));
-        assertEquals("RUN_FINISHED", liveB2.getLast().getString("type"));
+        assertEquals("RUN_FINISHED", JsonMaps.getString(liveB2.getLast(), "type"));
         assertEquals("b2:it-2",
-                ((JsonObject) liveB2.getLast().getObject("outcome").getArray("interrupts").get(0)).getString("id"));
+                JsonMaps.getString(asMap(JsonMaps.getList(JsonMaps.getObject(liveB2.getLast(), "outcome"), "interrupts").get(0)), "id"));
     }
 
     /** Parses every emitted {@link WireFrame.Kind#DATA} frame and asserts unnamed SSE framing. */
-    private static List<JsonObject> parseDataFrames(List<WireFrame> frames) {
-        List<JsonObject> parsed = new ArrayList<>(frames.size());
+    private static List<Map<String, Object>> parseDataFrames(List<WireFrame> frames) {
+        List<Map<String, Object>> parsed = new ArrayList<>(frames.size());
         for (WireFrame frame : frames) {
             assertEquals(WireFrame.Kind.DATA, frame.kind(), "AG-UI must only emit DATA frames");
             assertNull(frame.event(), "AG-UI SSE frames must not carry an event: name");
             assertNotEquals("[DONE]", frame.data(), "AG-UI must never emit [DONE]");
-            JsonObject obj = CODEC.parseObject(frame.data());
-            assertNotNull(obj.getString("type"));
+            Map<String, Object> obj = CODEC.parseObject(frame.data());
+            assertNotNull(JsonMaps.getString(obj, "type"));
             assertNotNull(obj.get("timestamp"));
             parsed.add(obj);
         }
         return parsed;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return assertInstanceOf(Map.class, value);
     }
 
     /** Wraps an {@link AgentEvent} in a live envelope. */

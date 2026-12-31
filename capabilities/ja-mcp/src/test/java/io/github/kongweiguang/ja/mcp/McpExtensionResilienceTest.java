@@ -18,7 +18,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCatalog;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.net.URI;
 import java.time.Duration;
@@ -163,13 +163,13 @@ class McpExtensionResilienceTest {
                     public List<McpToolDescriptor> listTools(CancellationToken cancellation) {
                         listCalls.incrementAndGet();
                         return List.of(new McpToolDescriptor(
-                                toolName.get(), "Dynamic tool", JsonObject.empty(), McpToolAnnotations.empty()));
+                                toolName.get(), "Dynamic tool", JsonMaps.empty(), McpToolAnnotations.empty()));
                     }
 
                     @Override
                     public McpCallResult callTool(
-                            String name, JsonObject arguments, CancellationToken cancellation) {
-                        return new McpCallResult(List.of(), false, JsonObject.empty());
+                            String name, Map<String, Object> arguments, CancellationToken cancellation) {
+                        return new McpCallResult(List.of(), false, JsonMaps.empty());
                     }
 
                     @Override
@@ -243,13 +243,13 @@ class McpExtensionResilienceTest {
                     @Override
                     public List<McpToolDescriptor> listTools(CancellationToken cancellation) {
                         return List.of(new McpToolDescriptor(
-                                toolName.get(), "Dynamic tool", JsonObject.empty(), McpToolAnnotations.empty()));
+                                toolName.get(), "Dynamic tool", JsonMaps.empty(), McpToolAnnotations.empty()));
                     }
 
                     @Override
                     public McpCallResult callTool(
-                            String name, JsonObject arguments, CancellationToken cancellation) {
-                        return new McpCallResult(List.of(), false, JsonObject.empty());
+                            String name, Map<String, Object> arguments, CancellationToken cancellation) {
+                        return new McpCallResult(List.of(), false, JsonMaps.empty());
                     }
 
                     @Override
@@ -336,13 +336,13 @@ class McpExtensionResilienceTest {
             public List<McpToolDescriptor> listTools(CancellationToken cancellation) {
                 listCalls.incrementAndGet();
                 return List.of(new McpToolDescriptor(
-                        toolName, "Stub", JsonObject.empty(), McpToolAnnotations.empty()));
+                        toolName, "Stub", JsonMaps.empty(), McpToolAnnotations.empty()));
             }
 
             @Override
             public McpCallResult callTool(
-                    String name, JsonObject arguments, CancellationToken cancellation) {
-                return new McpCallResult(List.of(), false, JsonObject.empty());
+                    String name, Map<String, Object> arguments, CancellationToken cancellation) {
+                return new McpCallResult(List.of(), false, JsonMaps.empty());
             }
 
             @Override

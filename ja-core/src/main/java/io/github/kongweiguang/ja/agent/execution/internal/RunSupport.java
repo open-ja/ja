@@ -31,7 +31,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchTool;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -621,7 +621,7 @@ final class RunSupport {
         JournalEventDraft pauseDraft = RunCommitSupport.milestoneDraft(
                 RunTransitionRules.EVENT_RUN_PAUSED,
                 null,
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("actor", actor)
                         .put("reason", reason)
                         .put("pausedAt", pausedAt.toString())

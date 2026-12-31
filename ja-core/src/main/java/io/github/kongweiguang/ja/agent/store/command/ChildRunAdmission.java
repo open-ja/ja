@@ -20,7 +20,7 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -242,25 +242,22 @@ public record ChildRunAdmission(
         }
         revision++;
         String sourceId = "seed-" + UUID.randomUUID();
-        JsonObject.Builder source = JsonObject.builder()
+        Map<String, Object> source = JsonMaps.builder()
                 .put("kind", "initial_context_seed")
                 .put("parentSessionId", seed.sourceSessionKey().sessionId())
                 .put("parentRunId", seed.parentRunId())
                 .put("sourceSessionVersion", seed.sourceSessionVersion())
                 .put("depth", (long) seed.depth())
-                .put("capturedAt", seed.capturedAt().toString());
-        if (seed.sourceTipEntryId() == null) {
-            source.putNull("sourceTipEntryId");
-        } else {
-            source.put("sourceTipEntryId", seed.sourceTipEntryId());
-        }
+                .put("capturedAt", seed.capturedAt().toString())
+                .put("sourceTipEntryId", seed.sourceTipEntryId())
+                .build();
         entries.add(new SessionEntry(
                 sourceId,
                 childKey.sessionId(),
                 parentId,
                 revision,
                 EntryType.CUSTOM,
-                source.build(),
+                source,
                 seed.capturedAt()));
         parentId = sourceId;
 

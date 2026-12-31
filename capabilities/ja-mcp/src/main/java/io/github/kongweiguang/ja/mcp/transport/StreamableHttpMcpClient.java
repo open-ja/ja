@@ -8,7 +8,6 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpResponseSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpTransport;
@@ -422,7 +421,7 @@ public final class StreamableHttpMcpClient
     /** Calls a remote tool under the default scope and preserves tool-level {@code isError}. */
     @Override
     public McpCallResult callTool(
-            String toolName, JsonObject arguments, CancellationToken cancellation) {
+            String toolName, Map<String, Object> arguments, CancellationToken cancellation) {
         return callTool(toolName, arguments, McpRequestContext.of(config.id()), cancellation);
     }
 
@@ -430,7 +429,7 @@ public final class StreamableHttpMcpClient
     @Override
     public McpCallResult callTool(
             String toolName,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             McpRequestContext context,
             CancellationToken cancellation) {
         Objects.requireNonNull(toolName, "toolName");
@@ -821,30 +820,30 @@ public final class StreamableHttpMcpClient
     private McpExchange protocolExchange(ResolvedScope scope, boolean includeProtocol) {
         return new McpExchange() {
             @Override
-            public JsonObject request(
-                    String method, JsonObject params, CancellationToken cancellation) {
+            public Map<String, Object> request(
+                    String method, Map<String, Object> params, CancellationToken cancellation) {
                 return requestEnvelope(scope, method, params, cancellation, includeProtocol);
             }
 
             @Override
             public void notify(
-                    String method, JsonObject params, CancellationToken cancellation) {
+                    String method, Map<String, Object> params, CancellationToken cancellation) {
                 StreamableHttpMcpClient.this.notify(scope, method, params, cancellation);
             }
         };
     }
 
     /** Writes one JSON-RPC request and decodes its correlated response inside {@code scope}. */
-    private JsonObject requestEnvelope(
+    private Map<String, Object> requestEnvelope(
             ResolvedScope scope,
             String method,
-            JsonObject params,
+            Map<String, Object> params,
             CancellationToken cancellation,
             boolean includeProtocol) {
         ensureOpen();
         cancellation.throwIfCancelled();
         long requestId = requestIds.getAndIncrement();
-        JsonObject payload = McpTransportSupport.buildRequest(requestId, method, params);
+        Map<String, Object> payload = McpTransportSupport.buildRequest(requestId, method, params);
         HttpResponseSpec response;
         try {
             response = executeRequest(scope, payload, cancellation, includeProtocol);
@@ -856,7 +855,7 @@ public final class StreamableHttpMcpClient
         if (!streamingTransportNotifies && decoder.countToolsListChanged(response) > 0) {
             notifyToolsListChanged();
         }
-        JsonObject decoded = decoder.decode(response, requestId);
+        Map<String, Object> decoded = decoder.decode(response, requestId);
         if (decoded == null) {
             throw JaException.protocolError("MCP response did not contain request id " + requestId);
         }
@@ -865,10 +864,13 @@ public final class StreamableHttpMcpClient
 
     /** Writes one JSON-RPC notification and accepts the specification's empty 202/204 acknowledgement. */
     private void notify(
-            ResolvedScope scope, String method, JsonObject params, CancellationToken cancellation) {
+            ResolvedScope scope,
+            String method,
+            Map<String, Object> params,
+            CancellationToken cancellation) {
         ensureOpen();
         cancellation.throwIfCancelled();
-        JsonObject payload = McpTransportSupport.buildNotification(method, params);
+        Map<String, Object> payload = McpTransportSupport.buildNotification(method, params);
         try {
             HttpResponseSpec response = executeRequest(scope, payload, cancellation, true);
             ensureSuccessful(response, scope.session());
@@ -881,7 +883,7 @@ public final class StreamableHttpMcpClient
     /** Executes a transport call on a virtual thread so timeout and caller cancellation win the race. */
     private HttpResponseSpec executeRequest(
             ResolvedScope scope,
-            JsonObject payload,
+            Map<String, Object> payload,
             CancellationToken cancellation,
             boolean includeProtocol) {
         final HttpRequestSpec request;

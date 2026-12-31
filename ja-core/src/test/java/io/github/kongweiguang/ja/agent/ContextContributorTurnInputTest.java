@@ -23,7 +23,6 @@ import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
@@ -38,6 +37,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -129,7 +129,7 @@ class ContextContributorTurnInputTest {
         });
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("call-1", "lookup_order", JsonObject.empty())
+                .enqueueToolCall("call-1", "lookup_order", Map.of())
                 .enqueue((req, cancel) -> {
                     // Queue a follow-up while the steered turn is active so turn 2 runs next.
                     runRef.get().followUp(UserMessage.text("follow-up: include invoice summary"));

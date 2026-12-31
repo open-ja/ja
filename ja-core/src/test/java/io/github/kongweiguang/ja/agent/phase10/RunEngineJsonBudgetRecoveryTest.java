@@ -30,7 +30,6 @@ import io.github.kongweiguang.ja.agent.governance.RunBudget;
 import io.github.kongweiguang.ja.agent.run.QueueDrainMode;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
 import io.github.kongweiguang.ja.agent.output.StructuredOutputCoordinator;
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.phase9.Phase9TestFixtures;
 import io.github.kongweiguang.ja.agent.profile.RequestPlanner;
 import io.github.kongweiguang.ja.agent.profile.RunProfile;
@@ -71,9 +70,7 @@ import io.github.kongweiguang.ja.agent.tool.internal.NetworkntJsonSchemaValidato
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -123,16 +120,13 @@ class RunEngineJsonBudgetRecoveryTest {
         RunProfileSnapshot snapshot = defaultSnapshot(model, sessionKey, RunBudget.unlimited());
 
         String note = "包含\"引号\"、\n换行与中文";
-        JsonObject submittedValues = JsonObject.builder()
-                .put("note", note)
-                .put("confirm", true)
-                .build();
+        Map<String, Object> submittedValues = JsonMaps.of("note", note, "confirm", true);
         CommitResult started = seedRunWithToolCalls(
                 store,
                 sessionKey,
                 "run-ask-json",
                 snapshot,
-                List.of(ToolCall.of("call-ask", AskUserTool.TOOL_NAME, JsonObject.empty())),
+                List.of(ToolCall.of("call-ask", AskUserTool.TOOL_NAME, Map.of())),
                 RunState.RUNNING,
                 ExecutionPhase.PREPARE_TOOLS,
                 null,
@@ -176,8 +170,8 @@ class RunEngineJsonBudgetRecoveryTest {
         ToolResultMessage toolMessage = findToolResultMessages(store, sessionKey).getFirst();
         String wireText = ((TextContent) toolMessage.content().getFirst()).text();
         assertFalse(wireText.contains("JsonObject["), "Unexpected record AST leakage: " + wireText);
-        JsonObject parsed = Phase9TestFixtures.jsonCodec().parseObject(wireText);
-        assertEquals(note, ((JsonString) parsed.get("note")).value());
+        Map<String, Object> parsed = Phase9TestFixtures.jsonCodec().parseObject(wireText);
+        assertEquals(note, JsonMaps.getString(parsed, "note"));
         assertEquals(submittedValues, parsed);
     }
 
@@ -197,9 +191,7 @@ class RunEngineJsonBudgetRecoveryTest {
 
         String summaryText = "子任务\"完成\"\n结果正常";
         String errorText = "告警: \"重试\"\n已恢复";
-        JsonObject childStructured = JsonObject.builder()
-                .put("label", "中文标签\"A\"")
-                .build();
+        Map<String, Object> childStructured = JsonMaps.of("label", "中文标签\"A\"");
         RunKey childKey = RunKey.of(new SessionKey("t", "u", "s-child"), "r-child-1");
         ChildWaitResult waitResult = new ChildWaitResult(
                 List.of(new ChildOutcomeSummary(
@@ -211,7 +203,7 @@ class RunEngineJsonBudgetRecoveryTest {
                 sessionKey,
                 "run-wait-json",
                 snapshot,
-                List.of(ToolCall.of("call-wait", "await_children", JsonObject.empty())),
+                List.of(ToolCall.of("call-wait", "await_children", Map.of())),
                 RunState.RUNNING,
                 ExecutionPhase.PREPARE_TOOLS,
                 null,
@@ -255,23 +247,24 @@ class RunEngineJsonBudgetRecoveryTest {
         ToolResultMessage toolMessage = findToolResultMessages(store, sessionKey).getFirst();
         String wireText = ((TextContent) toolMessage.content().getFirst()).text();
         assertFalse(wireText.contains("JsonObject["), "Unexpected record AST leakage: " + wireText);
-        JsonObject parsed = Phase9TestFixtures.jsonCodec().parseObject(wireText);
-        JsonArray outcomes = (JsonArray) parsed.get("outcomes");
-        JsonObject firstOutcome = (JsonObject) outcomes.get(0);
-        assertEquals(summaryText, ((JsonString) firstOutcome.get("summary")).value());
+        Map<String, Object> parsed = Phase9TestFixtures.jsonCodec().parseObject(wireText);
+        List<Object> outcomes = JsonMaps.getList(parsed, "outcomes");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> firstOutcome = (Map<String, Object>) outcomes.get(0);
+        assertEquals(summaryText, JsonMaps.getString(firstOutcome, "summary"));
         assertNotNull(firstOutcome.get("childSessionId"));
-        assertEquals(errorText, ((JsonString) firstOutcome.get("errorMessage")).value());
+        assertEquals(errorText, JsonMaps.getString(firstOutcome, "errorMessage"));
         assertEquals(childStructured, firstOutcome.get("structuredValue"));
     }
 
     /**
      * P1-01: verifies token estimation measures canonical JSON bytes instead of verbose Java
-     * {@code JsonObject[fields=...]} AST representations.
+     * {@code Map.toString()} representations.
      */
     @Test
     void tokenEstimatorUsesCanonicalWireJsonForToolArgumentsAndSchemas() {
         DefaultTokenEstimator estimator = new DefaultTokenEstimator();
-        JsonObject args = JsonObject.builder().put("k", "v").build();
+        Map<String, Object> args = JsonMaps.of("k", "v");
         ToolCall call = ToolCall.of("c1", "echo", args);
         AssistantMessage message = Phase9TestFixtures.assistantMessage(
                 List.of(call), StopReason.TOOL_USE, Usage.ZERO, ModelRef.mock("test-model"));
@@ -279,15 +272,13 @@ class RunEngineJsonBudgetRecoveryTest {
         long expectedCallTokens = 4L + 2L + 6L
                 + estimator.estimateText("c1")
                 + estimator.estimateText("echo")
-                + estimator.estimateText(StructuredOutputJson.canonical(args));
+                + estimator.estimateText(JsonMaps.canonical(args));
         assertEquals(expectedCallTokens, estimator.estimate(message));
 
         ToolDefinition definition = new ToolDefinition("echo", "desc", args);
         long expectedToolTokens = estimator.estimateText(
-                "echo" + "desc" + StructuredOutputJson.canonical(args)) + 4L;
+                "echo" + "desc" + JsonMaps.canonical(args)) + 4L;
         assertEquals(expectedToolTokens, estimator.estimateTool(definition));
-        assertTrue(estimator.estimateText(args.toString())
-                > estimator.estimateText(StructuredOutputJson.canonical(args)));
     }
 
     /**
@@ -401,8 +392,8 @@ class RunEngineJsonBudgetRecoveryTest {
                 "run-tool-budget",
                 snapshot,
                 List.of(
-                        ToolCall.of("c0", "mutate_state", JsonObject.empty()),
-                        ToolCall.of("c1", "mutate_state", JsonObject.empty())),
+                        ToolCall.of("c0", "mutate_state", Map.of()),
+                        ToolCall.of("c1", "mutate_state", Map.of())),
                 RunState.RUNNING,
                 ExecutionPhase.PREPARE_TOOLS,
                 null,
@@ -465,7 +456,7 @@ class RunEngineJsonBudgetRecoveryTest {
                 callIndex,
                 callId,
                 toolName,
-                JsonObject.empty(),
+                Map.of(),
                 fingerprint,
                 replayPolicy,
                 "ek-" + batchId + "-" + callIndex,

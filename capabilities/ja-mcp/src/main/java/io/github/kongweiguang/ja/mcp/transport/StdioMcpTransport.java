@@ -4,10 +4,7 @@ package io.github.kongweiguang.ja.mcp.transport;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
 import io.github.kongweiguang.ja.mcp.McpRequestContext;
@@ -400,8 +397,8 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Sends one caller-supplied JSON-RPC request while retaining its original id and envelope. */
     @Override
-    public JsonObject sendRequest(
-            JsonObject request,
+    public Map<String, Object> sendRequest(
+            Map<String, Object> request,
             Map<String, String> headers,
             McpRequestContext context,
             CancellationToken cancellation) {
@@ -426,9 +423,9 @@ public final class StdioMcpTransport implements McpTransport {
      * <p>This helper never starts a process. Transport errors already carrying a dispatch state are
      * propagated unchanged, which is essential for JSON-RPC response-received classification.
      */
-    private JsonObject sendRequestOnGeneration(
+    private Map<String, Object> sendRequestOnGeneration(
             ProcessGeneration generation,
-            JsonObject request,
+            Map<String, Object> request,
             long requestId,
             CancellationToken cancellation) {
         Objects.requireNonNull(request, "request");
@@ -443,7 +440,7 @@ public final class StdioMcpTransport implements McpTransport {
 
         long deadlineNanos = System.nanoTime() + McpTransportSupport.timeoutNanos(timeout);
         AtomicReference<WriteState> writeState = new AtomicReference<>(WriteState.PENDING);
-        CompletableFuture<JsonObject> future = new CompletableFuture<>();
+        CompletableFuture<Map<String, Object>> future = new CompletableFuture<>();
         if (generation.pendingRequests.putIfAbsent(requestId, future) != null) {
             throw McpTransportException.notSent(
                     JaException.invalidArgument("Duplicate in-flight MCP stdio request id: " + requestId));
@@ -456,7 +453,7 @@ public final class StdioMcpTransport implements McpTransport {
         try {
             cancellation.throwIfCancelled();
             writeLineBounded(generation, codec.toJson(request), deadlineNanos, cancellation, writeState);
-            JsonObject rawResponse = future.get(
+            Map<String, Object> rawResponse = future.get(
                     McpTransportSupport.remainingNanos(deadlineNanos), TimeUnit.NANOSECONDS);
             return decoder.decodeEnvelope(rawResponse, requestId);
         } catch (TimeoutException error) {
@@ -492,7 +489,7 @@ public final class StdioMcpTransport implements McpTransport {
     /** Sends one caller-supplied notification on the currently acquired generation only. */
     @Override
     public void sendNotification(
-            JsonObject notification,
+            Map<String, Object> notification,
             Map<String, String> headers,
             McpRequestContext context,
             CancellationToken cancellation) {
@@ -505,7 +502,7 @@ public final class StdioMcpTransport implements McpTransport {
     /** Writes a notification to a pinned generation without any subprocess restart fallback. */
     private void sendNotificationOnGeneration(
             ProcessGeneration generation,
-            JsonObject notification,
+            Map<String, Object> notification,
             CancellationToken cancellation) {
         Objects.requireNonNull(notification, "notification");
         Objects.requireNonNull(cancellation, "cancellation");
@@ -838,8 +835,9 @@ public final class StdioMcpTransport implements McpTransport {
     }
 
     /** Dispatches one stdout JSON-RPC message to its generation's waiting request or listener. */
+    @SuppressWarnings("unchecked")
     private void handleStdoutLine(ProcessGeneration target, String line) {
-        final JsonValue parsed;
+        final Object parsed;
         try {
             parsed = codec.parse(line);
         } catch (RuntimeException error) {
@@ -853,26 +851,26 @@ public final class StdioMcpTransport implements McpTransport {
                             error)));
             return;
         }
-        if (parsed instanceof JsonArray batch) {
-            for (JsonValue item : batch.values()) {
-                if (item instanceof JsonObject object) {
-                    handleStdoutObject(target, object);
+        if (parsed instanceof List<?> batch) {
+            for (Object item : batch) {
+                if (item instanceof Map<?, ?> object) {
+                    handleStdoutObject(target, (Map<String, Object>) object);
                 }
             }
             return;
         }
-        if (parsed instanceof JsonObject object) {
-            handleStdoutObject(target, object);
+        if (parsed instanceof Map<?, ?> object) {
+            handleStdoutObject(target, (Map<String, Object>) object);
         }
     }
 
     /** Correlates one parsed JSON-RPC object envelope to its pending request or listener. */
-    private void handleStdoutObject(ProcessGeneration target, JsonObject object) {
+    private void handleStdoutObject(ProcessGeneration target, Map<String, Object> object) {
         boolean hasResult = object.containsKey("result");
         boolean hasError = object.containsKey("error");
         Long id = optionalId(object.get("id"));
         if (id != null) {
-            CompletableFuture<JsonObject> waiter = target.pendingRequests.remove(id);
+            CompletableFuture<Map<String, Object>> waiter = target.pendingRequests.remove(id);
             if (waiter != null) {
                 // Route every correlated envelope so the shared decoder can reject malformed ones.
                 waiter.complete(object);
@@ -989,7 +987,8 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Fails every pending future scoped to {@code target}. */
     private void failAllPending(ProcessGeneration target, JaException failure) {
-        for (Map.Entry<Long, CompletableFuture<JsonObject>> entry : target.pendingRequests.entrySet()) {
+        for (Map.Entry<Long, CompletableFuture<Map<String, Object>>> entry
+                : target.pendingRequests.entrySet()) {
             if (target.pendingRequests.remove(entry.getKey(), entry.getValue())) {
                 entry.getValue().completeExceptionally(failure);
             }
@@ -1025,7 +1024,7 @@ public final class StdioMcpTransport implements McpTransport {
     }
 
     /** Extracts a required numeric request identifier from a JSON-RPC request envelope. */
-    private static long extractRequestId(JsonObject request) {
+    private static long extractRequestId(Map<String, Object> request) {
         Long id = optionalId(request.get("id"));
         if (id == null) {
             throw JaException.invalidArgument("MCP stdio request envelope requires a numeric id");
@@ -1033,7 +1032,7 @@ public final class StdioMcpTransport implements McpTransport {
         return id;
     }
 
-    private static Long optionalId(JsonValue value) {
+    private static Long optionalId(Object value) {
         return McpTransportSupport.optionalCanonicalId(value);
     }
 
@@ -1092,8 +1091,8 @@ public final class StdioMcpTransport implements McpTransport {
         }
 
         /** Builds and sends a generated-id request on the pinned generation. */
-        JsonObject sendRequest(
-                String method, JsonObject params, CancellationToken cancellation) {
+        Map<String, Object> sendRequest(
+                String method, Map<String, Object> params, CancellationToken cancellation) {
             Objects.requireNonNull(method, "method");
             Objects.requireNonNull(cancellation, "cancellation");
             if (method.isBlank()) {
@@ -1101,12 +1100,12 @@ public final class StdioMcpTransport implements McpTransport {
                         JaException.invalidArgument("MCP stdio method cannot be blank"));
             }
             long requestId = nextRequestId();
-            JsonObject request = McpTransportSupport.buildRequest(requestId, method, params);
+            Map<String, Object> request = McpTransportSupport.buildRequest(requestId, method, params);
             return sendRequestOnGeneration(generation, request, requestId, cancellation);
         }
 
         /** Sends a caller-supplied envelope without replacing its id. */
-        JsonObject sendRequest(JsonObject request, CancellationToken cancellation) {
+        Map<String, Object> sendRequest(Map<String, Object> request, CancellationToken cancellation) {
             Objects.requireNonNull(request, "request");
             Objects.requireNonNull(cancellation, "cancellation");
             final long requestId;
@@ -1120,14 +1119,14 @@ public final class StdioMcpTransport implements McpTransport {
         }
 
         /** Sends an already validated caller envelope with its retained id. */
-        private JsonObject sendRequest(
-                JsonObject request, long requestId, CancellationToken cancellation) {
+        private Map<String, Object> sendRequest(
+                Map<String, Object> request, long requestId, CancellationToken cancellation) {
             return sendRequestOnGeneration(generation, request, requestId, cancellation);
         }
 
         /** Builds and sends a notification, omitting {@code params} when it is {@code null}. */
         void sendNotification(
-                String method, JsonObject params, CancellationToken cancellation) {
+                String method, Map<String, Object> params, CancellationToken cancellation) {
             Objects.requireNonNull(method, "method");
             Objects.requireNonNull(cancellation, "cancellation");
             if (method.isBlank()) {
@@ -1139,7 +1138,7 @@ public final class StdioMcpTransport implements McpTransport {
         }
 
         /** Sends a caller-supplied notification without adding or replacing any fields. */
-        void sendNotification(JsonObject notification, CancellationToken cancellation) {
+        void sendNotification(Map<String, Object> notification, CancellationToken cancellation) {
             sendNotificationOnGeneration(generation, notification, cancellation);
         }
 
@@ -1306,7 +1305,7 @@ public final class StdioMcpTransport implements McpTransport {
         private final Process process;
         private final BufferedWriter stdin;
         private final AtomicBoolean invalidated = new AtomicBoolean();
-        private final ConcurrentHashMap<Long, CompletableFuture<JsonObject>> pendingRequests =
+        private final ConcurrentHashMap<Long, CompletableFuture<Map<String, Object>>> pendingRequests =
                 new ConcurrentHashMap<>();
         private final Object initLock = new Object();
         private final CompletableFuture<Void> initFuture = new CompletableFuture<>();

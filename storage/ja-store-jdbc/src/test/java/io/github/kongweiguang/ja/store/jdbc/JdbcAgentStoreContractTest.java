@@ -58,7 +58,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
@@ -164,7 +164,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 "item-1",
                 0,
                 prepared.intentId(),
-                new ApprovalRequest("tc-1", "refund_order", JsonObject.empty(), "refund approval"),
+                new ApprovalRequest("tc-1", "refund_order", JsonMaps.empty(), "refund approval"),
                 Instant.now().plusSeconds(300),
                 ItemState.PENDING,
                 null,
@@ -286,7 +286,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 0,
                 "tc-1",
                 "refund_order",
-                JsonObject.builder().put("orderId", "ord-0").build(),
+                JsonMaps.builder().put("orderId", "ord-0").build(),
                 "fp-refund_order",
                 prepared.replayPolicy(),
                 "exec-key-1",
@@ -400,7 +400,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 terminalRun,
                 null,
                 null,
-                JsonObject.builder().put("status", "ok").build(),
+                JsonMaps.builder().put("status", "ok").build(),
                 List.of(milestone("run.completed", finalEntry.id()))));
         assertEquals(RunState.COMPLETED, finished.run().state());
         assertNull(finished.session().activeRunId());
@@ -671,7 +671,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 0,
                 "tc-1",
                 "refund_order",
-                JsonObject.builder().put("orderId", "ord-0").build(),
+                JsonMaps.builder().put("orderId", "ord-0").build(),
                 "fp-refund_order",
                 store.findIntents(runKey, "batch-1").getFirst().replayPolicy(),
                 "exec-term-1",
@@ -760,7 +760,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
         StoredAttachment attachment = JdbcV1TestFixtures.imageAttachment("att-1", bytes);
         ImageContent image = new ImageContent(Base64.getEncoder().encodeToString(bytes), "image/png");
         UserMessage msg = new UserMessage(List.of(TextContent.of("see image"), image), BASE);
-        JsonObject payload = MessageCodec.toJson(msg, ignored -> attachment.reference());
+        Map<String, Object> payload = MessageCodec.toJson(msg, ignored -> attachment.reference());
         SessionEntry imgEntry = new SessionEntry(
                 "e-img-1", parentKey.sessionId(), null, 1L, EntryType.MESSAGE, payload, BASE);
         RunKey runKey = new RunKey(parentKey, "r-img");
@@ -856,16 +856,16 @@ class JdbcAgentStoreContractTest extends StoreContract {
         ExecutionFence fence = new ExecutionFence("owner", 1L, Instant.now().plusSeconds(60));
         assertThrows(
                 JaException.class,
-                () -> new JournalEventDraft("assistant.token_delta", null, JsonObject.empty()));
+                () -> new JournalEventDraft("assistant.token_delta", null, JsonMaps.empty()));
         assertThrows(
                 JaException.class,
-                () -> new JournalEventDraft("message.delta", null, JsonObject.empty()));
+                () -> new JournalEventDraft("message.delta", null, JsonMaps.empty()));
         assertThrows(
                 JaException.class,
-                () -> new JournalEventDraft("tool.execution_update", null, JsonObject.empty()));
+                () -> new JournalEventDraft("tool.execution_update", null, JsonMaps.empty()));
         assertThrows(
                 JaException.class,
-                () -> new JournalEventDraft("sub_run.event_forwarded", null, JsonObject.empty()));
+                () -> new JournalEventDraft("sub_run.event_forwarded", null, JsonMaps.empty()));
 
         store.start(JdbcV1TestFixtures.startCommand(
                 s2, 0L, null, "r-active", "op-active", "fp-active", fence, BASE));
@@ -935,7 +935,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 OutcomeDisposition.CONFIRM_SUCCEEDED, "auditor", "checked", "op-res-jdbc", confirmed);
         ToolIntent resolvedIntent = new ToolIntent(
                 cancelRun, "b-cancel", 0, "tc-c", "refund_order",
-                JsonObject.builder().put("orderId", "ord-0").build(), "fp-refund_order",
+                JsonMaps.builder().put("orderId", "ord-0").build(), "fp-refund_order",
                 store.findIntents(cancelRun, "b-cancel").getFirst().replayPolicy(), "ek-c-0",
                 ToolIntentState.SUCCEEDED, 1, gen2.generation(), confirmed, "auditor", "checked", now, ToolOrigin.local(), null);
         RunCheckpoint cpExec = JdbcV1TestFixtures.checkpoint(
@@ -976,7 +976,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 .orElseThrow();
         ToolIntent staleExecutorCopy = new ToolIntent(
                 cancelRun, "b-cancel", 0, "tc-c", "refund_order",
-                JsonObject.builder().put("orderId", "ord-0").build(), "fp-refund_order",
+                JsonMaps.builder().put("orderId", "ord-0").build(), "fp-refund_order",
                 resolvedIntent.replayPolicy(), "ek-c-0",
                 ToolIntentState.SUCCEEDED, 1, 0L, confirmed, null, null, now, ToolOrigin.local(), null);
         SessionEntry tr = JdbcV1TestFixtures.toolResultEntry(
@@ -1024,7 +1024,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 OutcomeDisposition.TERMINATE_RUN, "ops", "abort", "op-ts-term", null);
         ToolIntent failedIntent = new ToolIntent(
                 termRun, "b-ts", 0, "tc-ts", "refund_order",
-                JsonObject.builder().put("orderId", "ord-0").build(), "fp-refund_order",
+                JsonMaps.builder().put("orderId", "ord-0").build(), "fp-refund_order",
                 store.findIntents(termRun, "b-ts").getFirst().replayPolicy(), "ek-ts-0",
                 ToolIntentState.FAILED, 1, tf2.generation(), JdbcV1TestFixtures.toolResult("abort", true),
                 "ops", "abort", now, ToolOrigin.local(), null);
@@ -1126,7 +1126,7 @@ class JdbcAgentStoreContractTest extends StoreContract {
                 "item-" + batchId + "-" + callIndex,
                 callIndex,
                 prepared.intentId(),
-                new ApprovalRequest(toolCallId, "refund_order", JsonObject.empty(), "approve"),
+                new ApprovalRequest(toolCallId, "refund_order", JsonMaps.empty(), "approve"),
                 Instant.now().plusSeconds(300),
                 ItemState.PENDING,
                 null,
@@ -1270,6 +1270,6 @@ class JdbcAgentStoreContractTest extends StoreContract {
     }
 
     private static JournalEventDraft milestone(String type, String entryId) {
-        return new JournalEventDraft(type, entryId, JsonObject.builder().put("event", type).build());
+        return new JournalEventDraft(type, entryId, JsonMaps.builder().put("event", type).build());
     }
 }

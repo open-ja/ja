@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import io.github.kongweiguang.ja.observability.micrometer.LowCardinalityTags;
@@ -80,7 +80,7 @@ class ObservationLifecycleTest {
                 "stop",
                 null));
         feedOnVirtualThread(subscriber, new AgentEvent.ToolExecutionStart(
-                RUN_KEY, "tool-call-1", "query_orders", "exec-1", 0, JsonObject.empty()));
+                RUN_KEY, "tool-call-1", "query_orders", "exec-1", 0, JsonMaps.empty()));
         feedOnVirtualThread(subscriber, new AgentEvent.ToolExecutionEnd(
                 RUN_KEY, "tool-call-1", "query_orders", "exec-1", ToolResult.text("ok")));
 
@@ -136,7 +136,7 @@ class ObservationLifecycleTest {
         assertParentIs(handler.starts("ja.agent.turn").get(1), turnTwo, runTwo);
 
         feedOnVirtualThread(subscriber, new AgentEvent.ToolExecutionStart(
-                RUN_KEY, "tool-call-2", "query_orders", "exec-2", 0, JsonObject.empty()));
+                RUN_KEY, "tool-call-2", "query_orders", "exec-2", 0, JsonMaps.empty()));
         feedOnVirtualThread(subscriber, new AgentEvent.ToolExecutionEnd(
                 RUN_KEY, "tool-call-2", "query_orders", "exec-2", ToolResult.text("ok")));
         assertEquals(2, handler.starts("ja.agent.tool").size());

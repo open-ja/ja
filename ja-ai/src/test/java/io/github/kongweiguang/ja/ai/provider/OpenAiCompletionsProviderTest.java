@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -116,13 +116,14 @@ class OpenAiCompletionsProviderTest {
         RecordedRequest recorded = takeRequest(server);
         assertEquals("/v1/chat/completions", recorded.getPath());
         assertEquals("Bearer test-key", recorded.getHeader("Authorization"));
-        var body = CODEC.parseObject(recorded.getBody().readUtf8());
-        assertEquals(true, body.getBoolean("stream"));
-        assertEquals(true, body.getObject("stream_options").getBoolean("include_usage"));
-        assertEquals("test-model", body.getString("model"));
-        assertEquals("system", body.getArray("messages").get(0) instanceof io.github.kongweiguang.ja.ai.json.JsonObject system
-                ? system.getString("role")
-                : null);
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        assertEquals(true, JsonMaps.getBoolean(body, "stream"));
+        assertEquals(true, JsonMaps.getBoolean(JsonMaps.getObject(body, "stream_options"), "include_usage"));
+        assertEquals("test-model", JsonMaps.getString(body, "model"));
+        assertEquals("system",
+                JsonMaps.getString(
+                        ProviderRequestSupport.objectAt(JsonMaps.getList(body, "messages"), 0),
+                        "role"));
         collector.close();
     }
 
@@ -174,9 +175,9 @@ class OpenAiCompletionsProviderTest {
         ToolCall weather = message.toolCalls().get(0);
         ToolCall time = message.toolCalls().get(1);
         assertEquals("call-0", weather.id());
-        assertEquals("Paris", weather.arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(weather.arguments(), "city"));
         assertEquals("call-1", time.id());
-        assertEquals("UTC", time.arguments().getString("zone"));
+        assertEquals("UTC", JsonMaps.getString(time.arguments(), "zone"));
         assertNull(weather.argumentsError());
         assertEquals(4, collector.payloads().stream()
                 .filter(AssistantMessageEvent.ToolCallDelta.class::isInstance)
@@ -494,7 +495,7 @@ class OpenAiCompletionsProviderTest {
         ToolCall call = message.toolCalls().get(0);
         assertEquals("call-real", call.id());
         assertEquals("weather", call.name());
-        assertEquals("Paris", call.arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(call.arguments(), "city"));
         assertFalse(call.hasArgumentsError());
         collector.close();
     }
@@ -526,7 +527,7 @@ class OpenAiCompletionsProviderTest {
         ToolCall call = message.toolCalls().get(0);
         assertEquals("call-real", call.id());
         assertEquals("weather", call.name());
-        assertEquals("Paris", call.arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(call.arguments(), "city"));
         collector.close();
     }
 
@@ -692,7 +693,7 @@ class OpenAiCompletionsProviderTest {
         ToolCall call = message.toolCalls().get(0);
         assertEquals("call-frag", call.id());
         assertEquals("weather", call.name());
-        assertEquals("Paris", call.arguments().getString("city"));
+        assertEquals("Paris", JsonMaps.getString(call.arguments(), "city"));
         assertFalse(call.hasArgumentsError());
         collector.close();
     }
@@ -948,20 +949,20 @@ class OpenAiCompletionsProviderTest {
         assertEquals(12, message.usage().cacheReadTokens());
         assertEquals(5, message.usage().cacheWriteTokens());
         RecordedRequest recorded = takeRequest(server);
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        assertEquals("tenant-a:session-1", body.getString("prompt_cache_key"));
-        assertEquals("24h", body.getString("prompt_cache_retention"));
-        var messages = body.getArray("messages");
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        assertEquals("tenant-a:session-1", JsonMaps.getString(body, "prompt_cache_key"));
+        assertEquals("24h", JsonMaps.getString(body, "prompt_cache_retention"));
+        List<Object> messages = JsonMaps.getList(body, "messages");
         assertEquals(3, messages.size());
-        JsonObject stable = assertInstanceOf(JsonObject.class, messages.get(0));
-        JsonObject user = assertInstanceOf(JsonObject.class, messages.get(1));
-        JsonObject dynamic = assertInstanceOf(JsonObject.class, messages.get(2));
-        assertEquals("system", stable.getString("role"));
-        assertEquals("Stable instructions", stable.getString("content"));
-        assertEquals("user", user.getString("role"));
-        assertEquals("Hello", user.getString("content"));
-        assertEquals("system", dynamic.getString("role"));
-        assertEquals("Current time: 12:00", dynamic.getString("content"));
+        Map<String, Object> stable = ProviderRequestSupport.objectAt(messages, 0);
+        Map<String, Object> user = ProviderRequestSupport.objectAt(messages, 1);
+        Map<String, Object> dynamic = ProviderRequestSupport.objectAt(messages, 2);
+        assertEquals("system", JsonMaps.getString(stable, "role"));
+        assertEquals("Stable instructions", JsonMaps.getString(stable, "content"));
+        assertEquals("user", JsonMaps.getString(user, "role"));
+        assertEquals("Hello", JsonMaps.getString(user, "content"));
+        assertEquals("system", JsonMaps.getString(dynamic, "role"));
+        assertEquals("Current time: 12:00", JsonMaps.getString(dynamic, "content"));
         collector.close();
     }
 
@@ -985,8 +986,8 @@ class OpenAiCompletionsProviderTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
         collector.awaitTerminal();
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        assertEquals("tenant-a:auto", body.getString("prompt_cache_key"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        assertEquals("tenant-a:auto", JsonMaps.getString(body, "prompt_cache_key"));
         assertFalse(body.containsKey("prompt_cache_retention"));
         collector.close();
     }
@@ -1012,10 +1013,10 @@ class OpenAiCompletionsProviderTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
         collector.awaitTerminal();
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
         assertFalse(body.containsKey("prompt_cache_key"));
         assertFalse(body.containsKey("prompt_cache_retention"));
-        assertEquals(2, body.getArray("messages").size());
+        assertEquals(2, JsonMaps.getList(body, "messages").size());
         collector.close();
     }
 
@@ -1064,16 +1065,17 @@ class OpenAiCompletionsProviderTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
         collector.awaitTerminal();
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        var messages = body.getArray("messages");
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        List<Object> messages = JsonMaps.getList(body, "messages");
         assertEquals(5, messages.size());
-        assertEquals("developer", assertInstanceOf(JsonObject.class, messages.get(0)).getString("role"));
-        assertEquals("Stable instructions", assertInstanceOf(JsonObject.class, messages.get(0)).getString("content"));
-        assertEquals("user", assertInstanceOf(JsonObject.class, messages.get(1)).getString("role"));
-        assertEquals("assistant", assertInstanceOf(JsonObject.class, messages.get(2)).getString("role"));
-        assertEquals("user", assertInstanceOf(JsonObject.class, messages.get(3)).getString("role"));
-        assertEquals("developer", assertInstanceOf(JsonObject.class, messages.get(4)).getString("role"));
-        assertEquals("Turn 2 context", assertInstanceOf(JsonObject.class, messages.get(4)).getString("content"));
+        assertEquals("developer", JsonMaps.getString(ProviderRequestSupport.objectAt(messages, 0), "role"));
+        assertEquals("Stable instructions", JsonMaps.getString(ProviderRequestSupport.objectAt(messages, 0), "content"));
+        assertEquals("user", JsonMaps.getString(ProviderRequestSupport.objectAt(messages, 1), "role"));
+        assertEquals("assistant", JsonMaps.getString(ProviderRequestSupport.objectAt(messages, 2), "role"));
+        assertEquals("user", JsonMaps.getString(ProviderRequestSupport.objectAt(messages, 3), "role"));
+        Map<String, Object> dynamic = ProviderRequestSupport.objectAt(messages, 4);
+        assertEquals("developer", JsonMaps.getString(dynamic, "role"));
+        assertEquals("Turn 2 context", JsonMaps.getString(dynamic, "content"));
         collector.close();
     }
 
@@ -1107,10 +1109,10 @@ class OpenAiCompletionsProviderTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
         collector.awaitTerminal();
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        assertEquals("tenant-a:override", body.getString("prompt_cache_key"));
-        assertEquals("in_memory", body.getString("prompt_cache_retention"));
-        assertEquals(true, body.getObject("stream_options").getBoolean("include_usage"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        assertEquals("tenant-a:override", JsonMaps.getString(body, "prompt_cache_key"));
+        assertEquals("in_memory", JsonMaps.getString(body, "prompt_cache_retention"));
+        assertEquals(true, JsonMaps.getBoolean(JsonMaps.getObject(body, "stream_options"), "include_usage"));
         collector.close();
     }
 
@@ -1129,7 +1131,7 @@ class OpenAiCompletionsProviderTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
         collector.awaitTerminal();
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
         assertFalse(body.containsKey("stream_options"));
         collector.close();
     }

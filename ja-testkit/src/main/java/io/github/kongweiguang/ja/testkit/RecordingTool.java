@@ -8,7 +8,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.time.Clock;
@@ -39,9 +39,9 @@ import org.slf4j.LoggerFactory;
  */
 public final class RecordingTool implements AgentTool {
     private static final Logger LOGGER = LoggerFactory.getLogger(RecordingTool.class);
-    private static final JsonObject EMPTY_SCHEMA = JsonObject.builder()
+    private static final Map<String, Object> EMPTY_SCHEMA = JsonMaps.builder()
             .put("type", "object")
-            .put("properties", JsonObject.empty())
+            .put("properties", JsonMaps.empty())
             .build();
 
     private final ToolDefinition definition;
@@ -63,13 +63,13 @@ public final class RecordingTool implements AgentTool {
      */
     public record Invocation(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             Instant startedAt,
             boolean cancelled) {
         /** Rejects missing invocation metadata at capture time. */
         public Invocation {
             Objects.requireNonNull(context, "context");
-            Objects.requireNonNull(arguments, "arguments");
+            arguments = JsonMaps.copyObject(Objects.requireNonNull(arguments, "arguments"));
             Objects.requireNonNull(startedAt, "startedAt");
         }
     }
@@ -111,7 +111,7 @@ public final class RecordingTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -237,7 +237,7 @@ public final class RecordingTool implements AgentTool {
     public static final class Builder {
         private final String name;
         private String description;
-        private JsonObject parameters = EMPTY_SCHEMA;
+        private Map<String, Object> parameters = EMPTY_SCHEMA;
         private ToolFlags flags = ToolFlags.defaults();
         private Clock clock = Clock.systemUTC();
         private Duration delay = Duration.ZERO;
@@ -263,7 +263,7 @@ public final class RecordingTool implements AgentTool {
         }
 
         /** Sets the JSON Schema describing accepted arguments. */
-        public Builder parameters(JsonObject parameters) {
+        public Builder parameters(Map<String, Object> parameters) {
             this.parameters = Objects.requireNonNull(parameters, "parameters");
             return this;
         }

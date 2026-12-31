@@ -24,13 +24,7 @@ import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -42,6 +36,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
@@ -100,7 +95,7 @@ public final class RunTransitionRules {
             case FAILED -> "run.failed";
             default -> throw new IllegalArgumentException("Unsupported terminal state: " + terminalState);
         };
-        JsonObject.Builder payload = JsonObject.builder().put("terminalState", terminalState.name());
+        JsonMaps.Builder payload = JsonMaps.builder().put("terminalState", terminalState.name());
         putIfPresent(payload, "errorCode", errorCode);
         putIfPresent(payload, "errorMessage", errorMessage);
         putIfPresent(payload, "reason", reason);
@@ -123,7 +118,7 @@ public final class RunTransitionRules {
         requireNonBlank(toolCallId, "toolCallId");
         requireNonBlank(toolName, "toolName");
         requireNonBlank(executionKey, "executionKey");
-        JsonObject.Builder payload = JsonObject.builder()
+        JsonMaps.Builder payload = JsonMaps.builder()
                 .put("batchId", batchId)
                 .put("callIndex", callIndex)
                 .put("toolCallId", toolCallId)
@@ -137,25 +132,25 @@ public final class RunTransitionRules {
     public static JournalEventDraft runOutcomeUnknownDraft(String batchId, List<ToolIntent> unknownIntents) {
         String safeBatchId = (batchId == null || batchId.isBlank()) ? "" : batchId;
         List<ToolIntent> safeIntents = unknownIntents == null ? List.of() : unknownIntents;
-        List<JsonValue> toolCallIds = new ArrayList<>(safeIntents.size());
-        List<JsonValue> intentEntries = new ArrayList<>(safeIntents.size());
+        List<Object> toolCallIds = new ArrayList<>(safeIntents.size());
+        List<Object> intentEntries = new ArrayList<>(safeIntents.size());
         for (ToolIntent intent : safeIntents) {
             if (intent == null) {
                 continue;
             }
-            toolCallIds.add(new JsonString(intent.toolCallId()));
-            intentEntries.add(JsonObject.builder()
+            toolCallIds.add(intent.toolCallId());
+            intentEntries.add(JsonMaps.builder()
                     .put("callIndex", intent.callIndex())
                     .put("toolCallId", intent.toolCallId())
                     .put("toolName", intent.toolName())
                     .put("executionKey", intent.executionKey())
                     .build());
         }
-        JsonObject payload = JsonObject.builder()
+        Map<String, Object> payload = JsonMaps.builder()
                 .put("batchId", safeBatchId)
                 .put("state", RunState.OUTCOME_UNKNOWN.name())
-                .put("toolCallIds", JsonArray.of(toolCallIds))
-                .put("unknownIntents", JsonArray.of(intentEntries))
+                .put("toolCallIds", toolCallIds)
+                .put("unknownIntents", intentEntries)
                 .build();
         return new JournalEventDraft(EVENT_RUN_OUTCOME_UNKNOWN, null, payload);
     }
@@ -164,14 +159,13 @@ public final class RunTransitionRules {
      * Preserves durable {@code manual_compaction} metadata across terminal transitions so dispatch
      * compensation and finalization never drop compaction provenance or status fields.
      */
-    public static JsonObject terminalizeManualCompactionMetadata(
-            JsonObject existing, RunState terminalState, String reason, boolean deadlineExceeded) {
-        if (existing == null || !"manual_compaction".equals(existing.getString("kind"))) {
+    public static Map<String, Object> terminalizeManualCompactionMetadata(
+            Map<String, Object> existing, RunState terminalState, String reason, boolean deadlineExceeded) {
+        if (existing == null || !"manual_compaction".equals(existing.get("kind"))) {
             return null;
         }
         Objects.requireNonNull(terminalState, "terminalState");
-        JsonObject.Builder preserved = JsonObject.builder();
-        existing.fields().forEach(preserved::put);
+        JsonMaps.Builder preserved = JsonMaps.builder().putAll(existing);
         String compactionStatus = terminalState == RunState.CANCELLED
                 ? "CANCELLED"
                 : (terminalState == RunState.FAILED ? "FAILED" : "COMPLETED");
@@ -181,8 +175,8 @@ public final class RunTransitionRules {
         }
         if (deadlineExceeded) {
             preserved.put("deadlineExceeded", true);
-        } else if (existing.get("deadlineExceeded") instanceof JsonBoolean existingFlag) {
-            preserved.put("deadlineExceeded", existingFlag.value());
+        } else if (existing.get("deadlineExceeded") instanceof Boolean existingFlag) {
+            preserved.put("deadlineExceeded", existingFlag);
         }
         return preserved.build();
     }
@@ -618,10 +612,8 @@ public final class RunTransitionRules {
         }
     }
 
-    private static void putIfPresent(JsonObject.Builder builder, String field, String value) {
-        if (value != null) {
-            builder.put(field, value);
-        }
+    private static void putIfPresent(JsonMaps.Builder builder, String field, String value) {
+        builder.putIfNotNull(field, value);
     }
 
     private static void requireNonBlank(String value, String name) {
@@ -634,26 +626,28 @@ public final class RunTransitionRules {
         out.append(value.length()).append(':').append(value).append(';');
     }
 
-    private static void appendCanonicalJson(StringBuilder out, JsonValue value) {
-        if (value instanceof JsonNull) {
+    private static void appendCanonicalJson(StringBuilder out, Object value) {
+        if (value == null) {
             out.append("null");
-        } else if (value instanceof JsonBoolean b) {
-            out.append(b.value());
-        } else if (value instanceof JsonNumber n) {
-            out.append("n:").append(n.value());
-        } else if (value instanceof JsonString s) {
+        } else if (value instanceof Boolean b) {
+            out.append(b);
+        } else if (value instanceof Number n) {
+            out.append("n:").append(JsonMaps.toBigDecimal(n));
+        } else if (value instanceof String s) {
             out.append("s:");
-            appendLengthPrefixed(out, s.value());
-        } else if (value instanceof JsonArray array) {
+            appendLengthPrefixed(out, s);
+        } else if (value instanceof Collection<?> collection) {
             out.append('[');
-            for (JsonValue item : array.values()) {
+            for (Object item : collection) {
                 appendCanonicalJson(out, item);
                 out.append(',');
             }
             out.append(']');
-        } else if (value instanceof JsonObject object) {
+        } else if (value instanceof Map<?, ?> map) {
             out.append('{');
-            new TreeMap<>(object.fields()).forEach((key, item) -> {
+            TreeMap<String, Object> sorted = new TreeMap<>();
+            map.forEach((k, v) -> sorted.put(String.valueOf(k), v));
+            sorted.forEach((key, item) -> {
                 appendLengthPrefixed(out, key);
                 appendCanonicalJson(out, item);
                 out.append(',');

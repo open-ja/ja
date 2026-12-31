@@ -2,9 +2,9 @@
 package io.github.kongweiguang.ja.protocol.agui;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -28,10 +28,10 @@ public record AgUiRunInput(
         String threadId,
         String runId,
         List<AgUiMessage> messages,
-        List<JsonObject> tools,
+        List<Map<String, Object>> tools,
         List<ContextItem> context,
-        JsonValue state,
-        JsonObject forwardedProps,
+        Object state,
+        Map<String, Object> forwardedProps,
         List<ResumeEntry> resume) {
 
     /** Normalizes optional text identifiers and defensively freezes all collections. */
@@ -39,9 +39,10 @@ public record AgUiRunInput(
         threadId = normalizeOptional(threadId);
         runId = normalizeOptional(runId);
         messages = List.copyOf(messages == null ? List.of() : messages);
-        tools = List.copyOf(tools == null ? List.of() : tools);
+        tools = freezeObjects(tools);
         context = List.copyOf(context == null ? List.of() : context);
-        forwardedProps = forwardedProps == null ? JsonObject.empty() : forwardedProps;
+        state = JsonMaps.copyValue(state);
+        forwardedProps = forwardedProps == null ? JsonMaps.empty() : JsonMaps.copyObject(forwardedProps);
         resume = List.copyOf(resume == null ? List.of() : resume);
     }
 
@@ -66,8 +67,8 @@ public record AgUiRunInput(
             String id,
             String role,
             String name,
-            JsonValue content,
-            List<JsonObject> toolCalls,
+            Object content,
+            List<Map<String, Object>> toolCalls,
             String toolCallId,
             String error) {
 
@@ -79,7 +80,8 @@ public record AgUiRunInput(
                 throw JaException.invalidArgument("role cannot be blank");
             }
             name = normalizeOptional(name);
-            toolCalls = List.copyOf(toolCalls == null ? List.of() : toolCalls);
+            content = JsonMaps.copyValue(content);
+            toolCalls = freezeObjects(toolCalls);
             toolCallId = normalizeOptional(toolCallId);
             error = normalizeOptional(error);
         }
@@ -109,7 +111,7 @@ public record AgUiRunInput(
      * @param status caller-supplied resolution status (for example {@code approved} or {@code rejected})
      * @param payload optional structured resolution payload
      */
-    public record ResumeEntry(String interruptId, String status, JsonValue payload) {
+    public record ResumeEntry(String interruptId, String status, Object payload) {
 
         /** Validates non-blank interrupt identifier and normalizes optional status text. */
         public ResumeEntry {
@@ -118,6 +120,7 @@ public record AgUiRunInput(
                 throw JaException.invalidArgument("interruptId cannot be blank");
             }
             status = normalizeOptional(status);
+            payload = JsonMaps.copyValue(payload);
         }
 
         /**
@@ -146,6 +149,14 @@ public record AgUiRunInput(
             }
             return interruptId.substring(separator + 1);
         }
+    }
+
+    /** Defensively freezes a list of JSON object maps so nested mutations cannot escape. */
+    private static List<Map<String, Object>> freezeObjects(List<Map<String, Object>> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        return items.stream().map(JsonMaps::copyObject).toList();
     }
 
     /** Normalizes blank optional text fields to {@code null} without altering meaningful values. */

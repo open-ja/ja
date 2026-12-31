@@ -2,8 +2,9 @@
 package io.github.kongweiguang.ja.protocol.aisdk;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -19,14 +20,14 @@ public record AiSdkChatRequest(
         String id,
         List<UiMessage> messages,
         String trigger,
-        JsonObject metadata) {
+        Map<String, Object> metadata) {
 
     /** Normalizes optional identifiers and freezes message collections defensively. */
     public AiSdkChatRequest {
         id = normalizeOptional(id);
         messages = List.copyOf(messages == null ? List.of() : messages);
         trigger = normalizeOptional(trigger);
-        metadata = metadata == null ? JsonObject.empty() : metadata;
+        metadata = metadata == null ? JsonMaps.empty() : JsonMaps.copyObject(metadata);
     }
 
     /**
@@ -72,7 +73,7 @@ public record AiSdkChatRequest(
             String url,
             String mediaType,
             String filename,
-            JsonObject raw) {
+            Map<String, Object> raw) {
 
         /** Validates non-blank part type and normalizes optional fields. */
         public UiPart {
@@ -83,7 +84,7 @@ public record AiSdkChatRequest(
             url = normalizeOptional(url);
             mediaType = normalizeOptional(mediaType);
             filename = normalizeOptional(filename);
-            raw = raw == null ? JsonObject.empty() : raw;
+            raw = raw == null ? JsonMaps.empty() : JsonMaps.copyObject(raw);
         }
     }
 

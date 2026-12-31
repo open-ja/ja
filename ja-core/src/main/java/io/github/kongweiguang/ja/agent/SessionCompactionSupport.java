@@ -24,15 +24,13 @@ import io.github.kongweiguang.ja.agent.store.command.CommitResult;
 import io.github.kongweiguang.ja.agent.store.command.RunCommit;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Usage;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,14 +58,14 @@ final class SessionCompactionSupport {
     }
 
     /** Encodes the canonical durable metadata JSON persisted on manual compaction runs. */
-    static JsonObject encodeManualCompactionMetadata(
+    static Map<String, Object> encodeManualCompactionMetadata(
             CompactionTrigger trigger, String status, String reason, boolean deadlineExceeded) {
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("kind", AgentSession.MANUAL_COMPACTION_KIND)
                 .put("trigger", trigger.name())
                 .put("status", status);
         if (reason == null || reason.isBlank()) {
-            builder.putNull("reason");
+            builder.put("reason", null);
         } else {
             builder.put("reason", SessionCoordinationSupport.safeDiagnostic(reason));
         }
@@ -76,20 +74,20 @@ final class SessionCompactionSupport {
     }
 
     /** Returns {@code true} only when {@code json} bears the canonical manual compaction marker. */
-    static boolean isManualCompactionMetadata(JsonObject json) {
+    static boolean isManualCompactionMetadata(Map<String, Object> json) {
         return json != null && AgentSession.MANUAL_COMPACTION_KIND.equals(optionalJsonString(json, "kind"));
     }
 
     /** Reads an optional string field without failing on unexpected JSON value types. */
-    static String optionalJsonString(JsonObject json, String field) {
-        JsonValue value = json.get(field);
-        return value instanceof JsonString string ? string.value() : null;
+    static String optionalJsonString(Map<String, Object> json, String field) {
+        Object value = json.get(field);
+        return value instanceof String string ? string : null;
     }
 
     /** Reads an optional boolean field without failing on unexpected JSON value types. */
-    static boolean optionalJsonBoolean(JsonObject json, String field) {
-        JsonValue value = json.get(field);
-        return value instanceof JsonBoolean bool && bool.value();
+    static boolean optionalJsonBoolean(Map<String, Object> json, String field) {
+        Object value = json.get(field);
+        return value instanceof Boolean bool && bool;
     }
 
     /** Converts a duration to nanoseconds without overflowing {@code long}. */
@@ -284,9 +282,9 @@ final class SessionCompactionSupport {
                     cancelCp,
                     List.of(), List.of())).run();
         }
-        JsonObject terminalMeta = encodeManualCompactionMetadata(
+        Map<String, Object> terminalMeta = encodeManualCompactionMetadata(
                 request.trigger(), effectiveStatus.name(), metadataReason, deadlineExceeded);
-        JsonObject.Builder eventPayload = JsonObject.builder()
+        JsonMaps.Builder eventPayload = JsonMaps.builder()
                 .put("trigger", request.trigger().name())
                 .put("status", effectiveStatus.name());
         if (metadataReason != null && !metadataReason.isBlank()) {

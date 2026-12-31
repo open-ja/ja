@@ -4,10 +4,8 @@ package io.github.kongweiguang.ja.protocol.gemini;
 import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -122,7 +120,7 @@ public final class GeminiProtocolAdapter implements ProtocolAdapter {
                 options == null ? ProtocolResponseOptions.defaults() : options;
 
         AssistantMessage finalMessage = result.finalMessage();
-        List<JsonValue> parts = new ArrayList<>();
+        List<Object> parts = new ArrayList<>();
         if (finalMessage != null) {
             parts.addAll(encodeAssistantParts(finalMessage, effective.includeReasoning()));
         } else if (result.value() != null) {
@@ -130,18 +128,18 @@ public final class GeminiProtocolAdapter implements ProtocolAdapter {
         }
 
         StopReason stopReason = finalMessage == null ? StopReason.STOP : finalMessage.stopReason();
-        JsonObject candidate = JsonObject.builder()
-                .put("content", JsonObject.builder()
+        Map<String, Object> candidate = JsonMaps.builder()
+                .put("content", JsonMaps.builder()
                         .put("role", "model")
-                        .put("parts", new JsonArray(parts))
+                        .put("parts", parts)
                         .build())
                 .put("index", 0)
                 .put("finishReason", mapFinishReason(stopReason))
                 .build();
 
-        JsonObject.Builder response = JsonObject.builder()
+        JsonMaps.Builder response = JsonMaps.builder()
                 .put("responseId", result.runId())
-                .put("candidates", new JsonArray(List.of(candidate)));
+                .put("candidates", List.of(candidate));
         if (effective.includeUsage()) {
             response.put("usageMetadata", buildUsageMetadata(result.usage()));
         }
@@ -158,8 +156,8 @@ public final class GeminiProtocolAdapter implements ProtocolAdapter {
     /** Encodes a failure with the supplied codec for reuse by {@code GeminiStreamSession}. */
     static String encodeError(Throwable error, JsonCodec codec) {
         ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
-        JsonObject envelope = JsonObject.builder()
-                .put("error", JsonObject.builder()
+        Map<String, Object> envelope = JsonMaps.builder()
+                .put("error", JsonMaps.builder()
                         .put("code", payload.httpStatus())
                         .put("message", payload.message())
                         .put("status", mapGoogleRpcStatus(payload.httpStatus()))
@@ -169,9 +167,9 @@ public final class GeminiProtocolAdapter implements ProtocolAdapter {
     }
 
     /** Encodes assistant content blocks into ordered Gemini {@code parts} JSON values. */
-    static List<JsonValue> encodeAssistantParts(
+    static List<Object> encodeAssistantParts(
             AssistantMessage message, boolean includeReasoning) {
-        List<JsonValue> parts = new ArrayList<>();
+        List<Object> parts = new ArrayList<>();
         for (ContentBlock block : message.content()) {
             if (block instanceof ThinkingContent thinking) {
                 if (includeReasoning && !thinking.redacted()) {
@@ -188,12 +186,12 @@ public final class GeminiProtocolAdapter implements ProtocolAdapter {
     }
 
     /** Builds Gemini's five-field {@code usageMetadata} object with overflow-safe total computation. */
-    static JsonObject buildUsageMetadata(Usage usage) {
+    static Map<String, Object> buildUsageMetadata(Usage usage) {
         Usage safe = usage == null ? Usage.ZERO : usage;
         long total = safe.totalTokens() > 0L
                 ? safe.totalTokens()
                 : Math.addExact(safe.inputTokens(), safe.outputTokens());
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("promptTokenCount", safe.inputTokens())
                 .put("candidatesTokenCount", safe.outputTokens())
                 .put("totalTokenCount", total)

@@ -23,7 +23,7 @@ import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.SessionTree;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -162,7 +162,7 @@ class CompactionEngineTest {
             String callId = "call-" + i;
             String aId = "a-" + i;
             entries.add(entry(aId, parent, ++rev, assistant(
-                    "Checking module " + i, ToolCall.of(callId, "read_module", JsonObject.builder().put("id", i).build()))));
+                    "Checking module " + i, ToolCall.of(callId, "read_module", JsonMaps.of("id", i)))));
             parent = aId;
             String rId = "r-" + i;
             entries.add(entry(rId, parent, ++rev, toolResult(
@@ -197,7 +197,7 @@ class CompactionEngineTest {
     void pairsToolCallAcrossPreviousCompactionMarker() {
         List<SessionEntry> entries = new ArrayList<>();
         entries.add(entry("u0", null, 1, UserMessage.text("old turn")));
-        entries.add(entry("a0", "u0", 2, assistant("calling", ToolCall.of("c-cross", "lookup", JsonObject.empty()))));
+        entries.add(entry("a0", "u0", 2, assistant("calling", ToolCall.of("c-cross", "lookup", Map.of()))));
         // Previous compaction retained a0 (leaving c-cross open across the compaction boundary).
         CompactionPayload prev = new CompactionPayload("a0", "prior summary", 500, 200, null);
         entries.add(SessionEntry.compaction("c1", "s", "a0", 3, prev, NOW.plusSeconds(3)));
@@ -230,7 +230,7 @@ class CompactionEngineTest {
         UserMessage rawUser = new UserMessage(List.of(
                 TextContent.of("See attached"),
                 new ImageContent("AQIDBA==", "image/png")), NOW);
-        JsonObject persistedUser = MessageCodec.toJson(rawUser, attachment -> imageRef);
+        Map<String, Object> persistedUser = MessageCodec.toJson(rawUser, attachment -> imageRef);
         SessionEntry e1 = new SessionEntry("e1", "s", null, 1, EntryType.MESSAGE, persistedUser, NOW);
         SessionEntry e2 = entry("e2", "e1", 2, assistant("Noted the image."));
         SessionEntry e3 = entry("e3", "e2", 3, UserMessage.text("next question"));
@@ -283,7 +283,7 @@ class CompactionEngineTest {
                 List.of(
                         new ThinkingContent("SECRET_THOUGHT", "opaque-thinking-sig", false),
                         new TextContent("Calling tools", "opaque-assistant-sig"),
-                        ToolCall.of("c1", "read_file", JsonObject.builder().put("path", "/tmp/a").build()),
+                        ToolCall.of("c1", "read_file", JsonMaps.of("path", "/tmp/a")),
                         ToolCall.invalid("c2", "bad_tool", "bad json")),
                 ModelApi.MOCK,
                 "mock",
@@ -318,7 +318,7 @@ class CompactionEngineTest {
     void deterministicSummaryPreservesGoalToolOutcomesAndTail() {
         List<Message> messages = new ArrayList<>();
         messages.add(UserMessage.text("INITIAL_GOAL: migrate database"));
-        messages.add(assistant("working", ToolCall.of("c1", "run_sql", JsonObject.empty())));
+        messages.add(assistant("working", ToolCall.of("c1", "run_sql", Map.of())));
         messages.add(toolResult("c1", "run_sql", "syntax error on line 9", true));
         for (int i = 0; i < 40; i++) {
             messages.add(assistant("padding-" + i + " " + "filler ".repeat(30)));
@@ -366,7 +366,7 @@ class CompactionEngineTest {
         };
 
         List<Message> history = new ArrayList<>();
-        history.add(assistant("calling", ToolCall.of("c1", "fetch", JsonObject.builder().put("u", "x").build())));
+        history.add(assistant("calling", ToolCall.of("c1", "fetch", JsonMaps.of("u", "x"))));
         history.add(toolResult("c1", "fetch", "payload-1 " + "a".repeat(900), false));
         history.add(assistant("mid " + "b".repeat(900)));
         history.add(assistant("late " + "c".repeat(900)));
@@ -418,7 +418,7 @@ class CompactionEngineTest {
                 new AssistantMessage(
                         List.of(
                                 TextContent.of("try calling"),
-                                ToolCall.of("t1", "shell", JsonObject.empty())),
+                                ToolCall.of("t1", "shell", Map.of())),
                         ModelApi.MOCK,
                         "mock",
                         "m",

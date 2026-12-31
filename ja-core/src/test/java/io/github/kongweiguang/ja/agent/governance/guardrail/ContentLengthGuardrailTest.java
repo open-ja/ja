@@ -13,7 +13,6 @@ import io.github.kongweiguang.ja.agent.middleware.InputGuardContext;
 import io.github.kongweiguang.ja.agent.middleware.OutputGuardContext;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
@@ -27,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -127,7 +127,7 @@ class ContentLengthGuardrailTest {
         assertEquals("sig-2", ((TextContent) updatedUser.content().get(2)).textSignature());
 
         ThinkingContent thinking = ThinkingContent.of("very long reasoning text ignored by limit");
-        ToolCall call = ToolCall.of("c1", "search", JsonObject.empty());
+        ToolCall call = ToolCall.of("c1", "search", Map.of());
         AssistantMessage assistantMsg = assistant(
                 List.of(thinking, new TextContent("12345", "s1"), new TextContent("67890", "s2"), call));
 

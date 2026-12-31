@@ -9,7 +9,7 @@ import io.github.kongweiguang.ja.agent.run.AgentRun;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -47,7 +47,7 @@ final class ScriptedModelScenarioTest {
                 .returnsText("order:O-42:paid")
                 .build();
         ScriptedModelScenario scenario = new ScriptedModelScenario()
-                .respondToolCall("call-1", "lookup_order", JsonObject.builder().put("id", "O-42").build())
+                .respondToolCall("call-1", "lookup_order", JsonMaps.builder().put("id", "O-42").build())
                 .respondWith(
                         request -> inspectedMessages.set(request.messages().size()),
                         "Order O-42 ", "is paid.");
@@ -74,7 +74,7 @@ final class ScriptedModelScenarioTest {
         Assertions.assertEquals(2, scenario.requests().size());
         Assertions.assertTrue(inspectedMessages.get() >= 3);
         Assertions.assertEquals(1, lookupTool.invocationCount());
-        Assertions.assertEquals("O-42", lookupTool.lastInvocation().arguments().getString("id"));
+        Assertions.assertEquals("O-42", JsonMaps.getString(lookupTool.lastInvocation().arguments(), "id"));
         Assertions.assertEquals(clock.instant(), lookupTool.lastInvocation().startedAt());
 
         AgentEventAssertions.assertThat(events)
@@ -95,7 +95,7 @@ final class ScriptedModelScenarioTest {
                 .returnsText("charged")
                 .build();
         ToolCall truncatedCall = ToolCall.of(
-                "call-trunc-1", "charge_card", JsonObject.builder().put("amount", 99L).build());
+                "call-trunc-1", "charge_card", JsonMaps.builder().put("amount", 99L).build());
         ScriptedModelScenario scenario = new ScriptedModelScenario()
                 .respondLengthTruncated("Partial output", truncatedCall);
 

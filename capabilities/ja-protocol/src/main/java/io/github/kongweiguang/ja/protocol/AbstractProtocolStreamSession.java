@@ -16,11 +16,8 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -211,18 +208,18 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
     }
 
     private void dispatchReplayedEvent(JournalEvent event, List<WireFrame> frames) {
-        JsonObject payload = event.payload();
+        Map<String, Object> payload = event.payload();
         switch (event.eventType()) {
             case "run.started" -> ensureStarted(frames);
             case "turn.started", "model.call_started" -> {
-                extractModelFromPayload(payload.getObject("model"));
+                extractModelFromPayload(JsonMaps.getObject(payload, "model"));
                 handleReplayedTurnOrCallStarted(frames);
             }
             case "draft.reset" -> handleDraftReset(frames);
             case "model.call_ended" -> {
-                extractModelFromPayload(payload.getObject("model"));
-                accumulateCallUsage(ProtocolJournalSupport.parseUsageObject(payload.getObject("usage")));
-                String replayedStopReason = payload.getString("stopReason");
+                extractModelFromPayload(JsonMaps.getObject(payload, "model"));
+                accumulateCallUsage(ProtocolJournalSupport.parseUsageObject(JsonMaps.getObject(payload, "usage")));
+                String replayedStopReason = JsonMaps.getString(payload, "stopReason");
                 if (!isBlank(replayedStopReason)) {
                     rawStopReason = replayedStopReason;
                 }
@@ -242,7 +239,7 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
                 openToolSuspension = false;
             }
             case "run.suspended" -> {
-                String batchId = payload.getString("batchId");
+                String batchId = JsonMaps.getString(payload, "batchId");
                 if (isActiveWaitEvent(RunState.SUSPENDED, batchId, event.cursor())) {
                     handleRunSuspended(batchId, frames);
                 } else {
@@ -252,7 +249,7 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
             }
             case "run.paused" -> {
                 if (isActiveWaitEvent(RunState.PAUSED, null, event.cursor())) {
-                    handleRunPaused(payload.getString("actor"), payload.getString("reason"), frames);
+                    handleRunPaused(JsonMaps.getString(payload, "actor"), JsonMaps.getString(payload, "reason"), frames);
                 }
             }
             case "run.outcome_unknown" -> handleRunOutcomeUnknown(
@@ -323,7 +320,7 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
         // Ignored by default.
     }
 
-    protected void handleReplayedToolExecutionEnd(JsonObject payload, List<WireFrame> frames) {
+    protected void handleReplayedToolExecutionEnd(Map<String, Object> payload, List<WireFrame> frames) {
         // Ignored by default.
     }
 
@@ -558,9 +555,9 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
         }
     }
 
-    private void extractModelFromPayload(JsonObject modelObject) {
+    private void extractModelFromPayload(Map<String, Object> modelObject) {
         if (modelObject != null) {
-            adoptModelIfDefault(modelObject.getString("model"));
+            adoptModelIfDefault(JsonMaps.getString(modelObject, "model"));
         }
     }
 
@@ -589,7 +586,7 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
         return ProtocolJournalSupport.reconstructFailureFromRun(state, historyLookup);
     }
 
-    protected final String toJson(JsonValue value) {
+    protected final String toJson(Object value) {
         return codec.toJson(value);
     }
 
@@ -598,11 +595,11 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
         return encoder.apply(codec);
     }
 
-    protected final WireFrame dataFrame(JsonObject payload) {
+    protected final WireFrame dataFrame(Map<String, Object> payload) {
         return WireFrame.data(codec.toJson(payload));
     }
 
-    protected final WireFrame namedFrame(String eventName, JsonObject payload) {
+    protected final WireFrame namedFrame(String eventName, Map<String, Object> payload) {
         return WireFrame.of(eventName, codec.toJson(payload));
     }
 
@@ -611,37 +608,41 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
         if (!text.isEmpty()) {
             return SensitiveDataSanitizer.sanitize(text);
         }
-        if (result.details() != null && !(result.details() instanceof JsonNull)) {
+        if (result.details() != null) {
             return codec.toJson(ProtocolJournalSupport.sanitizeJsonValue(result.details()));
         }
         return "";
     }
 
-    protected final String renderReplayedToolText(JsonObject resultObj, boolean fallbackToDetails) {
+    @SuppressWarnings("unchecked")
+    protected final String renderReplayedToolText(Map<String, Object> resultObj, boolean fallbackToDetails) {
         if (resultObj == null) {
             return "";
         }
-        JsonArray content = resultObj.getArray("content");
+        List<Object> content = JsonMaps.getList(resultObj, "content");
         if (content != null) {
             StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < content.size(); i++) {
-                if (content.get(i) instanceof JsonObject block && block.getString("text") != null) {
-                    sb.append(block.getString("text"));
+            for (Object item : content) {
+                if (item instanceof Map<?, ?> block) {
+                    String text = JsonMaps.getString((Map<String, Object>) block, "text");
+                    if (text != null) {
+                        sb.append(text);
+                    }
                 }
             }
             if (!sb.isEmpty()) {
                 return SensitiveDataSanitizer.sanitize(sb.toString());
             }
         }
-        if (fallbackToDetails && resultObj.get("details") != null
-                && !(resultObj.get("details") instanceof JsonNull)) {
-            return codec.toJson(ProtocolJournalSupport.sanitizeJsonValue(resultObj.get("details")));
+        Object details = resultObj.get("details");
+        if (fallbackToDetails && details != null) {
+            return codec.toJson(ProtocolJournalSupport.sanitizeJsonValue(details));
         }
         return "";
     }
 
-    protected static JsonObject buildGapPayload(long expectedCursor, long highWatermark, String reason) {
-        return JsonObject.builder()
+    protected static Map<String, Object> buildGapPayload(long expectedCursor, long highWatermark, String reason) {
+        return JsonMaps.builder()
                 .put("expectedCursor", expectedCursor)
                 .put("highWatermark", highWatermark)
                 .put("reason", ProtocolJournalSupport.sanitizeDiagnostic(

@@ -7,12 +7,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
@@ -68,7 +64,7 @@ public final class AgUiRequestConverter {
         if (json == null || json.isBlank()) {
             throw JaException.invalidArgument("AG-UI request body cannot be blank");
         }
-        JsonObject root;
+        Map<String, Object> root;
         try {
             root = codec.parseObject(json);
         } catch (JaException error) {
@@ -81,20 +77,17 @@ public final class AgUiRequestConverter {
         return parse(root);
     }
 
-    /** Validates and converts a parsed {@link JsonObject} into an immutable {@link AgUiRunInput}. */
-    public AgUiRunInput parse(JsonObject root) {
+    /** Validates and converts a parsed JSON object map into an immutable {@link AgUiRunInput}. */
+    public AgUiRunInput parse(Map<String, Object> root) {
         Objects.requireNonNull(root, "root");
-        String threadId = root.getString("threadId");
-        String runId = root.getString("runId");
-        List<AgUiRunInput.AgUiMessage> messages = parseMessages(root.getArray("messages"));
-        List<JsonObject> tools = parseObjectArray(root.getArray("tools"), "tools");
-        List<AgUiRunInput.ContextItem> context = parseContext(root.getArray("context"));
-        JsonValue state = root.get("state");
-        if (state instanceof JsonNull) {
-            state = null;
-        }
-        JsonObject forwardedProps = root.getObject("forwardedProps");
-        List<AgUiRunInput.ResumeEntry> resume = parseResume(root.getArray("resume"));
+        String threadId = JsonMaps.getString(root, "threadId");
+        String runId = JsonMaps.getString(root, "runId");
+        List<AgUiRunInput.AgUiMessage> messages = parseMessages(JsonMaps.getList(root, "messages"));
+        List<Map<String, Object>> tools = parseObjectArray(JsonMaps.getList(root, "tools"), "tools");
+        List<AgUiRunInput.ContextItem> context = parseContext(JsonMaps.getList(root, "context"));
+        Object state = root.get("state");
+        Map<String, Object> forwardedProps = JsonMaps.getObject(root, "forwardedProps");
+        List<AgUiRunInput.ResumeEntry> resume = parseResume(JsonMaps.getList(root, "resume"));
         return new AgUiRunInput(
                 threadId, runId, messages, tools, context, state, forwardedProps, resume);
     }
@@ -144,50 +137,41 @@ public final class AgUiRequestConverter {
     }
 
     /** Parses the optional {@code messages} array into typed AG-UI messages. */
-    private static List<AgUiRunInput.AgUiMessage> parseMessages(JsonArray array) {
+    private static List<AgUiRunInput.AgUiMessage> parseMessages(List<Object> array) {
         if (array == null) {
             return List.of();
         }
         List<AgUiRunInput.AgUiMessage> result = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument("messages[" + i + "] must be a JSON object");
-            }
-            String role = obj.getString("role");
+            Map<String, Object> obj = asObject(array.get(i), "messages[" + i + "] must be a JSON object");
+            String role = JsonMaps.getString(obj, "role");
             if (role == null || role.isBlank()) {
                 throw JaException.invalidArgument("messages[" + i + "].role must not be blank");
             }
-            JsonValue content = obj.get("content");
-            if (content instanceof JsonNull) {
-                content = null;
-            }
-            List<JsonObject> toolCalls = parseObjectArray(obj.getArray("toolCalls"), "toolCalls");
+            Object content = obj.get("content");
+            List<Map<String, Object>> toolCalls = parseObjectArray(JsonMaps.getList(obj, "toolCalls"), "toolCalls");
             result.add(new AgUiRunInput.AgUiMessage(
-                    obj.getString("id"),
+                    JsonMaps.getString(obj, "id"),
                     role,
-                    obj.getString("name"),
+                    JsonMaps.getString(obj, "name"),
                     content,
                     toolCalls,
-                    obj.getString("toolCallId"),
-                    obj.getString("error")));
+                    JsonMaps.getString(obj, "toolCallId"),
+                    JsonMaps.getString(obj, "error")));
         }
         return result;
     }
 
     /** Parses the optional {@code context} array into structured description/value pairs. */
-    private static List<AgUiRunInput.ContextItem> parseContext(JsonArray array) {
+    private static List<AgUiRunInput.ContextItem> parseContext(List<Object> array) {
         if (array == null) {
             return List.of();
         }
         List<AgUiRunInput.ContextItem> result = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument("context[" + i + "] must be a JSON object");
-            }
-            String description = obj.getString("description");
-            String value = obj.getString("value");
+            Map<String, Object> obj = asObject(array.get(i), "context[" + i + "] must be a JSON object");
+            String description = JsonMaps.getString(obj, "description");
+            String value = JsonMaps.getString(obj, "value");
             if (description == null || value == null) {
                 throw JaException.invalidArgument(
                         "context[" + i + "] requires string description and value");
@@ -198,44 +182,42 @@ public final class AgUiRequestConverter {
     }
 
     /** Parses the optional {@code resume} array used for HITL interrupt resolution. */
-    private static List<AgUiRunInput.ResumeEntry> parseResume(JsonArray array) {
+    private static List<AgUiRunInput.ResumeEntry> parseResume(List<Object> array) {
         if (array == null) {
             return List.of();
         }
         List<AgUiRunInput.ResumeEntry> result = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument("resume[" + i + "] must be a JSON object");
-            }
-            String interruptId = obj.getString("interruptId");
+            Map<String, Object> obj = asObject(array.get(i), "resume[" + i + "] must be a JSON object");
+            String interruptId = JsonMaps.getString(obj, "interruptId");
             if (interruptId == null || interruptId.isBlank()) {
                 throw JaException.invalidArgument("resume[" + i + "].interruptId must not be blank");
             }
-            JsonValue payload = obj.get("payload");
-            if (payload instanceof JsonNull) {
-                payload = null;
-            }
+            Object payload = obj.get("payload");
             result.add(new AgUiRunInput.ResumeEntry(
-                    interruptId, obj.getString("status"), payload));
+                    interruptId, JsonMaps.getString(obj, "status"), payload));
         }
         return result;
     }
 
     /** Parses a JSON array whose elements must all be JSON objects. */
-    private static List<JsonObject> parseObjectArray(JsonArray array, String fieldName) {
+    private static List<Map<String, Object>> parseObjectArray(List<Object> array, String fieldName) {
         if (array == null) {
             return List.of();
         }
-        List<JsonObject> result = new ArrayList<>(array.size());
+        List<Map<String, Object>> result = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject obj)) {
-                throw JaException.invalidArgument(fieldName + "[" + i + "] must be a JSON object");
-            }
-            result.add(obj);
+            result.add(asObject(array.get(i), fieldName + "[" + i + "] must be a JSON object"));
         }
         return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asObject(Object item, String errorMessage) {
+        if (item instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        throw JaException.invalidArgument(errorMessage);
     }
 
     /**
@@ -263,29 +245,26 @@ public final class AgUiRequestConverter {
     }
 
     /** Converts a string or block-array AG-UI message content value into Ja content blocks. */
-    private List<ContentBlock> extractContentBlocks(JsonValue content) {
-        if (content == null || content instanceof JsonNull) {
+    private List<ContentBlock> extractContentBlocks(Object content) {
+        if (content == null) {
             return List.of();
         }
-        if (content instanceof JsonString str) {
-            return List.of(TextContent.of(str.value()));
+        if (content instanceof String str) {
+            return List.of(TextContent.of(str));
         }
-        if (!(content instanceof JsonArray array)) {
+        if (!(content instanceof List<?> array)) {
             throw JaException.invalidArgument("AG-UI message content must be a string or array");
         }
         List<ContentBlock> blocks = new ArrayList<>(array.size());
         for (int i = 0; i < array.size(); i++) {
-            JsonValue item = array.get(i);
-            if (!(item instanceof JsonObject block)) {
-                throw JaException.invalidArgument("content[" + i + "] must be a JSON object");
-            }
-            String type = block.getString("type");
+            Map<String, Object> block = asObject(array.get(i), "content[" + i + "] must be a JSON object");
+            String type = JsonMaps.getString(block, "type");
             if (type == null || type.isBlank()) {
                 throw JaException.invalidArgument("content[" + i + "].type must not be blank");
             }
             switch (type.toLowerCase(Locale.ROOT)) {
                 case "text" -> {
-                    String text = block.getString("text");
+                    String text = JsonMaps.getString(block, "text");
                     if (text != null) {
                         blocks.add(TextContent.of(text));
                     }
@@ -299,18 +278,18 @@ public final class AgUiRequestConverter {
     }
 
     /** Converts one binary/file/image content block under {@link ProtocolMediaPolicy}. */
-    private ContentBlock convertMediaBlock(JsonObject block) {
-        String mimeType = block.getString("mimeType");
+    private ContentBlock convertMediaBlock(Map<String, Object> block) {
+        String mimeType = JsonMaps.getString(block, "mimeType");
         if (mimeType == null) {
-            mimeType = block.getString("mediaType");
+            mimeType = JsonMaps.getString(block, "mediaType");
         }
-        String filename = block.getString("filename");
-        String inlineData = block.getString("data");
-        String url = block.getString("url");
+        String filename = JsonMaps.getString(block, "filename");
+        String inlineData = JsonMaps.getString(block, "data");
+        String url = JsonMaps.getString(block, "url");
         if (url == null) {
-            JsonObject imageUrl = block.getObject("image_url");
+            Map<String, Object> imageUrl = JsonMaps.getObject(block, "image_url");
             if (imageUrl != null) {
-                url = imageUrl.getString("url");
+                url = JsonMaps.getString(imageUrl, "url");
             }
         }
         if (inlineData != null && !inlineData.isBlank()) {

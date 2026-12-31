@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.skills;
 
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
@@ -12,6 +10,8 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -101,7 +101,7 @@ final class ReadSkillTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -132,7 +132,7 @@ final class ReadSkillTool implements AgentTool {
         }
         try {
             throwIfCancelled(context.cancellation(), paramCancellation);
-            String name = SkillDescriptor.requireValidName(arguments.getString("name"));
+            String name = SkillDescriptor.requireValidName(JsonMaps.getString(arguments, "name"));
             Optional<SkillDocument> document = targetCatalog.read(targetSnapshot, name);
             throwIfCancelled(context.cancellation(), paramCancellation);
             if (document.isEmpty()) {
@@ -158,11 +158,11 @@ final class ReadSkillTool implements AgentTool {
     }
 
     /** Builds a strict object schema so invalid calls can be corrected before source access. */
-    private static JsonObject schema() {
-        return JsonObject.builder()
+    private static Map<String, Object> schema() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("name", JsonObject.builder()
+                .put("properties", JsonMaps.builder()
+                        .put("name", JsonMaps.builder()
                                 .put("type", "string")
                                 .put("minLength", 1)
                                 .put("maxLength", SkillDescriptor.MAX_NAME_LENGTH)
@@ -170,7 +170,7 @@ final class ReadSkillTool implements AgentTool {
                                 .put("description", "Exact ASCII lowercase kebab-case skill name")
                                 .build())
                         .build())
-                .put("required", JsonArray.of(JsonValue.of("name")))
+                .put("required", List.of("name"))
                 .put("additionalProperties", false)
                 .build();
     }

@@ -24,7 +24,6 @@ import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -576,7 +575,7 @@ class EventDeliveryTranslatorTest {
         private void append(RunKey runKey, String eventType) {
             long cursor = events.size() + 1L;
             events.add(new JournalEvent(
-                    runKey, cursor, eventType, null, JsonObject.empty(), Instant.now()));
+                    runKey, cursor, eventType, null, Map.of(), Instant.now()));
         }
 
         private void setState(RunState nextState) {

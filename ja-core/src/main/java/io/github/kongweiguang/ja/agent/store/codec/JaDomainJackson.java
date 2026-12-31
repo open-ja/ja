@@ -65,13 +65,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -181,13 +175,14 @@ public final class JaDomainJackson {
         }
     }
 
-    /** Converts a domain value into a {@link JsonObject} via Jackson tree mapping. */
-    public static JsonObject toJsonObject(Object value) {
+    /** Converts a domain value into an immutable insertion-ordered JSON map via Jackson tree mapping. */
+    public static Map<String, Object> toJsonObject(Object value) {
         return toJsonObject(value, null);
     }
 
-    /** Converts a domain value into a {@link JsonObject} with an optional attachment writer. */
-    public static JsonObject toJsonObject(Object value, AttachmentWriter writer) {
+    /** Converts a domain value into an immutable insertion-ordered JSON map with an optional attachment writer. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> toJsonObject(Object value, AttachmentWriter writer) {
         Objects.requireNonNull(value, "value");
         try {
             JsonNode node = writer == null
@@ -197,7 +192,7 @@ public final class JaDomainJackson {
                 throw JaException.protocolError(
                         "Expected object representation for " + value.getClass().getSimpleName());
             }
-            return nodeToObject(objNode);
+            return JsonMaps.copyObject(MAPPER.treeToValue(objNode, LinkedHashMap.class));
         } catch (JaException error) {
             throw error;
         } catch (JacksonException | RuntimeException error) {
@@ -205,21 +200,21 @@ public final class JaDomainJackson {
         }
     }
 
-    /** Decodes a {@link JsonValue} into {@code type}, enforcing fail-closed required fields. */
-    public static <T> T fromJsonValue(JsonValue value, Class<T> type) {
+    /** Decodes a pure-JDK JSON object value into {@code type}, enforcing fail-closed required fields. */
+    public static <T> T fromJsonValue(Object value, Class<T> type) {
         return fromJsonValue(value, type, null, false);
     }
 
-    /** Decodes a {@link JsonValue} into {@code type} with optional attachment resolution controls. */
+    /** Decodes a pure-JDK JSON object value into {@code type} with optional attachment resolution controls. */
     public static <T> T fromJsonValue(
-            JsonValue value, Class<T> type, AttachmentResolver resolver, boolean omitExternalAttachments) {
+            Object value, Class<T> type, AttachmentResolver resolver, boolean omitExternalAttachments) {
         Objects.requireNonNull(type, "type");
-        if (!(value instanceof JsonObject object)) {
+        if (!(value instanceof Map<?, ?> map)) {
             throw JaException.protocolError("Expected object field: " + type.getSimpleName());
         }
-        requireFields(object, type);
+        requireFields(map, type);
         try {
-            JsonNode node = valueToNode(object);
+            JsonNode node = MAPPER.valueToTree(map);
             return fromJsonNode(node, type, resolver, omitExternalAttachments);
         } catch (JaException error) {
             throw error;
@@ -258,93 +253,13 @@ public final class JaDomainJackson {
         }
     }
 
-    /** Converts a Jackson {@link ObjectNode} into an immutable domain {@link JsonObject}. */
-    public static JsonObject nodeToObject(ObjectNode node) {
-        LinkedHashMap<String, JsonValue> fields = LinkedHashMap.newLinkedHashMap(node.size());
-        Iterator<Map.Entry<String, JsonNode>> iterator = node.fields();
-        while (iterator.hasNext()) {
-            Map.Entry<String, JsonNode> entry = iterator.next();
-            fields.put(entry.getKey(), nodeToValue(entry.getValue()));
-        }
-        return new JsonObject(fields);
-    }
-
-    /** Converts any Jackson {@link JsonNode} into an immutable domain {@link JsonValue}. */
-    public static JsonValue nodeToValue(JsonNode node) {
-        if (node == null || node.isNull() || node.isMissingNode()) {
-            return JsonNull.INSTANCE;
-        }
-        if (node.isTextual()) {
-            return new JsonString(node.textValue());
-        }
-        if (node.isBoolean()) {
-            return JsonBoolean.of(node.booleanValue());
-        }
-        if (node.isNumber()) {
-            if (node.isIntegralNumber() && node.canConvertToLong()) {
-                return new JsonNumber(node.longValue());
-            }
-            return new JsonNumber(node.decimalValue());
-        }
-        if (node.isArray()) {
-            List<JsonValue> items = new ArrayList<>(node.size());
-            for (JsonNode child : node) {
-                items.add(nodeToValue(child));
-            }
-            return JsonArray.of(items);
-        }
-        if (node.isObject()) {
-            return nodeToObject((ObjectNode) node);
-        }
-        throw JaException.protocolError("Unsupported JSON node type: " + node.getNodeType());
-    }
-
-    /** Converts any domain {@link JsonValue} into a Jackson {@link JsonNode}. */
-    public static JsonNode valueToNode(JsonValue value) {
-        JsonNodeFactory factory = MAPPER.getNodeFactory();
-        if (value == null || value instanceof JsonNull) {
-            return factory.nullNode();
-        }
-        if (value instanceof JsonString s) {
-            return factory.textNode(s.value());
-        }
-        if (value instanceof JsonBoolean b) {
-            return factory.booleanNode(b.value());
-        }
-        if (value instanceof JsonNumber n) {
-            BigDecimal dec = n.value();
-            if (dec.scale() <= 0) {
-                try {
-                    return factory.numberNode(dec.longValueExact());
-                } catch (ArithmeticException ignored) {
-                    return factory.numberNode(dec);
-                }
-            }
-            return factory.numberNode(dec);
-        }
-        if (value instanceof JsonArray a) {
-            var array = factory.arrayNode(a.values().size());
-            for (JsonValue child : a.values()) {
-                array.add(valueToNode(child));
-            }
-            return array;
-        }
-        if (value instanceof JsonObject o) {
-            var obj = factory.objectNode();
-            o.fields().forEach((k, v) -> obj.set(k, valueToNode(v)));
-            return obj;
-        }
-        throw JaException.protocolError("Unsupported JsonValue type: " + value.getClass().getName());
-    }
-
-    private static void requireFields(JsonObject object, Class<?> type) {
+    private static void requireFields(Map<?, ?> object, Class<?> type) {
         List<String> required = REQUIRED_FIELDS.get(type);
         if (required == null) {
             return;
         }
         for (String field : required) {
-            JsonValue val = object.get(field);
-            if (val == null || val instanceof JsonNull) {
+            if (object.get(field) == null) {
                 throw JaException.protocolError("Missing required field '" + field + "' on " + type.getSimpleName());
             }
         }
@@ -456,43 +371,6 @@ public final class JaDomainJackson {
                     return deserializer;
                 }
                 return new RequiredFieldsDeserializer(raw, required, deserializer);
-            }
-        });
-
-        // Temporary Wave 8A JsonValue bridge (deleted in Wave 8B).
-        JsonSerializer<JsonValue> jsonValueSer = new JsonSerializer<>() {
-            @Override
-            public void serialize(JsonValue value, JsonGenerator gen, SerializerProvider serializers)
-                    throws IOException {
-                gen.writeTree(valueToNode(value));
-            }
-        };
-        module.addSerializer(JsonValue.class, jsonValueSer);
-        registerSealedSerializer(module, JsonValue.class, jsonValueSer);
-        module.addDeserializer(JsonValue.class, new JsonDeserializer<>() {
-            @Override
-            public JsonValue deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
-                return nodeToValue(p.readValueAsTree());
-            }
-        });
-        module.addDeserializer(JsonObject.class, new JsonDeserializer<>() {
-            @Override
-            public JsonObject deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
-                JsonNode node = p.readValueAsTree();
-                if (node == null || !node.isObject()) {
-                    throw JaException.protocolError("Expected JSON object");
-                }
-                return nodeToObject((ObjectNode) node);
-            }
-        });
-        module.addDeserializer(JsonArray.class, new JsonDeserializer<>() {
-            @Override
-            public JsonArray deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
-                JsonNode node = p.readValueAsTree();
-                if (node == null || !node.isArray()) {
-                    throw JaException.protocolError("Expected JSON array");
-                }
-                return (JsonArray) nodeToValue(node);
             }
         });
 
@@ -1113,12 +991,17 @@ public final class JaDomainJackson {
         return text == null ? null : Instant.parse(text);
     }
 
-    private static JsonObject reqObj(JsonNode node, String field) {
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> reqObj(JsonNode node, String field) {
         JsonNode val = node == null ? null : node.get(field);
         if (val == null || !val.isObject()) {
             throw JaException.protocolError("Expected object field: " + field);
         }
-        return nodeToObject((ObjectNode) val);
+        try {
+            return JsonMaps.copyObject(MAPPER.treeToValue(val, LinkedHashMap.class));
+        } catch (JacksonException error) {
+            throw protocolFailure("Invalid object field: " + field, error);
+        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

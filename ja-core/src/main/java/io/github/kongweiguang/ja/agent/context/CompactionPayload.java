@@ -2,10 +2,8 @@
 package io.github.kongweiguang.ja.agent.context;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -34,8 +32,8 @@ public record CompactionPayload(
     }
 
     /** Encodes this boundary without introducing a storage codec dependency. */
-    public JsonObject toJson() {
-        JsonObject.Builder builder = JsonObject.builder()
+    public Map<String, Object> toJson() {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("firstKeptEntryId", firstKeptEntryId)
                 .put("summary", summary)
                 .put("tokensBefore", tokensBefore)
@@ -47,13 +45,15 @@ public record CompactionPayload(
     }
 
     /** Decodes and validates a persisted compaction boundary, tolerating legacy rows without details. */
-    public static CompactionPayload fromJson(JsonValue value) {
-        if (!(value instanceof JsonObject object)) {
+    @SuppressWarnings("unchecked")
+    public static CompactionPayload fromJson(Object value) {
+        if (!(value instanceof Map<?, ?> raw)) {
             throw JaException.protocolError("Compaction payload must be a JSON object");
         }
+        Map<String, Object> object = (Map<String, Object>) raw;
         try {
-            JsonValue detailsValue = object.get("details");
-            CompactionDetails details = detailsValue instanceof JsonObject
+            Object detailsValue = object.get("details");
+            CompactionDetails details = detailsValue instanceof Map<?, ?>
                     ? CompactionDetails.fromJson(detailsValue)
                     : null;
             return new CompactionPayload(
@@ -62,24 +62,24 @@ public record CompactionPayload(
                     requiredLong(object, "tokensBefore"),
                     requiredLong(object, "tokensAfter"),
                     details);
-        } catch (IllegalArgumentException error) {
+        } catch (IllegalArgumentException | ArithmeticException error) {
             throw JaException.protocolError("Invalid compaction payload: " + error.getMessage(), error);
         }
     }
 
     /** Reads a required string field at the persistence trust boundary. */
-    private static String requiredString(JsonObject object, String name) {
-        if (!(object.get(name) instanceof JsonString string)) {
+    private static String requiredString(Map<String, Object> object, String name) {
+        if (!(object.get(name) instanceof String string)) {
             throw new IllegalArgumentException(name + " must be a string");
         }
-        return string.value();
+        return string;
     }
 
     /** Reads an exact long field at the persistence trust boundary. */
-    private static long requiredLong(JsonObject object, String name) {
-        if (!(object.get(name) instanceof JsonNumber number)) {
+    private static long requiredLong(Map<String, Object> object, String name) {
+        if (!(object.get(name) instanceof Number number)) {
             throw new IllegalArgumentException(name + " must be a number");
         }
-        return number.value().longValueExact();
+        return JsonMaps.toBigDecimal(number).longValueExact();
     }
 }

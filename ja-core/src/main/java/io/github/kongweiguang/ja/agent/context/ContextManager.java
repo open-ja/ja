@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.context;
 
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
 import io.github.kongweiguang.ja.agent.session.EntryType;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
@@ -9,10 +8,7 @@ import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionReadView;
 import io.github.kongweiguang.ja.agent.session.SessionTree;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
@@ -806,7 +802,7 @@ public final class ContextManager {
             List<ToolDefinition> sortedTools = new ArrayList<>(tools);
             sortedTools.sort(Comparator.comparing(ToolDefinition::name));
             for (ToolDefinition tool : sortedTools) {
-                String parameters = StructuredOutputJson.canonical(tool.parameters());
+                String parameters = JsonMaps.canonical(tool.parameters());
                 updateLengthPrefixed(digest, tool.name());
                 updateLengthPrefixed(digest, tool.description() == null ? "" : tool.description());
                 updateLengthPrefixed(digest, Integer.toString(parameters.length()));
@@ -816,7 +812,7 @@ public final class ContextManager {
             if (responseFormat == null) {
                 updateLengthPrefixed(digest, "null");
             } else {
-                String schema = StructuredOutputJson.canonical(responseFormat.schema());
+                String schema = JsonMaps.canonical(responseFormat.schema());
                 updateLengthPrefixed(digest, responseFormat.name());
                 updateLengthPrefixed(digest, Boolean.toString(responseFormat.strict()));
                 updateLengthPrefixed(digest, schema);
@@ -975,7 +971,7 @@ public final class ContextManager {
                 boolean assistantChanged = false;
                 for (ContentBlock block : assistant.content()) {
                     if (block instanceof ToolCall call && call.hasArgumentsError()) {
-                        content.add(ToolCall.of(call.id(), call.name(), JsonObject.empty()));
+                        content.add(ToolCall.of(call.id(), call.name(), Map.of()));
                         assistantChanged = true;
                     } else {
                         content.add(block);
@@ -1018,8 +1014,8 @@ public final class ContextManager {
     }
 
     /** Checks whether a persisted message entry represents a tool result without decoding attachments. */
-    private static boolean isToolResultEntry(JsonValue payload) {
-        return payload instanceof JsonObject object
+    private static boolean isToolResultEntry(Object payload) {
+        return payload instanceof Map<?, ?> object
                 && "tool-result".equals(optionalString(object, "type"));
     }
 
@@ -1027,8 +1023,8 @@ public final class ContextManager {
      * Estimates non-attachment tokens directly from a persisted message JSON payload so no binary
      * attachment payload is ever loaded or decoded during budget accounting.
      */
-    private long estimateEntryWithoutAttachments(JsonValue payload) {
-        if (!(payload instanceof JsonObject object)) {
+    private long estimateEntryWithoutAttachments(Object payload) {
+        if (!(payload instanceof Map<?, ?> object)) {
             return MESSAGE_OVERHEAD;
         }
         String type = optionalString(object, "type");
@@ -1039,19 +1035,19 @@ public final class ContextManager {
         }
         if ("system".equals(type)) {
             tokens = safeAdd(tokens, estimator.estimateText(nonNull(optionalString(object, "content"))));
-            if (object.get("sections") instanceof JsonObject sections) {
-                for (Map.Entry<String, JsonValue> entry : sections.fields().entrySet()) {
-                    tokens = safeAdd(tokens, estimator.estimateText(entry.getKey()));
-                    if (entry.getValue() instanceof JsonString string) {
-                        tokens = safeAdd(tokens, estimator.estimateText(string.value()));
+            if (object.get("sections") instanceof Map<?, ?> sections) {
+                for (Map.Entry<?, ?> entry : sections.entrySet()) {
+                    tokens = safeAdd(tokens, estimator.estimateText(String.valueOf(entry.getKey())));
+                    if (entry.getValue() instanceof String string) {
+                        tokens = safeAdd(tokens, estimator.estimateText(string));
                     }
                 }
             }
             return tokens;
         }
-        if (object.get("content") instanceof JsonArray content) {
-            for (JsonValue value : content.values()) {
-                if (!(value instanceof JsonObject block)) {
+        if (object.get("content") instanceof List<?> content) {
+            for (Object value : content) {
+                if (!(value instanceof Map<?, ?> block)) {
                     continue;
                 }
                 String blockType = optionalString(block, "type");
@@ -1069,9 +1065,9 @@ public final class ContextManager {
                     tokens = safeAdd(tokens, TOOL_CALL_OVERHEAD);
                     tokens = safeAdd(tokens, estimator.estimateText(nonNull(optionalString(block, "id"))));
                     tokens = safeAdd(tokens, estimator.estimateText(nonNull(optionalString(block, "name"))));
-                    JsonValue args = block.get("arguments");
+                    Object args = block.get("arguments");
                     if (args != null) {
-                        tokens = safeAdd(tokens, estimator.estimateText(StructuredOutputJson.canonical(args)));
+                        tokens = safeAdd(tokens, estimator.estimateText(JsonMaps.canonical(args)));
                     }
                     String argsError = optionalString(block, "argumentsError");
                     if (argsError != null) {
@@ -1084,8 +1080,8 @@ public final class ContextManager {
     }
 
     /** Reads an optional string property from a JSON object. */
-    private static String optionalString(JsonObject object, String name) {
-        return object.get(name) instanceof JsonString string ? string.value() : null;
+    private static String optionalString(Map<?, ?> object, String name) {
+        return object.get(name) instanceof String string ? string : null;
     }
 
     /** Converts a nullable string to an empty string for token estimation. */
@@ -1149,7 +1145,7 @@ public final class ContextManager {
                                         safeAdd(
                                                 estimator.estimateText(call.id()),
                                                 estimator.estimateText(call.name())),
-                                        estimator.estimateText(StructuredOutputJson.canonical(call.arguments())))));
+                                        estimator.estimateText(JsonMaps.canonical(call.arguments())))));
                 if (call.argumentsError() != null) {
                     tokens = safeAdd(tokens, estimator.estimateText(call.argumentsError()));
                 }

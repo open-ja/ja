@@ -18,13 +18,8 @@ import io.github.kongweiguang.ja.agent.store.codec.StoreRecordCodec;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -37,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -67,7 +63,7 @@ public final class LiveRunEventCodec {
     /** Encodes a {@link LiveRunEvent} envelope into a self-contained UTF-8 JSON string. */
     public String encode(LiveRunEvent liveEvent) {
         Objects.requireNonNull(liveEvent, "liveEvent");
-        JsonObject.Builder root = JsonObject.builder()
+        JsonMaps.Builder root = JsonMaps.builder()
                 .put("v", SCHEMA_VERSION)
                 .put("runKey", StoreRecordCodec.runKeyToJson(liveEvent.runKey()))
                 .put("streamEpoch", liveEvent.streamEpoch())
@@ -75,32 +71,28 @@ public final class LiveRunEventCodec {
                 .put("eventKind", AgentEvent.eventType(liveEvent.event()))
                 .put("eventType", liveEvent.event().getClass().getSimpleName())
                 .put("event", AgentEventWireCodec.encodeLosslessEventPayload(
-                        liveEvent.event(), jsonCodec));
-        if (liveEvent.journalCursor() == null) {
-            root.putNull("journalCursor");
-        } else {
-            root.put("journalCursor", liveEvent.journalCursor());
-        }
+                        liveEvent.event(), jsonCodec))
+                .put("journalCursor", liveEvent.journalCursor());
         return jsonCodec.toJson(root.build());
     }
 
     /** Decodes a JSON string previously produced by {@link #encode(LiveRunEvent)}. */
     public LiveRunEvent decode(String json) {
         Objects.requireNonNull(json, "json");
-        JsonObject root = jsonCodec.parseObject(json);
+        Map<String, Object> root = jsonCodec.parseObject(json);
         RunKey runKey = StoreRecordCodec.runKeyFromJson(requireValue(root, "runKey"));
         long streamEpoch = requireLong(root, "streamEpoch");
         long liveSequence = requireLong(root, "liveSequence");
         Long journalCursor = nullableLong(root, "journalCursor");
         String eventType = requireString(root, "eventType");
-        JsonObject payload = requireObject(root, "event");
+        Map<String, Object> payload = requireObject(root, "event");
         return new LiveRunEvent(
                 runKey, streamEpoch, liveSequence, journalCursor,
                 decodeEvent(eventType, runKey, payload));
     }
 
     /** Decodes one typed {@link AgentEvent} variant from its simple type name and payload. */
-    private AgentEvent decodeEvent(String eventType, RunKey runKey, JsonObject p) {
+    private AgentEvent decodeEvent(String eventType, RunKey runKey, Map<String, Object> p) {
         return switch (eventType) {
             case "RunStarted" -> new AgentEvent.RunStarted(runKey, nullableString(p, "profileId"));
             case "TurnStarted" -> new AgentEvent.TurnStarted(
@@ -114,10 +106,10 @@ public final class LiveRunEventCodec {
                     runKey, requireInt(p, "turnIndex"), requireString(p, "attemptId"),
                     StoreRecordCodec.modelRefFromJson(requireValue(p, "model")),
                     requireString(p, "purpose"),
-                    isAbsent(p.get("usage")) ? null : MessageCodec.usageFromJson(requireObject(p, "usage")),
+                    p.get("usage") == null ? null : MessageCodec.usageFromJson(requireObject(p, "usage")),
                     Duration.ofMillis(requireLong(p, "durationMs")),
                     nullableString(p, "stopReason"),
-                    isAbsent(p.get("error")) ? null : decodeException(requireObject(p, "error")));
+                    p.get("error") == null ? null : decodeException(requireObject(p, "error")));
             case "MessageStart" -> new AgentEvent.MessageStart(
                     runKey, requireString(p, "attemptId"),
                     MessageCodec.fromJson(requireValue(p, "message")));
@@ -207,11 +199,11 @@ public final class LiveRunEventCodec {
         };
     }
 
-    private static AgentEvent.TurnEnd decodeTurnEnd(RunKey runKey, JsonObject p) {
+    private static AgentEvent.TurnEnd decodeTurnEnd(RunKey runKey, Map<String, Object> p) {
         AssistantMessage assistant = decodeAssistant(p, "assistantMessage");
-        JsonArray array = requireArray(p, "toolResults");
-        List<ToolResultMessage> results = new ArrayList<>(array.values().size());
-        for (JsonValue item : array.values()) {
+        List<Object> array = requireArray(p, "toolResults");
+        List<ToolResultMessage> results = new ArrayList<>(array.size());
+        for (Object item : array) {
             Message decoded = MessageCodec.fromJson(item);
             if (!(decoded instanceof ToolResultMessage toolResult)) {
                 throw JaException.protocolError("TurnEnd.toolResults entries must be ToolResultMessage");
@@ -222,7 +214,7 @@ public final class LiveRunEventCodec {
     }
 
     /** Decodes a streaming {@link AssistantMessageEvent} variant. */
-    private static AssistantMessageEvent decodeAssistantDelta(JsonObject d) {
+    private static AssistantMessageEvent decodeAssistantDelta(Map<String, Object> d) {
         String kind = requireString(d, "kind");
         return switch (kind) {
             case "start" -> new AssistantMessageEvent.Start(decodeAssistant(d, "partial"));
@@ -263,7 +255,7 @@ public final class LiveRunEventCodec {
         };
     }
 
-    private static ToolCall decodeToolCall(JsonObject object) {
+    private static ToolCall decodeToolCall(Map<String, Object> object) {
         return new ToolCall(
                 requireString(object, "id"), requireString(object, "name"),
                 requireObject(object, "arguments"),
@@ -271,7 +263,7 @@ public final class LiveRunEventCodec {
                 nullableString(object, "thoughtSignature"));
     }
 
-    private static ContextUsage decodeContextUsage(JsonObject object) {
+    private static ContextUsage decodeContextUsage(Map<String, Object> object) {
         return new ContextUsage(
                 requireLong(object, "systemTokens"),
                 requireLong(object, "toolSchemaTokens"),
@@ -291,11 +283,11 @@ public final class LiveRunEventCodec {
                 requireLong(object, "compactionCount"));
     }
 
-    private static CompactionOutcome decodeCompactionOutcome(JsonObject object) {
+    private static CompactionOutcome decodeCompactionOutcome(Map<String, Object> object) {
         CompactionStatus status = parseEnum(
                 CompactionStatus.class, requireString(object, "status"), "status");
-        JsonValue payloadValue = object.get("payload");
-        CompactionPayload payload = isAbsent(payloadValue)
+        Object payloadValue = object.get("payload");
+        CompactionPayload payload = payloadValue == null
                 ? null : CompactionPayload.fromJson(payloadValue);
         Usage usage = MessageCodec.usageFromJson(requireObject(object, "summaryUsage"));
         return new CompactionOutcome(
@@ -304,10 +296,10 @@ public final class LiveRunEventCodec {
                 nullableString(object, "reason"));
     }
 
-    private static AgentResult<Object> decodeAgentResult(JsonObject object) {
-        AssistantMessage finalMessage = isAbsent(object.get("finalMessage"))
+    private static AgentResult<Object> decodeAgentResult(Map<String, Object> object) {
+        AssistantMessage finalMessage = object.get("finalMessage") == null
                 ? null : decodeAssistant(object, "finalMessage");
-        JaException failure = isAbsent(object.get("failure"))
+        JaException failure = object.get("failure") == null
                 ? null : decodeException(requireObject(object, "failure"));
         return new AgentResult<>(
                 StoreRecordCodec.runKeyFromJson(requireValue(object, "runKey")),
@@ -322,18 +314,18 @@ public final class LiveRunEventCodec {
                 nullableString(object, "terminationReason"));
     }
 
-    private static Object decodeDynamicValue(JsonValue raw) {
-        if (isAbsent(raw)) {
+    private static Object decodeDynamicValue(Object raw) {
+        if (raw == null) {
             return null;
         }
-        JsonObject envelope = requireObjectValue(raw, "value");
+        Map<String, Object> envelope = requireObjectValue(raw, "value");
         String kind = requireString(envelope, "kind");
         return switch (kind) {
             case "null" -> null;
             case "string" -> requireString(envelope, "data");
             case "boolean" -> {
-                Boolean value = envelope.getBoolean("data");
-                if (value == null) {
+                Object data = envelope.get("data");
+                if (!(data instanceof Boolean value)) {
                     throw JaException.protocolError("Expected boolean value.data");
                 }
                 yield value;
@@ -341,32 +333,36 @@ public final class LiveRunEventCodec {
             case "decimal" -> new BigDecimal(requireString(envelope, "data"));
             case "long" -> requireLong(envelope, "data");
             case "double" -> {
-                JsonValue data = envelope.get("data");
-                if (!(data instanceof JsonNumber number)) {
+                Object data = envelope.get("data");
+                if (!(data instanceof Number number)) {
                     throw JaException.protocolError("Expected numeric value.data");
                 }
-                yield number.value().doubleValue();
+                yield number.doubleValue();
             }
             case "json" -> envelope.get("data");
             default -> throw JaException.protocolError("Unknown dynamic value kind: " + kind);
         };
     }
 
-    private static JaException decodeException(JsonObject object) {
+    private static JaException decodeException(Map<String, Object> object) {
         JaErrorCode errorCode = parseEnum(
                 JaErrorCode.class, requireString(object, "errorCode"), "errorCode");
-        Boolean retryable = object.getBoolean("retryable");
+        Object rawRetryable = object.get("retryable");
+        if (rawRetryable != null && !(rawRetryable instanceof Boolean)) {
+            throw JaException.protocolError("Expected nullable boolean field: retryable");
+        }
+        boolean retryable = Boolean.TRUE.equals(rawRetryable);
         Long retryAfterMs = nullableLong(object, "retryAfterMs");
         return JaException.of(
                 errorCode,
-                retryable != null && retryable,
+                retryable,
                 nullableInt(object, "httpStatus"),
                 retryAfterMs == null ? null : Duration.ofMillis(retryAfterMs),
                 requireString(object, "message"),
                 null);
     }
 
-    private static AssistantMessage decodeAssistant(JsonObject object, String field) {
+    private static AssistantMessage decodeAssistant(Map<String, Object> object, String field) {
         Message message = MessageCodec.fromJson(requireValue(object, field));
         if (!(message instanceof AssistantMessage assistant)) {
             throw JaException.protocolError(field + " must be an AssistantMessage");
@@ -374,81 +370,79 @@ public final class LiveRunEventCodec {
         return assistant;
     }
 
-    private static List<String> decodeStringList(JsonArray array) {
-        List<String> items = new ArrayList<>(array.values().size());
-        for (JsonValue value : array.values()) {
-            if (!(value instanceof JsonString string)) {
+    private static List<String> decodeStringList(List<Object> array) {
+        List<String> items = new ArrayList<>(array.size());
+        for (Object value : array) {
+            if (!(value instanceof String string)) {
                 throw JaException.protocolError("Expected string element in array");
             }
-            items.add(string.value());
+            items.add(string);
         }
         return List.copyOf(items);
     }
 
-    private static boolean isAbsent(JsonValue value) {
-        return value == null || value instanceof JsonNull;
-    }
-
-    private static JsonValue requireValue(JsonObject object, String name) {
-        JsonValue value = object.get(name);
+    private static Object requireValue(Map<String, Object> object, String name) {
+        Object value = object.get(name);
         if (value == null) {
             throw JaException.protocolError("Missing required field: " + name);
         }
         return value;
     }
 
-    private static JsonObject requireObject(JsonObject object, String name) {
+    private static Map<String, Object> requireObject(Map<String, Object> object, String name) {
         return requireObjectValue(requireValue(object, name), name);
     }
 
-    private static JsonObject requireObjectValue(JsonValue value, String name) {
-        if (!(value instanceof JsonObject obj)) {
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> requireObjectValue(Object value, String name) {
+        if (!(value instanceof Map<?, ?> obj)) {
             throw JaException.protocolError("Expected object field: " + name);
         }
-        return obj;
+        return (Map<String, Object>) obj;
     }
 
-    private static JsonArray requireArray(JsonObject object, String name) {
-        if (!(requireValue(object, name) instanceof JsonArray array)) {
+    @SuppressWarnings("unchecked")
+    private static List<Object> requireArray(Map<String, Object> object, String name) {
+        if (!(requireValue(object, name) instanceof List<?> array)) {
             throw JaException.protocolError("Expected array field: " + name);
         }
-        return array;
+        return (List<Object>) array;
     }
 
-    private static String requireString(JsonObject object, String name) {
-        if (!(requireValue(object, name) instanceof JsonString string)) {
+    private static String requireString(Map<String, Object> object, String name) {
+        if (!(requireValue(object, name) instanceof String string)) {
             throw JaException.protocolError("Expected string field: " + name);
         }
-        return string.value();
+        return string;
     }
 
-    private static String nullableString(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (isAbsent(value)) {
+    private static String nullableString(Map<String, Object> object, String name) {
+        Object value = object.get(name);
+        if (value == null) {
             return null;
         }
-        if (!(value instanceof JsonString string)) {
+        if (!(value instanceof String string)) {
             throw JaException.protocolError("Expected nullable string field: " + name);
         }
-        return string.value();
+        return string;
     }
 
-    private static long requireLong(JsonObject object, String name) {
-        if (!(requireValue(object, name) instanceof JsonNumber number)) {
+    private static long requireLong(Map<String, Object> object, String name) {
+        if (!(requireValue(object, name) instanceof Number number)) {
             throw JaException.protocolError("Expected integer field: " + name);
         }
         try {
-            return number.value().longValueExact();
-        } catch (ArithmeticException error) {
+            return JsonMaps.toBigDecimal(number).longValueExact();
+        } catch (ArithmeticException | JaException error) {
             throw JaException.protocolError("Expected exact long field: " + name, error);
         }
     }
 
-    private static Long nullableLong(JsonObject object, String name) {
-        return isAbsent(object.get(name)) ? null : requireLong(object, name);
+    private static Long nullableLong(Map<String, Object> object, String name) {
+        return object.get(name) == null ? null : requireLong(object, name);
     }
 
-    private static int requireInt(JsonObject object, String name) {
+    private static int requireInt(Map<String, Object> object, String name) {
         try {
             return Math.toIntExact(requireLong(object, name));
         } catch (ArithmeticException error) {
@@ -456,8 +450,8 @@ public final class LiveRunEventCodec {
         }
     }
 
-    private static Integer nullableInt(JsonObject object, String name) {
-        return isAbsent(object.get(name)) ? null : requireInt(object, name);
+    private static Integer nullableInt(Map<String, Object> object, String name) {
+        return object.get(name) == null ? null : requireInt(object, name);
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> type, String value, String field) {

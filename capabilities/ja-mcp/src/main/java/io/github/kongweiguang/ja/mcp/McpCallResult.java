@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.mcp;
 
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
@@ -16,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -27,13 +25,14 @@ import java.util.Set;
  * @param isError tool-level failure reported by the MCP server
  * @param rawPayload safe, bounded metadata projected from the raw tools/call result
  */
-public record McpCallResult(List<ContentBlock> content, boolean isError, JsonValue rawPayload) {
+public record McpCallResult(List<ContentBlock> content, boolean isError, Object rawPayload) {
     private static final int MAX_CONTENT_TYPE_ENTRIES = 16;
 
-    /** Takes a defensive content snapshot while allowing an absent raw payload for synthetic results. */
+    /** Takes defensive content and payload snapshots while allowing an absent raw payload. */
     public McpCallResult {
         Objects.requireNonNull(content, "content");
         content = List.copyOf(content);
+        rawPayload = JsonMaps.copyValue(rawPayload);
     }
 
     /**
@@ -46,7 +45,7 @@ public record McpCallResult(List<ContentBlock> content, boolean isError, JsonVal
      * @param toolName remote MCP tool name
      * @return bounded metadata object without payload bodies
      */
-    public JsonObject safeDetails(String serverId, String toolName) {
+    public Map<String, Object> safeDetails(String serverId, String toolName) {
         return safeDetails(serverId, toolName, isError, content);
     }
 
@@ -59,7 +58,7 @@ public record McpCallResult(List<ContentBlock> content, boolean isError, JsonVal
      * @param content decoded content blocks
      * @return bounded metadata object without payload bodies
      */
-    public static JsonObject safeDetails(
+    public static Map<String, Object> safeDetails(
             String serverId, String toolName, boolean isError, List<ContentBlock> content) {
         List<ContentBlock> blocks = content == null ? List.of() : content;
         Set<String> types = new LinkedHashSet<>();
@@ -84,19 +83,19 @@ public record McpCallResult(List<ContentBlock> content, boolean isError, JsonVal
                 types.add("other");
             }
         }
-        List<JsonValue> contentTypes = new ArrayList<>();
+        List<Object> contentTypes = new ArrayList<>();
         for (String type : types) {
             if (contentTypes.size() >= MAX_CONTENT_TYPE_ENTRIES) {
                 break;
             }
-            contentTypes.add(JsonString.of(type));
+            contentTypes.add(type);
         }
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("mcpServerId", serverId == null ? "" : serverId)
                 .put("mcpToolName", toolName == null ? "" : toolName)
                 .put("isError", isError)
                 .put("contentCount", blocks.size())
-                .put("contentTypes", JsonArray.of(contentTypes))
+                .put("contentTypes", contentTypes)
                 .put("attachmentCount", attachmentCount)
                 .build();
     }

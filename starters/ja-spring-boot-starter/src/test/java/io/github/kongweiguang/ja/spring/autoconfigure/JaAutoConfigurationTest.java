@@ -38,7 +38,7 @@ import io.github.kongweiguang.ja.agent.trace.TraceContext;
 import io.github.kongweiguang.ja.agent.trace.TraceScope;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.delivery.wire.AgentEventWireCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -432,9 +432,9 @@ class JaAutoConfigurationTest {
         @Bean
         ModelProvider modelProvider() {
             return new MockModelProvider()
-                    .enqueueToolCall("call-direct", "directTool", JsonObject.empty())
-                    .enqueueToolCall("call-annotated", "annotatedTool", JsonObject.empty())
-                    .enqueueToolCall("call-extension", "extensionTool", JsonObject.empty())
+                    .enqueueToolCall("call-direct", "directTool", JsonMaps.empty())
+                    .enqueueToolCall("call-annotated", "annotatedTool", JsonMaps.empty())
+                    .enqueueToolCall("call-extension", "extensionTool", JsonMaps.empty())
                     .enqueueText("done");
         }
 
@@ -557,13 +557,13 @@ class JaAutoConfigurationTest {
 
         @Override
         public ToolDefinition definition() {
-            return new ToolDefinition("directTool", "Direct fixture", JsonObject.empty());
+            return new ToolDefinition("directTool", "Direct fixture", JsonMaps.empty());
         }
 
         @Override
         public CompletionStage<ToolResult> execute(
                 ToolCallContext context,
-                JsonObject arguments,
+                Map<String, Object> arguments,
                 CancellationToken cancellation,
                 ToolUpdateSink updates) {
             invocations.incrementAndGet();
@@ -591,7 +591,7 @@ class JaAutoConfigurationTest {
                 List.of(Tools.define(
                         "extensionTool",
                         "Extension fixture",
-                        JsonObject.empty(),
+                        JsonMaps.empty(),
                         (context, arguments, cancellation, updates) -> {
                             invocations.incrementAndGet();
                             return CompletableFuture.completedFuture(ToolResult.text("extension"));
@@ -627,7 +627,7 @@ class JaAutoConfigurationTest {
 
         @Override
         public GuardrailDecision evaluate(
-                ToolCallContext context, AgentTool tool, JsonObject arguments) {
+                ToolCallContext context, AgentTool tool, Map<String, Object> arguments) {
             invocations.incrementAndGet();
             return new GuardrailDecision.Allow();
         }

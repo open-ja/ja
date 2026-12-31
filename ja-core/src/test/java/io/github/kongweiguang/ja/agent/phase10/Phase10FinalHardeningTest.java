@@ -94,11 +94,7 @@ import io.github.kongweiguang.ja.agent.tool.search.ToolSearchOptions;
 import io.github.kongweiguang.ja.agent.trace.ExecutionTraceBridge;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -227,7 +223,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p0a-park",
                 snapshot,
-                List.of(ToolCall.of("c1", "send_email", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "send_email", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -303,7 +299,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p0a-intent-outage",
                 snapshot,
-                List.of(ToolCall.of("c1", "send_email", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "send_email", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -369,7 +365,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-r4-p0-predispatch",
                 snapshot,
-                List.of(ToolCall.of("c1", "send_email", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "send_email", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -432,7 +428,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-r4-p1-budget",
                 snapshot,
-                List.of(ToolCall.of("c1", "charge_card", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "charge_card", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -448,7 +444,7 @@ class Phase10FinalHardeningTest {
                 backing, started, "batch-r4-p1", List.of(intent), null, clock);
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c2", "charge_card", JsonObject.empty());
+                .enqueueToolCall("c2", "charge_card", Map.of());
         RunEngine engine = newEngine(backing, store, provider, clock);
         AtomicReference<AgentResult<?>> terminal = new AtomicReference<>();
         AtomicReference<RunState> lastState = new AtomicReference<>();
@@ -530,7 +526,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-r5-p1-reload",
                 snapshot,
-                List.of(ToolCall.of("c1", "charge_card", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "charge_card", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -588,7 +584,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-r5-p1-safe",
                 snapshot,
-                List.of(ToolCall.of("c1", "read_item", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "read_item", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -639,7 +635,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p1-1-budget",
                 snapshot,
-                List.of(ToolCall.of("c1", "charge_card", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "charge_card", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -655,7 +651,7 @@ class Phase10FinalHardeningTest {
                 store, started, "batch-p1-1", List.of(intent), null, clock);
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c2", "charge_card", JsonObject.empty());
+                .enqueueToolCall("c2", "charge_card", Map.of());
         RunEngine engine = newEngine(store, store, provider, clock);
         AtomicReference<AgentResult<?>> terminal = new AtomicReference<>();
         AtomicReference<RunState> lastState = new AtomicReference<>();
@@ -735,7 +731,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p1-1-crash-budget",
                 snapshot,
-                List.of(ToolCall.of("c1", "charge_first", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "charge_first", Map.of())),
                 clock);
         ToolIntent firstIntent = preparedIntent(
                 started.run().key(),
@@ -750,7 +746,7 @@ class Phase10FinalHardeningTest {
         CommitResult ready = commitExecuteToolsBatch(
                 backing, started, "batch-p1-1-crash", List.of(firstIntent), null, clock);
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider()
-                .enqueueToolCall("c2", "charge_second", JsonObject.empty());
+                .enqueueToolCall("c2", "charge_second", Map.of());
         RunEngine interruptedEngine = newEngine(backing, faulting, provider, clock);
         AtomicReference<AgentResult<?>> firstTerminal = new AtomicReference<>();
         AtomicReference<RunState> firstState = new AtomicReference<>();
@@ -821,7 +817,7 @@ class Phase10FinalHardeningTest {
                 cancelSession,
                 "run-p1-2-cancel",
                 cancelSnapshot,
-                List.of(ToolCall.of("c1", "mutate_or_read", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "mutate_or_read", Map.of())),
                 clock);
         ToolIntent cancelIntent = preparedIntent(
                 cancelStart.run().key(), "batch-p1-2-c", 0, "c1", "mutate_or_read", originalFp, ReplayPolicy.NEVER, 1L, clock.instant());
@@ -858,9 +854,9 @@ class Phase10FinalHardeningTest {
                 "run-p1-2-budget",
                 budgetSnapshot,
                 List.of(
-                        ToolCall.of("c1", "mutate_or_read", JsonObject.empty()),
-                        ToolCall.of("c2", "mutate_or_read", JsonObject.empty()),
-                        ToolCall.of("c3", "mutate_or_read", JsonObject.empty())),
+                        ToolCall.of("c1", "mutate_or_read", Map.of()),
+                        ToolCall.of("c2", "mutate_or_read", Map.of()),
+                        ToolCall.of("c3", "mutate_or_read", Map.of())),
                 clock);
         ToolIntent runningNever = preparedIntent(
                 budgetStart.run().key(), "batch-p1-2-b", 0, "c1", "mutate_or_read", originalFp, ReplayPolicy.NEVER, 1L, clock.instant());
@@ -924,7 +920,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p0a-both",
                 snapshot,
-                List.of(ToolCall.of("c1", "send_email", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "send_email", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(),
@@ -965,7 +961,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-finish-guard",
                 snapshot,
-                List.of(ToolCall.of("c1", "write_db", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "write_db", Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(), "batch-fg", 0, "c1", "write_db", "fp", ReplayPolicy.NEVER, 1L, clock.instant());
@@ -1034,7 +1030,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p1e",
                 snapshot,
-                List.of(ToolCall.of("c1", AskUserTool.TOOL_NAME, JsonObject.empty())),
+                List.of(ToolCall.of("c1", AskUserTool.TOOL_NAME, Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(), "batch-p1e", 0, "c1", AskUserTool.TOOL_NAME, "fp", ReplayPolicy.SAFE, 1L, clock.instant());
@@ -1042,7 +1038,7 @@ class Phase10FinalHardeningTest {
                 "item-p1e",
                 0,
                 intent.intentId(),
-                new InputRequest("title", "desc", JsonObject.builder().put("type", "object").build()),
+                new InputRequest("title", "desc", JsonMaps.of("type", "object")),
                 BASE_TIME.plus(Duration.ofMinutes(5L)),
                 ItemState.PENDING,
                 null,
@@ -1144,8 +1140,8 @@ class Phase10FinalHardeningTest {
                 "run-p1f-budget",
                 budgetSnapshot,
                 List.of(
-                        ToolCall.of("c1", "read_item", JsonObject.empty()),
-                        ToolCall.of("c2", "read_item", JsonObject.empty())),
+                        ToolCall.of("c1", "read_item", Map.of()),
+                        ToolCall.of("c2", "read_item", Map.of())),
                 clock);
         String readFp = ToolBatchPreflight.computeToolFingerprint(readTool, ApprovalPolicy.defaults());
         ToolIntent budgetIntent1 = preparedIntent(
@@ -1188,7 +1184,7 @@ class Phase10FinalHardeningTest {
                 cancelSession,
                 "run-p1f-cancel",
                 cancelSnapshot,
-                List.of(ToolCall.of("c1", "read_item", JsonObject.empty())),
+                List.of(ToolCall.of("c1", "read_item", Map.of())),
                 clock);
         ToolIntent cancelIntent = preparedIntent(
                 cancelStart.run().key(),
@@ -1240,8 +1236,8 @@ class Phase10FinalHardeningTest {
                 "run-p1g",
                 snapshot,
                 List.of(
-                        ToolCall.of("call-ask", AskUserTool.TOOL_NAME, JsonObject.empty()),
-                        ToolCall.of("call-read", "read_item", JsonObject.empty())),
+                        ToolCall.of("call-ask", AskUserTool.TOOL_NAME, Map.of()),
+                        ToolCall.of("call-read", "read_item", Map.of())),
                 clock);
         ToolIntent askIntent = preparedIntent(
                 started.run().key(), "batch-p1g", 0, "call-ask", AskUserTool.TOOL_NAME, "fp-ask", ReplayPolicy.SAFE, 1L, clock.instant());
@@ -1259,10 +1255,10 @@ class Phase10FinalHardeningTest {
                 "item-ask",
                 0,
                 askIntent.intentId(),
-                new InputRequest("t", "d", JsonObject.builder().put("type", "object").build()),
+                new InputRequest("t", "d", JsonMaps.of("type", "object")),
                 BASE_TIME.plus(Duration.ofMinutes(5L)),
                 ItemState.ANSWERED,
-                new InputSubmission(JsonObject.builder().put("choice", "yes").build()),
+                new InputSubmission(JsonMaps.of("choice", "yes")),
                 "user-1",
                 "op-ask",
                 BASE_TIME.plusSeconds(1L));
@@ -1308,12 +1304,12 @@ class Phase10FinalHardeningTest {
                         List.of(RunKey.of(sessionKey, "child-1")), true, BASE_TIME.plusSeconds(30L))));
         AssistantMessage assistant = Phase9TestFixtures.assistantMessage(
                 List.of(
-                        ToolCall.of("c-ask", AskUserTool.TOOL_NAME, JsonObject.builder()
+                        ToolCall.of("c-ask", AskUserTool.TOOL_NAME, JsonMaps.builder()
                                 .put("title", "Need input")
                                 .put("description", "desc")
-                                .put("schema", JsonObject.builder().put("type", "object").build())
+                                .put("schema", JsonMaps.of("type", "object"))
                                 .build()),
-                        ToolCall.of("c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, JsonObject.empty())),
+                        ToolCall.of("c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, Map.of())),
                 StopReason.TOOL_USE,
                 Usage.ZERO,
                 model);
@@ -1329,7 +1325,7 @@ class Phase10FinalHardeningTest {
         assertEquals(ToolIntentState.REJECTED, prepared.intents().get(1).state());
 
         ToolGuardrail askApprovalGuardrail = (ctx, tool, args) ->
-                new GuardrailDecision.AskApproval("forced by guardrail", JsonObject.empty());
+                new GuardrailDecision.AskApproval("forced by guardrail", Map.of());
         ToolBatchPreflight guardrailPreflight = new ToolBatchPreflight(
                 new NetworkntJsonSchemaValidator(),
                 ApprovalPolicy.defaults(),
@@ -1357,7 +1353,7 @@ class Phase10FinalHardeningTest {
                 snapshot,
                 new ToolCatalog().register(waitTool).freeze(),
                 Phase9TestFixtures.assistantMessage(
-                        List.of(ToolCall.of("c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, JsonObject.empty())),
+                        List.of(ToolCall.of("c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, Map.of())),
                         StopReason.TOOL_USE,
                         Usage.ZERO,
                         model),
@@ -1388,7 +1384,7 @@ class Phase10FinalHardeningTest {
                 sessionKey,
                 "run-p1c",
                 snapshot,
-                List.of(ToolCall.of("c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, JsonObject.empty())),
+                List.of(ToolCall.of("c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, Map.of())),
                 clock);
         ToolIntent intent = preparedIntent(
                 started.run().key(), "batch-p1c", 0, "c-wait", ToolBatchPreflight.WAIT_SUBTASKS_TOOL, "fp-w", ReplayPolicy.SAFE, 1L, clock.instant());
@@ -1423,16 +1419,18 @@ class Phase10FinalHardeningTest {
         ToolResultMessage msg = findToolResultMessages(store, sessionKey).getFirst();
         assertFalse(msg.isError());
         String wireText = ((TextContent) msg.content().getFirst()).text();
-        JsonObject decoded = Phase9TestFixtures.jsonCodec().parseObject(wireText);
+        Map<String, Object> decoded = Phase9TestFixtures.jsonCodec().parseObject(wireText);
         assertEquals(SubRunToolSupport.encodeChildWaitResult(partial), decoded);
-        assertTrue(((JsonBoolean) decoded.get("timedOut")).value());
-        JsonObject first = (JsonObject) ((JsonArray) decoded.get("outcomes")).get(0);
-        assertEquals("child-sess", ((JsonString) first.get("childSessionId")).value());
-        assertEquals("child-run-9", ((JsonString) first.get("childRunId")).value());
-        assertEquals("RUNNING", ((JsonString) first.get("state")).value());
-        assertEquals(8_000, ((JsonString) first.get("summary")).value().length());
-        assertTrue(first.get("structuredValue") instanceof JsonNull);
-        assertEquals("partial timeout", ((JsonString) first.get("errorMessage")).value());
+        assertTrue(JsonMaps.getBoolean(decoded, "timedOut"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> first = (Map<String, Object>) JsonMaps.getList(decoded, "outcomes").get(0);
+        assertEquals("child-sess", JsonMaps.getString(first, "childSessionId"));
+        assertEquals("child-run-9", JsonMaps.getString(first, "childRunId"));
+        assertEquals("RUNNING", JsonMaps.getString(first, "state"));
+        assertEquals(8_000, JsonMaps.getString(first, "summary").length());
+        assertTrue(first.containsKey("structuredValue"));
+        assertNull(first.get("structuredValue"));
+        assertEquals("partial timeout", JsonMaps.getString(first, "errorMessage"));
     }
 
     private static void advanceSegment(
@@ -1470,7 +1468,7 @@ class Phase10FinalHardeningTest {
                 callIndex,
                 callId,
                 toolName,
-                JsonObject.empty(),
+                Map.of(),
                 fingerprint,
                 replayPolicy,
                 "ek-" + batchId + "-" + callIndex,

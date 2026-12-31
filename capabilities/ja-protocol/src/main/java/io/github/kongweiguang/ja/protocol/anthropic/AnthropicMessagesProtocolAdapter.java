@@ -4,10 +4,8 @@ package io.github.kongweiguang.ja.protocol.anthropic;
 import io.github.kongweiguang.ja.agent.delivery.WireEventTranslator;
 import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -121,7 +119,7 @@ public final class AnthropicMessagesProtocolAdapter implements ProtocolAdapter {
                 options == null ? ProtocolResponseOptions.defaults() : options;
 
         AssistantMessage finalMessage = result.finalMessage();
-        List<JsonValue> content = new ArrayList<>();
+        List<Object> content = new ArrayList<>();
         boolean hasToolUse = false;
         if (finalMessage != null) {
             for (ContentBlock block : finalMessage.content()) {
@@ -130,13 +128,13 @@ public final class AnthropicMessagesProtocolAdapter implements ProtocolAdapter {
                         continue;
                     }
                     if (thinking.redacted()) {
-                        content.add(JsonObject.builder()
+                        content.add(JsonMaps.builder()
                                 .put("type", "redacted_thinking")
                                 .put("data", Objects.toString(
                                         thinking.thinkingSignature(), thinking.thinking()))
                                 .build());
                     } else {
-                        JsonObject.Builder thinkingBlock = JsonObject.builder()
+                        JsonMaps.Builder thinkingBlock = JsonMaps.builder()
                                 .put("type", "thinking")
                                 .put("thinking", thinking.thinking());
                         if (thinking.thinkingSignature() != null
@@ -146,13 +144,13 @@ public final class AnthropicMessagesProtocolAdapter implements ProtocolAdapter {
                         content.add(thinkingBlock.build());
                     }
                 } else if (block instanceof TextContent text) {
-                    content.add(JsonObject.builder()
+                    content.add(JsonMaps.builder()
                             .put("type", "text")
                             .put("text", text.text())
                             .build());
                 } else if (block instanceof ToolCall call) {
                     hasToolUse = true;
-                    content.add(JsonObject.builder()
+                    content.add(JsonMaps.builder()
                             .put("type", "tool_use")
                             .put("id", call.id())
                             .put("name", call.name())
@@ -161,7 +159,7 @@ public final class AnthropicMessagesProtocolAdapter implements ProtocolAdapter {
                 }
             }
         } else if (result.value() != null) {
-            content.add(JsonObject.builder()
+            content.add(JsonMaps.builder()
                     .put("type", "text")
                     .put("text", String.valueOf(result.value()))
                     .build());
@@ -172,14 +170,14 @@ public final class AnthropicMessagesProtocolAdapter implements ProtocolAdapter {
         String wireStopReason = mapStopReason(stopReason, null, hasToolUse);
         Usage usage = effective.includeUsage() ? result.usage() : Usage.ZERO;
 
-        JsonObject response = JsonObject.builder()
+        Map<String, Object> response = JsonMaps.builder()
                 .put("id", "msg_" + result.runId())
                 .put("type", "message")
                 .put("role", "assistant")
-                .put("content", new JsonArray(content))
+                .put("content", content)
                 .put("model", model)
                 .put("stop_reason", wireStopReason)
-                .putNull("stop_sequence")
+                .put("stop_sequence", null)
                 .put("usage", AnthropicMessagesStreamSession.buildUsageObject(usage))
                 .build();
         return codec.toJson(response);
@@ -195,9 +193,9 @@ public final class AnthropicMessagesProtocolAdapter implements ProtocolAdapter {
     static String encodeError(Throwable error, JsonCodec codec) {
         ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
         String anthropicType = mapAnthropicErrorType(payload);
-        JsonObject envelope = JsonObject.builder()
+        Map<String, Object> envelope = JsonMaps.builder()
                 .put("type", "error")
-                .put("error", JsonObject.builder()
+                .put("error", JsonMaps.builder()
                         .put("type", anthropicType)
                         .put("message", payload.message())
                         .build())

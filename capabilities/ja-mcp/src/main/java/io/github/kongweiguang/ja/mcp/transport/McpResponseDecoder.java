@@ -4,14 +4,8 @@ package io.github.kongweiguang.ja.mcp.transport;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -27,6 +21,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -47,7 +42,7 @@ final class McpResponseDecoder {
     }
 
     /** Decodes one buffered JSON or SSE response and selects the response matching the request id. */
-    JsonObject decode(HttpResponseSpec response, long requestId) {
+    Map<String, Object> decode(HttpResponseSpec response, long requestId) {
         Objects.requireNonNull(response, "response");
         String contentType = response.header("Content-Type");
         String mimeType = mimeType(contentType);
@@ -65,57 +60,59 @@ final class McpResponseDecoder {
     }
 
     /** Extracts an object result or rejects a malformed successful JSON-RPC response. */
-    JsonObject resultObject(JsonObject response, String method) {
-        JsonValue result = response.get("result");
-        if (!(result instanceof JsonObject object)) {
+    Map<String, Object> resultObject(Map<String, Object> response, String method) {
+        Object result = response.get("result");
+        if (!(result instanceof Map<?, ?> object)) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP " + method + " response is missing an object result"));
         }
-        return object;
+        return asObject(object);
     }
 
     /** Reads an optional string while distinguishing an absent value from a wrong JSON type. */
-    String optionalString(JsonObject object, String field) {
-        JsonValue value = object.get(field);
-        if (value == null || value instanceof JsonNull) {
+    String optionalString(Map<String, Object> object, String field) {
+        Object value = object.get(field);
+        if (value == null) {
             return null;
         }
-        if (value instanceof JsonString string) {
-            return string.value();
+        if (value instanceof String string) {
+            return string;
         }
         throw JaException.protocolError("MCP field '" + field + "' must be a string");
     }
 
     /** Converts one advertised tool into the domain descriptor, including optional annotations. */
-    McpToolDescriptor toolDescriptor(JsonValue value) {
-        if (!(value instanceof JsonObject object)) {
+    McpToolDescriptor toolDescriptor(Object value) {
+        if (!(value instanceof Map<?, ?> rawObject)) {
             throw JaException.protocolError("MCP tools/list contains a non-object tool");
         }
+        Map<String, Object> object = asObject(rawObject);
         String name = requiredString(object, "name");
         if (name.isBlank()) {
             throw JaException.protocolError("MCP tools/list contains a blank tool name");
         }
         String description = optionalString(object, "description");
-        JsonValue schema = object.get("inputSchema");
-        if (!(schema instanceof JsonObject inputSchema)) {
+        Object schema = object.get("inputSchema");
+        if (!(schema instanceof Map<?, ?> inputSchema)) {
             throw JaException.protocolError("MCP tool '" + name + "' is missing an object inputSchema");
         }
         McpToolAnnotations annotations = toolAnnotations(object.get("annotations"), name);
-        return new McpToolDescriptor(name, description, inputSchema, annotations);
+        return new McpToolDescriptor(name, description, asObject(inputSchema), annotations);
     }
 
     /**
      * Decodes optional standard MCP tool annotations while ignoring unknown extension keys and
      * rejecting non-object payloads or wrong-typed standard fields.
      */
-    private McpToolAnnotations toolAnnotations(JsonValue value, String toolName) {
-        if (value == null || value instanceof JsonNull) {
+    private McpToolAnnotations toolAnnotations(Object value, String toolName) {
+        if (value == null) {
             return McpToolAnnotations.empty();
         }
-        if (!(value instanceof JsonObject annotations)) {
+        if (!(value instanceof Map<?, ?> rawAnnotations)) {
             throw JaException.protocolError(
                     "MCP tool '" + toolName + "' annotations must be an object");
         }
+        Map<String, Object> annotations = asObject(rawAnnotations);
         String title = optionalString(annotations, "title");
         Boolean readOnlyHint = optionalHintBoolean(annotations, "readOnlyHint").orElse(null);
         Boolean destructiveHint = optionalHintBoolean(annotations, "destructiveHint").orElse(null);
@@ -132,33 +129,34 @@ final class McpResponseDecoder {
      * <p>The original MCP result object may contain Base64 image or embedded resource bodies; projecting
      * it immediately prevents those bodies from flowing into ToolResult details, SSE frames, or logs.
      */
-    McpCallResult callResult(JsonObject result, String serverId, String toolName) {
+    McpCallResult callResult(Map<String, Object> result, String serverId, String toolName) {
         List<ContentBlock> content = new ArrayList<>();
-        JsonValue contentValue = result.get("content");
-        if (contentValue != null && !(contentValue instanceof JsonNull)) {
-            if (!(contentValue instanceof JsonArray array)) {
+        Object contentValue = result.get("content");
+        if (contentValue != null) {
+            if (!(contentValue instanceof List<?> array)) {
                 throw JaException.protocolError("MCP tools/call content must be an array");
             }
-            for (JsonValue block : array.values()) {
+            for (Object block : array) {
                 content.add(contentBlock(block));
             }
         }
         if (content.isEmpty() && result.containsKey("structuredContent")) {
-            JsonValue structured = result.get("structuredContent");
+            Object structured = result.get("structuredContent");
             if (structured != null) {
                 content.add(TextContent.of(codec.toJson(structured)));
             }
         }
         boolean isError = optionalBoolean(result, "isError");
-        JsonObject metadata = McpCallResult.safeDetails(serverId, toolName, isError, content);
+        Map<String, Object> metadata = McpCallResult.safeDetails(serverId, toolName, isError, content);
         return new McpCallResult(content, isError, metadata);
     }
 
     /** Converts one advertised resource into the domain descriptor. */
-    McpResourceDescriptor resourceDescriptor(JsonValue value) {
-        if (!(value instanceof JsonObject object)) {
+    McpResourceDescriptor resourceDescriptor(Object value) {
+        if (!(value instanceof Map<?, ?> rawObject)) {
             throw JaException.protocolError("MCP resources/list contains a non-object resource");
         }
+        Map<String, Object> object = asObject(rawObject);
         String uri = requiredString(object, "uri");
         if (uri.isBlank()) {
             throw JaException.protocolError("MCP resources/list contains a blank resource uri");
@@ -170,15 +168,16 @@ final class McpResponseDecoder {
     }
 
     /** Extracts the primary resource entry returned by {@code resources/read}. */
-    McpResourceContent resourceContent(JsonObject result, String requestedUri) {
-        JsonValue value = result.get("contents");
-        if (!(value instanceof JsonArray array) || array.values().isEmpty()) {
+    McpResourceContent resourceContent(Map<String, Object> result, String requestedUri) {
+        Object value = result.get("contents");
+        if (!(value instanceof List<?> array) || array.isEmpty()) {
             throw JaException.protocolError("MCP resources/read result is missing a non-empty contents array");
         }
-        JsonValue first = array.values().getFirst();
-        if (!(first instanceof JsonObject item)) {
+        Object first = array.getFirst();
+        if (!(first instanceof Map<?, ?> rawItem)) {
             throw JaException.protocolError("MCP resources/read content entry must be an object");
         }
+        Map<String, Object> item = asObject(rawItem);
         String uri = optionalString(item, "uri");
         if (uri == null || uri.isBlank()) {
             uri = requestedUri;
@@ -193,25 +192,27 @@ final class McpResponseDecoder {
     }
 
     /** Converts one advertised prompt into the domain descriptor. */
-    McpPromptDescriptor promptDescriptor(JsonValue value) {
-        if (!(value instanceof JsonObject object)) {
+    McpPromptDescriptor promptDescriptor(Object value) {
+        if (!(value instanceof Map<?, ?> rawObject)) {
             throw JaException.protocolError("MCP prompts/list contains a non-object prompt");
         }
+        Map<String, Object> object = asObject(rawObject);
         String name = requiredString(object, "name");
         if (name.isBlank()) {
             throw JaException.protocolError("MCP prompts/list contains a blank prompt name");
         }
         String description = optionalString(object, "description");
         List<McpPromptDescriptor.Argument> arguments = new ArrayList<>();
-        JsonValue argsValue = object.get("arguments");
-        if (argsValue != null && !(argsValue instanceof JsonNull)) {
-            if (!(argsValue instanceof JsonArray array)) {
+        Object argsValue = object.get("arguments");
+        if (argsValue != null) {
+            if (!(argsValue instanceof List<?> array)) {
                 throw JaException.protocolError("MCP prompt arguments must be an array");
             }
-            for (JsonValue item : array.values()) {
-                if (!(item instanceof JsonObject argObject)) {
+            for (Object item : array) {
+                if (!(item instanceof Map<?, ?> rawArgObject)) {
                     throw JaException.protocolError("MCP prompt argument must be an object");
                 }
+                Map<String, Object> argObject = asObject(rawArgObject);
                 String argName = requiredString(argObject, "name");
                 String argDesc = optionalString(argObject, "description");
                 boolean required = optionalBoolean(argObject, "required");
@@ -222,25 +223,26 @@ final class McpResponseDecoder {
     }
 
     /** Converts a {@code prompts/get} result into immutable role-annotated prompt messages. */
-    McpPromptResult promptResult(JsonObject result) {
+    McpPromptResult promptResult(Map<String, Object> result) {
         String description = optionalString(result, "description");
-        JsonValue messagesValue = result.get("messages");
-        if (!(messagesValue instanceof JsonArray array)) {
+        Object messagesValue = result.get("messages");
+        if (!(messagesValue instanceof List<?> array)) {
             throw JaException.protocolError("MCP prompts/get result is missing a messages array");
         }
-        List<McpPromptResult.PromptMessage> messages = new ArrayList<>(array.values().size());
-        for (JsonValue item : array.values()) {
-            if (!(item instanceof JsonObject messageObject)) {
+        List<McpPromptResult.PromptMessage> messages = new ArrayList<>(array.size());
+        for (Object item : array) {
+            if (!(item instanceof Map<?, ?> rawMessageObject)) {
                 throw JaException.protocolError("MCP prompts/get message must be an object");
             }
+            Map<String, Object> messageObject = asObject(rawMessageObject);
             String role = requiredString(messageObject, "role");
-            JsonValue contentValue = messageObject.get("content");
+            Object contentValue = messageObject.get("content");
             List<ContentBlock> blocks = new ArrayList<>();
-            if (contentValue instanceof JsonArray contentArray) {
-                for (JsonValue block : contentArray.values()) {
+            if (contentValue instanceof List<?> contentArray) {
+                for (Object block : contentArray) {
                     blocks.add(contentBlock(block));
                 }
-            } else if (contentValue instanceof JsonObject singleBlock) {
+            } else if (contentValue instanceof Map<?, ?> singleBlock) {
                 blocks.add(contentBlock(singleBlock));
             } else {
                 throw JaException.protocolError("MCP prompts/get message content must be an object or array");
@@ -291,24 +293,23 @@ final class McpResponseDecoder {
     }
 
     /** Recognizes {@code notifications/tools/list_changed} in a single object or JSON-RPC batch. */
-    static boolean containsToolsListChanged(JsonValue payload) {
-        if (payload instanceof JsonArray array) {
-            for (JsonValue item : array.values()) {
+    static boolean containsToolsListChanged(Object payload) {
+        if (payload instanceof List<?> array) {
+            for (Object item : array) {
                 if (containsToolsListChanged(item)) {
                     return true;
                 }
             }
             return false;
         }
-        if (!(payload instanceof JsonObject object)) {
+        if (!(payload instanceof Map<?, ?> object)) {
             return false;
         }
-        JsonValue id = object.get("id");
-        if (id != null && !(id instanceof JsonNull)) {
+        if (object.get("id") != null) {
             return false;
         }
-        return object.get("method") instanceof JsonString method
-                && TOOLS_LIST_CHANGED_METHOD.equals(method.value());
+        return object.get("method") instanceof String method
+                && TOOLS_LIST_CHANGED_METHOD.equals(method);
     }
 
     /** Returns a MIME type without parameters, normalized for case-insensitive comparison. */
@@ -329,13 +330,13 @@ final class McpResponseDecoder {
     }
 
     /** Parses a JSON response or a top-level JSON-RPC batch response. */
-    private JsonObject decodeJson(String body, long requestId) {
+    private Map<String, Object> decodeJson(String body, long requestId) {
         if (body == null || body.isBlank()) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP server returned an empty response for request " + requestId));
         }
-        JsonValue payload = parsePayload(body);
-        JsonObject response = matchingResponse(payload, requestId);
+        Object payload = parsePayload(body);
+        Map<String, Object> response = matchingResponse(payload, requestId);
         if (response == null) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP response did not contain request id " + requestId));
@@ -344,7 +345,7 @@ final class McpResponseDecoder {
     }
 
     /** Parses SSE data lines according to the event-stream line and multiline-data rules. */
-    private JsonObject decodeSse(String body, long requestId) {
+    private Map<String, Object> decodeSse(String body, long requestId) {
         final List<McpSseParser.Event> events;
         try {
             events = McpSseParser.parseAll(body);
@@ -358,7 +359,7 @@ final class McpResponseDecoder {
             if (event.data().isBlank()) {
                 continue;
             }
-            JsonObject response = matchingResponse(parsePayload(event.data()), requestId);
+            Map<String, Object> response = matchingResponse(parsePayload(event.data()), requestId);
             if (response != null) {
                 return response;
             }
@@ -368,7 +369,7 @@ final class McpResponseDecoder {
     }
 
     /** Parses JSON while marking post-send decode failures as ambiguous transport outcomes. */
-    private JsonValue parsePayload(String body) {
+    private Object parsePayload(String body) {
         try {
             return codec.parse(body);
         } catch (McpTransportException error) {
@@ -382,10 +383,10 @@ final class McpResponseDecoder {
     }
 
     /** Finds a correlated response in a single object or batch, ignoring unrelated stream messages. */
-    private JsonObject matchingResponse(JsonValue payload, long requestId) {
-        if (payload instanceof JsonArray array) {
-            for (JsonValue item : array.values()) {
-                JsonObject matched = matchingResponseOrNull(item, requestId);
+    private Map<String, Object> matchingResponse(Object payload, long requestId) {
+        if (payload instanceof List<?> array) {
+            for (Object item : array) {
+                Map<String, Object> matched = matchingResponseOrNull(item, requestId);
                 if (matched != null) {
                     return matched;
                 }
@@ -396,19 +397,20 @@ final class McpResponseDecoder {
     }
 
     /** Returns a matching response, maps its JSON-RPC error, or returns null for unrelated messages. */
-    private JsonObject matchingResponseOrNull(JsonValue payload, long requestId) {
-        if (!(payload instanceof JsonObject object)) {
+    private Map<String, Object> matchingResponseOrNull(Object payload, long requestId) {
+        if (!(payload instanceof Map<?, ?> rawObject)) {
             return null;
         }
+        Map<String, Object> object = asObject(rawObject);
         boolean hasResult = object.containsKey("result");
         boolean hasError = object.containsKey("error");
-        JsonValue id = object.get("id");
+        Object id = object.get("id");
         boolean correlated = idMatches(id, requestId);
         if (!hasResult && !hasError) {
             return correlated ? decodeEnvelope(object, requestId, false) : null;
         }
         // HTTP/SSE parse errors are allowed to use the JSON-RPC null id; stdio never uses this path.
-        boolean nullErrorId = hasError && (id == null || id instanceof JsonNull);
+        boolean nullErrorId = hasError && id == null;
         if (!correlated && !nullErrorId) {
             return null;
         }
@@ -422,19 +424,18 @@ final class McpResponseDecoder {
      * exact correlated id, including error responses. Validation is shared with HTTP through the
      * private overload below so the two transports cannot drift on envelope or error rules.
      */
-    JsonObject decodeEnvelope(JsonObject envelope, long requestId) {
+    Map<String, Object> decodeEnvelope(Map<String, Object> envelope, long requestId) {
         return decodeEnvelope(envelope, requestId, false);
     }
 
     /** Applies common envelope rules, with the HTTP-only null-id parse-error exception explicit. */
-    private JsonObject decodeEnvelope(
-            JsonObject envelope, long requestId, boolean allowNullErrorId) {
+    private Map<String, Object> decodeEnvelope(
+            Map<String, Object> envelope, long requestId, boolean allowNullErrorId) {
         if (envelope == null) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP response envelope is null"));
         }
-        if (!(envelope.get("jsonrpc") instanceof JsonString version)
-                || !"2.0".equals(version.value())) {
+        if (!(envelope.get("jsonrpc") instanceof String version) || !"2.0".equals(version)) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP response is not a JSON-RPC 2.0 message"));
         }
@@ -448,8 +449,8 @@ final class McpResponseDecoder {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP JSON-RPC response contains neither result nor error"));
         }
-        JsonValue id = envelope.get("id");
-        boolean nullErrorId = hasError && (id == null || id instanceof JsonNull);
+        Object id = envelope.get("id");
+        boolean nullErrorId = hasError && id == null;
         if (!idMatches(id, requestId) && !(allowNullErrorId && nullErrorId)) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP response id does not match request " + requestId));
@@ -461,11 +462,15 @@ final class McpResponseDecoder {
     }
 
     /** Compares numeric ids and their canonical string representation without losing precision. */
-    static boolean idMatches(JsonValue id, long requestId) {
-        if (id instanceof JsonNumber number) {
-            return number.value().compareTo(BigDecimal.valueOf(requestId)) == 0;
+    static boolean idMatches(Object id, long requestId) {
+        if (id instanceof Number number) {
+            try {
+                return JsonMaps.toBigDecimal(number).compareTo(BigDecimal.valueOf(requestId)) == 0;
+            } catch (JaException error) {
+                return false;
+            }
         }
-        return id instanceof JsonString string && string.value().equals(Long.toString(requestId));
+        return id instanceof String string && string.equals(Long.toString(requestId));
     }
 
     /**
@@ -475,20 +480,21 @@ final class McpResponseDecoder {
      * server, and unknown codes remain ambiguous because the server may have performed side effects
      * before reporting the error. Malformed error objects remain post-send decode failures.
      */
-    McpTransportException jsonRpcError(JsonValue value) {
-        if (!(value instanceof JsonObject error)) {
+    McpTransportException jsonRpcError(Object value) {
+        if (!(value instanceof Map<?, ?> rawError)) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP JSON-RPC error is not an object"));
         }
-        JsonValue codeValue = error.get("code");
-        if (!(codeValue instanceof JsonNumber number)) {
+        Map<String, Object> error = asObject(rawError);
+        Object codeValue = error.get("code");
+        if (!(codeValue instanceof Number number)) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP JSON-RPC error is missing a numeric code"));
         }
         final int code;
         try {
-            code = number.value().intValueExact();
-        } catch (ArithmeticException exception) {
+            code = JsonMaps.toBigDecimal(number).intValueExact();
+        } catch (ArithmeticException | JaException exception) {
             throw McpTransportException.maybeSent(
                     JaException.protocolError("MCP JSON-RPC error code is not an exact integer", exception));
         }
@@ -504,7 +510,7 @@ final class McpResponseDecoder {
                 .append(code)
                 .append(": ")
                 .append(message);
-        JsonValue data = error.get("data");
+        Object data = error.get("data");
         if (data != null) {
             String rendered = SensitiveDataSanitizer.sanitizeDiagnostic(
                     codec.toJson(data), MAX_ERROR_DIAGNOSTIC_CHARS);
@@ -521,10 +527,11 @@ final class McpResponseDecoder {
     }
 
     /** Converts one MCP content block, using text placeholders for types the shared AI union cannot represent. */
-    private ContentBlock contentBlock(JsonValue value) {
-        if (!(value instanceof JsonObject block)) {
+    private ContentBlock contentBlock(Object value) {
+        if (!(value instanceof Map<?, ?> rawBlock)) {
             throw JaException.protocolError("MCP content block must be an object");
         }
+        Map<String, Object> block = asObject(rawBlock);
         String type = requiredString(block, "type");
         return switch (type) {
             case "text" -> TextContent.of(requiredString(block, "text"));
@@ -538,28 +545,29 @@ final class McpResponseDecoder {
     }
 
     /** Renders a resource link as model-readable text because the shared content union has no link variant. */
-    private ContentBlock resourceLink(JsonObject block) {
+    private ContentBlock resourceLink(Map<String, Object> block) {
         String uri = requiredString(block, "uri");
         String name = optionalString(block, "name");
         return TextContent.of((name == null || name.isBlank() ? uri : name) + ": " + uri);
     }
 
     /** Converts embedded text and image resources and safely describes unsupported binary resources. */
-    private ContentBlock embeddedResource(JsonObject block) {
-        JsonValue value = block.get("resource");
-        if (!(value instanceof JsonObject resource)) {
+    private ContentBlock embeddedResource(Map<String, Object> block) {
+        Object value = block.get("resource");
+        if (!(value instanceof Map<?, ?> rawResource)) {
             throw JaException.protocolError("MCP embedded resource is missing its resource object");
         }
+        Map<String, Object> resource = asObject(rawResource);
         String uri = optionalString(resource, "uri");
         String mimeType = optionalString(resource, "mimeType");
-        JsonValue text = resource.get("text");
-        if (text instanceof JsonString string) {
-            return TextContent.of(string.value());
+        Object text = resource.get("text");
+        if (text instanceof String string) {
+            return TextContent.of(string);
         }
-        JsonValue blob = resource.get("blob");
-        if (blob instanceof JsonString string) {
+        Object blob = resource.get("blob");
+        if (blob instanceof String string) {
             if (mimeType != null && mimeType.toLowerCase(Locale.ROOT).startsWith("image/")) {
-                return new ImageContent(string.value(), mimeType);
+                return new ImageContent(string, mimeType);
             }
             return TextContent.of("[binary resource " + uri + " (" + mimeType + ") omitted]");
         }
@@ -567,16 +575,16 @@ final class McpResponseDecoder {
     }
 
     /** Reads a required string and reports malformed upstream data as a protocol failure. */
-    private static String requiredString(JsonObject object, String field) {
-        JsonValue value = object.get(field);
-        if (!(value instanceof JsonString string)) {
+    private static String requiredString(Map<String, Object> object, String field) {
+        Object value = object.get(field);
+        if (!(value instanceof String string)) {
             throw JaException.protocolError("MCP field '" + field + "' must be a string");
         }
-        return string.value();
+        return string;
     }
 
     /** Reads an optional boolean with a false default as required by MCP CallToolResult. */
-    private static boolean optionalBoolean(JsonObject object, String field) {
+    private static boolean optionalBoolean(Map<String, Object> object, String field) {
         return optionalHintBoolean(object, field).orElse(false);
     }
 
@@ -584,14 +592,20 @@ final class McpResponseDecoder {
      * Reads an optional tri-state boolean hint while preserving absent/null distinct from
      * {@code false} and rejecting non-boolean JSON values.
      */
-    private static Optional<Boolean> optionalHintBoolean(JsonObject object, String field) {
-        JsonValue value = object.get(field);
-        if (value == null || value instanceof JsonNull) {
+    private static Optional<Boolean> optionalHintBoolean(Map<String, Object> object, String field) {
+        Object value = object.get(field);
+        if (value == null) {
             return Optional.empty();
         }
-        if (value instanceof JsonBoolean bool) {
-            return Optional.of(bool.value());
+        if (value instanceof Boolean bool) {
+            return Optional.of(bool);
         }
         throw JaException.protocolError("MCP field '" + field + "' must be a boolean");
+    }
+
+    /** Casts a parsed JSON object map to {@code Map<String, Object>} at a single boundary. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asObject(Map<?, ?> map) {
+        return (Map<String, Object>) map;
     }
 }

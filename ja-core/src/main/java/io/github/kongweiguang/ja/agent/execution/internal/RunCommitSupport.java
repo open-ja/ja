@@ -26,13 +26,14 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -111,14 +112,14 @@ final class RunCommitSupport {
                 milestoneDraft(
                         "suspension.opened",
                         assistantEntryId,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("batchId", batch.batchId())
                                 .put("itemCount", batch.items().size())
                                 .build()),
                 milestoneDraft(
                         "run.suspended",
                         assistantEntryId,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("batchId", batch.batchId())
                                 .put("turnIndex", turnIndex)
                                 .build()));
@@ -256,7 +257,7 @@ final class RunCommitSupport {
         return List.of(milestoneDraft(
                 "tool.batch_committed",
                 segment.checkpoint.assistantEntryId(),
-                JsonObject.builder()
+                JsonMaps.builder()
                         .put("batchId", batchId)
                         .put("count", resultEntries.size())
                         .build()));
@@ -282,7 +283,7 @@ final class RunCommitSupport {
         }
         for (JournalEvent event : committed.appendedEvents()) {
             if ("tool.execution_end".equals(event.eventType())
-                    && Objects.equals(toolCallId, event.payload().getString("toolCallId"))) {
+                    && Objects.equals(toolCallId, JsonMaps.getString(event.payload(), "toolCallId"))) {
                 return event.cursor();
             }
         }
@@ -402,7 +403,7 @@ final class RunCommitSupport {
             int callIndex,
             String toolCallId,
             String toolName,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             String fingerprint,
             ReplayPolicy replayPolicy,
             String executionKey,
@@ -516,7 +517,7 @@ final class RunCommitSupport {
     }
 
     /** Builds a {@link JournalEventDraft} carrying redacted milestone metadata. */
-    static JournalEventDraft milestoneDraft(String eventType, String entryId, JsonObject payload) {
+    static JournalEventDraft milestoneDraft(String eventType, String entryId, Map<String, Object> payload) {
         return new JournalEventDraft(eventType, entryId, payload);
     }
 

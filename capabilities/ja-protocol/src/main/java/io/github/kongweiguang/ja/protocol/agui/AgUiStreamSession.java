@@ -14,10 +14,8 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -176,10 +174,11 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
     }
 
     @Override
-    protected void handleReplayedToolExecutionEnd(JsonObject payload, List<WireFrame> frames) {
-        String toolCallId = payload.getString("toolCallId");
+    protected void handleReplayedToolExecutionEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        String toolCallId = JsonMaps.getString(payload, "toolCallId");
         if (!isBlank(toolCallId)) {
-            emitToolResultFrame(toolCallId, renderReplayedToolText(payload.getObject("result"), true), frames);
+            emitToolResultFrame(
+                    toolCallId, renderReplayedToolText(JsonMaps.getObject(payload, "result"), true), frames);
         }
     }
 
@@ -196,7 +195,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
         }
         ensureStarted(frames);
         Usage usage = event.usage();
-        frames.add(customFrame("ja.usage", JsonObject.builder()
+        frames.add(customFrame("ja.usage", JsonMaps.builder()
                 .put("turnIndex", event.turnIndex()).put("model", event.model().model())
                 .put("inputTokens", usage.inputTokens()).put("outputTokens", usage.outputTokens())
                 .put("cacheReadTokens", usage.cacheReadTokens()).put("cacheWriteTokens", usage.cacheWriteTokens())
@@ -207,7 +206,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
     @Override
     protected void handleGuardrailTriggered(AgentEvent.GuardrailTriggered event, List<WireFrame> frames) {
         ensureStarted(frames);
-        frames.add(customFrame("ja.guardrail", JsonObject.builder()
+        frames.add(customFrame("ja.guardrail", JsonMaps.builder()
                 .put("stage", event.stage()).put("guardrailName", event.guardrailName())
                 .put("action", event.action()).put("reason", ProtocolJournalSupport.sanitizeDiagnostic(event.reason()))
                 .build()));
@@ -216,7 +215,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
     @Override
     protected void handleLoopGuardTriggered(AgentEvent.LoopGuardTriggered event, List<WireFrame> frames) {
         ensureStarted(frames);
-        frames.add(customFrame("ja.loop_guard", JsonObject.builder()
+        frames.add(customFrame("ja.loop_guard", JsonMaps.builder()
                 .put("turnIndex", event.turnIndex()).put("action", event.action())
                 .put("reason", ProtocolJournalSupport.sanitizeDiagnostic(event.reason()))
                 .build()));
@@ -225,7 +224,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
     @Override
     protected void handleSubRunEventForwarded(AgentEvent.SubRunEventForwarded event, List<WireFrame> frames) {
         ensureStarted(frames);
-        frames.add(customFrame("ja.subrun", JsonObject.builder()
+        frames.add(customFrame("ja.subrun", JsonMaps.builder()
                 .put("childRunId", event.childRunKey().runId())
                 .put("childSessionId", event.childRunKey().sessionId())
                 .put("childEventType", event.childEventType())
@@ -236,7 +235,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
     @Override
     protected void handleSubRunEnded(AgentEvent.SubRunEnded event, List<WireFrame> frames) {
         ensureStarted(frames);
-        JsonObject.Builder value = JsonObject.builder()
+        JsonMaps.Builder value = JsonMaps.builder()
                 .put("childRunId", event.childRunKey().runId())
                 .put("childSessionId", event.childRunKey().sessionId())
                 .put("terminalState", event.terminalState().name());
@@ -282,7 +281,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
     protected void finishCompletedStream(List<WireFrame> frames) {
         ensureStarted(frames);
         closeAllOpenBlocksAndStep(frames);
-        emitRunFinished(JsonObject.builder().put("type", "success").build(), frames);
+        emitRunFinished(JsonMaps.builder().put("type", "success").build(), frames);
     }
 
     @Override
@@ -311,7 +310,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
                 closeOpenReasoning(frames);
                 closeOpenText(frames);
                 ensureToolCallStarted(call.id(), call.name(), frames);
-                if (call.arguments() != null && !call.arguments().fields().isEmpty()) {
+                if (call.arguments() != null && !call.arguments().isEmpty()) {
                     emitToolArgs(call.id(), toJson(call.arguments()), frames);
                 }
                 closeToolCall(call.id(), frames);
@@ -406,7 +405,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
         if (!closedToolCallIds.contains(toolCall.id()) && !toolCallArgsEmitted.contains(toolCall.id())) {
             String args = deferred != null
                     ? deferred
-                    : (!toolCall.arguments().fields().isEmpty() ? toJson(toolCall.arguments()) : null);
+                    : (!toolCall.arguments().isEmpty() ? toJson(toolCall.arguments()) : null);
             if (args != null) {
                 emitToolArgs(toolCall.id(), args, frames);
             }
@@ -513,7 +512,7 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
         }
     }
 
-    private void emitRunFinished(JsonObject outcome, List<WireFrame> frames) {
+    private void emitRunFinished(Map<String, Object> outcome, List<WireFrame> frames) {
         markTerminated();
         frames.add(eventFrame("RUN_FINISHED", b -> b
                 .put("threadId", runKey().sessionId()).put("runId", runKey().runId()).put("outcome", outcome)));
@@ -526,33 +525,33 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
                 .put("code", code == null ? JaErrorCode.INTERNAL_ERROR.code() : code)));
     }
 
-    private JsonObject buildPausedOutcome(String reason) {
+    private Map<String, Object> buildPausedOutcome(String reason) {
         String message = isBlank(reason) ? "Run paused" : ProtocolJournalSupport.sanitizeDiagnostic(reason);
-        return JsonObject.builder().put("type", "interrupt").put("interrupts", JsonArray.of(
-                JsonObject.builder().put("id", "pause:" + runKey().runId())
+        return JsonMaps.builder().put("type", "interrupt").put("interrupts", List.of(
+                JsonMaps.builder().put("id", "pause:" + runKey().runId())
                         .put("reason", "paused").put("message", message).build())).build();
     }
 
-    private JsonObject buildInterruptOutcome(String batchId, SuspensionBatch batch) {
-        List<JsonValue> interrupts = new ArrayList<>();
+    private Map<String, Object> buildInterruptOutcome(String batchId, SuspensionBatch batch) {
+        List<Object> interrupts = new ArrayList<>();
         if (batch == null) {
-            interrupts.add(JsonObject.builder().put("id", batchId).put("reason", "interrupt")
+            interrupts.add(JsonMaps.builder().put("id", batchId).put("reason", "interrupt")
                     .put("message", "Run suspended")
-                    .put("metadata", JsonObject.builder().put("batchId", batchId).build()).build());
+                    .put("metadata", JsonMaps.builder().put("batchId", batchId).build()).build());
         } else {
             for (SuspensionItem item : batch.items()) {
                 interrupts.add(buildInterruptItem(batch, item));
             }
         }
-        return JsonObject.builder().put("type", "interrupt").put("interrupts", JsonArray.of(interrupts)).build();
+        return JsonMaps.builder().put("type", "interrupt").put("interrupts", interrupts).build();
     }
 
-    private JsonObject buildInterruptItem(SuspensionBatch batch, SuspensionItem item) {
+    private Map<String, Object> buildInterruptItem(SuspensionBatch batch, SuspensionItem item) {
         SuspensionRequest request = item.request();
-        JsonObject.Builder metadata = JsonObject.builder()
+        JsonMaps.Builder metadata = JsonMaps.builder()
                 .put("batchId", batch.batchId()).put("itemId", item.itemId())
                 .put("revision", batch.revision()).put("kind", item.kind().name());
-        JsonObject.Builder entry = JsonObject.builder().put("id", batch.batchId() + ":" + item.itemId());
+        JsonMaps.Builder entry = JsonMaps.builder().put("id", batch.batchId() + ":" + item.itemId());
         switch (request) {
             case ApprovalRequest a -> {
                 String msg = a.reason().isEmpty()
@@ -586,12 +585,12 @@ final class AgUiStreamSession extends AbstractProtocolStreamSession {
         return entry.put("metadata", metadata.build()).build();
     }
 
-    private WireFrame customFrame(String name, JsonObject value) {
+    private WireFrame customFrame(String name, Map<String, Object> value) {
         return eventFrame("CUSTOM", b -> b.put("name", name).put("value", value));
     }
 
-    private WireFrame eventFrame(String type, Consumer<JsonObject.Builder> fill) {
-        JsonObject.Builder builder = JsonObject.builder().put("type", type);
+    private WireFrame eventFrame(String type, Consumer<JsonMaps.Builder> fill) {
+        JsonMaps.Builder builder = JsonMaps.builder().put("type", type);
         fill.accept(builder);
         return dataFrame(builder.put("timestamp", clock.millis()).build());
     }

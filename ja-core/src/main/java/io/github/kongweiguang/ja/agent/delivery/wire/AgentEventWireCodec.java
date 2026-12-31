@@ -27,14 +27,8 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -47,6 +41,9 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -110,7 +107,7 @@ public final class AgentEventWireCodec {
             return encodeFastMessageDelta(
                     messageDelta, journalCursor, streamEpoch, liveSequence, deliveryMode);
         }
-        JsonObject root = JsonObject.builder()
+        Map<String, Object> root = JsonMaps.builder()
                 .put("event", AgentEvent.eventType(event))
                 .put("id", formatFrameId(journalCursor, streamEpoch, liveSequence))
                 .put("deliveryMode", deliveryMode.name())
@@ -130,9 +127,9 @@ public final class AgentEventWireCodec {
      *
      * @param event non-null domain event
      * @param jsonCodec JSON codec used to convert arbitrary terminal result values
-     * @return immutable lossless event payload JSON
+     * @return immutable lossless event payload JSON map
      */
-    public static JsonObject encodeLosslessEventPayload(AgentEvent event, JsonCodec jsonCodec) {
+    public static Map<String, Object> encodeLosslessEventPayload(AgentEvent event, JsonCodec jsonCodec) {
         Objects.requireNonNull(event, "event");
         Objects.requireNonNull(jsonCodec, "jsonCodec");
         return encodeEventPayload(event, false, jsonCodec);
@@ -153,7 +150,7 @@ public final class AgentEventWireCodec {
             JournalEvent event, long streamEpoch, DeliveryMode deliveryMode) {
         Objects.requireNonNull(event, "event");
         Objects.requireNonNull(deliveryMode, "deliveryMode");
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("event", event.eventType())
                 .put("id", formatFrameId(event.cursor(), streamEpoch, 0L))
                 .put("deliveryMode", deliveryMode.name())
@@ -171,13 +168,13 @@ public final class AgentEventWireCodec {
     /** Encodes an authoritative {@link StoredRun} snapshot with credentials and errors redacted. */
     public String encodeStoredRun(StoredRun run) {
         Objects.requireNonNull(run, "run");
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("runKey", flatRunKeyToJson(run.key()))
                 .put("state", run.state().name())
                 .put("phase", run.phase().name())
                 .put("revision", run.revision())
                 .put("fence", run.fence() == null
-                        ? JsonNull.INSTANCE : StoreRecordCodec.executionFenceToJson(run.fence()))
+                        ? null : StoreRecordCodec.executionFenceToJson(run.fence()))
                 .put("profile", profileSnapshotToJson(run.profile()))
                 .put("accounting", accountingToJson(run.accounting()))
                 .put("subrunDepth", run.subrunDepth())
@@ -192,7 +189,7 @@ public final class AgentEventWireCodec {
         putOptionalString(builder, "errorCode", run.errorCode());
         putOptionalSanitizedString(builder, "errorMessage", run.errorMessage());
         builder.put("terminalResultJson", run.terminalResultJson() == null
-                ? JsonNull.INSTANCE : sanitizeObject(run.terminalResultJson()));
+                ? null : sanitizeObject(run.terminalResultJson()));
         putOptionalInstant(builder, "completedAt", run.completedAt());
         return jsonCodec.toJson(builder.build());
     }
@@ -206,9 +203,9 @@ public final class AgentEventWireCodec {
     /** Encodes a redacted read-only {@link RuntimeDescription} diagnostic snapshot. */
     public String encodeRuntimeDescription(RuntimeDescription description) {
         Objects.requireNonNull(description, "description");
-        List<JsonValue> profiles = new ArrayList<>(description.profiles().size());
+        List<Object> profiles = new ArrayList<>(description.profiles().size());
         for (RuntimeDescription.ProfileSummary s : description.profiles()) {
-            profiles.add(JsonObject.builder()
+            profiles.add(JsonMaps.builder()
                     .put("id", s.id())
                     .put("displayName", s.displayName())
                     .put("defaultProvider", s.defaultProvider())
@@ -219,9 +216,9 @@ public final class AgentEventWireCodec {
                     .put("hasOutputContract", s.hasOutputContract())
                     .build());
         }
-        List<JsonValue> tools = new ArrayList<>(description.tools().size());
+        List<Object> tools = new ArrayList<>(description.tools().size());
         for (RuntimeDescription.ToolSummary t : description.tools()) {
-            tools.add(JsonObject.builder()
+            tools.add(JsonMaps.builder()
                     .put("name", t.name())
                     .put("description", sanitizeText(t.description()))
                     .put("source", t.source())
@@ -229,9 +226,9 @@ public final class AgentEventWireCodec {
                     .put("readOnly", t.readOnly())
                     .build());
         }
-        List<JsonValue> extensions = new ArrayList<>(description.extensions().size());
+        List<Object> extensions = new ArrayList<>(description.extensions().size());
         for (RuntimeDescription.ExtensionSummary ex : description.extensions()) {
-            extensions.add(JsonObject.builder()
+            extensions.add(JsonMaps.builder()
                     .put("id", ex.id())
                     .put("kind", ex.kind())
                     .put("version", ex.version())
@@ -239,14 +236,14 @@ public final class AgentEventWireCodec {
                     .put("active", ex.active())
                     .build());
         }
-        JsonObject.Builder modelCaps = JsonObject.builder();
+        JsonMaps.Builder modelCaps = JsonMaps.builder();
         description.modelCapabilities().forEach((k, v) -> modelCaps.put(k, sanitizeText(v)));
-        return jsonCodec.toJson(JsonObject.builder()
+        return jsonCodec.toJson(JsonMaps.builder()
                 .put("instanceId", description.instanceId())
                 .put("version", description.version())
-                .put("profiles", JsonArray.of(profiles))
-                .put("tools", JsonArray.of(tools))
-                .put("extensions", JsonArray.of(extensions))
+                .put("profiles", profiles)
+                .put("tools", tools)
+                .put("extensions", extensions)
                 .put("storeCapabilities", stringListToJson(description.storeCapabilities()))
                 .put("modelCapabilities", modelCaps.build())
                 .put("activeSessions", description.activeSessions())
@@ -258,7 +255,7 @@ public final class AgentEventWireCodec {
     public String encodeGap(
             RunKey runKey, long expectedJournalCursor, long highWatermark, String reason) {
         Objects.requireNonNull(runKey, "runKey");
-        return jsonCodec.toJson(JsonObject.builder()
+        return jsonCodec.toJson(JsonMaps.builder()
                 .put("runKey", flatRunKeyToJson(runKey))
                 .put("expectedJournalCursor", expectedJournalCursor)
                 .put("highWatermark", highWatermark)
@@ -268,7 +265,7 @@ public final class AgentEventWireCodec {
 
     /** Encodes a redacted structured API or stream error response. */
     public String encodeError(String code, String message, Integer httpStatus) {
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("code", code == null ? "ERROR" : code)
                 .put("message", sanitizeDiagnostic(message == null ? "" : message));
         putOptionalInt(builder, "httpStatus", httpStatus);
@@ -281,7 +278,7 @@ public final class AgentEventWireCodec {
      * <p>Reuses {@link SensitiveDataSanitizer#isSensitiveKeyName(String)} and omits opaque provider
      * replay signatures ({@code thoughtSignature}, {@code thinkingSignature}).
      */
-    public JsonObject sanitizeObject(JsonObject raw) {
+    public Map<String, Object> sanitizeObject(Map<String, Object> raw) {
         return sanitizeJsonObject(raw);
     }
 
@@ -289,13 +286,13 @@ public final class AgentEventWireCodec {
      * Encodes a durable {@code tool.execution_end} milestone payload with redacted content and
      * details so journal commits and live SSE frames share the exact same schema.
      */
-    public static JsonObject encodeToolExecutionEndPayload(
+    public static Map<String, Object> encodeToolExecutionEndPayload(
             String toolCallId, String toolName, String executionKey, ToolResult result) {
         Objects.requireNonNull(toolCallId, "toolCallId");
         Objects.requireNonNull(toolName, "toolName");
         Objects.requireNonNull(executionKey, "executionKey");
         Objects.requireNonNull(result, "result");
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("toolCallId", toolCallId)
                 .put("toolName", toolName)
                 .put("executionKey", executionKey)
@@ -372,7 +369,7 @@ public final class AgentEventWireCodec {
     /**
      * Emits a {@code MessageDelta} wire frame directly into a reusable thread-local
      * {@link StringBuilder}, matching Jackson's RFC 8259 field order and escaping byte-for-byte
-     * while bypassing {@link JsonObject}, {@link java.util.LinkedHashMap}, and {@code JsonGenerator}.
+     * while bypassing {@link Map}, {@link LinkedHashMap}, and {@code JsonGenerator}.
      */
     private static String encodeFastMessageDelta(
             AgentEvent.MessageDelta event,
@@ -466,62 +463,62 @@ public final class AgentEventWireCodec {
     }
 
     /** Encodes all 31 {@link AgentEvent} variants using either redacted SSE or lossless relay mode. */
-    private static JsonObject encodeEventPayload(AgentEvent event, boolean wire, JsonCodec codec) {
+    private static Map<String, Object> encodeEventPayload(AgentEvent event, boolean wire, JsonCodec codec) {
         return switch (event) {
             case AgentEvent.RunStarted e -> {
-                JsonObject.Builder b = JsonObject.builder();
+                JsonMaps.Builder b = JsonMaps.builder();
                 putOptionalString(b, "profileId", e.profileId());
                 yield b.build();
             }
-            case AgentEvent.TurnStarted e -> JsonObject.builder()
+            case AgentEvent.TurnStarted e -> JsonMaps.builder()
                     .put("turnIndex", e.turnIndex())
                     .put("model", modelRefForMode(e.model(), wire))
                     .build();
-            case AgentEvent.ModelCallStarted e -> JsonObject.builder()
+            case AgentEvent.ModelCallStarted e -> JsonMaps.builder()
                     .put("turnIndex", e.turnIndex())
                     .put("attemptId", e.attemptId())
                     .put("model", modelRefForMode(e.model(), wire))
                     .put("purpose", e.purpose())
                     .build();
             case AgentEvent.ModelCallEnded e -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("turnIndex", e.turnIndex())
                         .put("attemptId", e.attemptId())
                         .put("model", modelRefForMode(e.model(), wire))
                         .put("purpose", e.purpose())
                         .put("usage", e.usage() == null
-                                ? JsonNull.INSTANCE : MessageCodec.usageToJson(e.usage()))
+                                ? null : MessageCodec.usageToJson(e.usage()))
                         .put("durationMs", e.duration().toMillis());
                 putOptionalString(b, "stopReason", e.stopReason());
                 b.put("error", e.error() == null
-                        ? JsonNull.INSTANCE : exceptionToJson(e.error(), wire));
+                        ? null : exceptionToJson(e.error(), wire));
                 yield b.build();
             }
-            case AgentEvent.MessageStart e -> JsonObject.builder()
+            case AgentEvent.MessageStart e -> JsonMaps.builder()
                     .put("attemptId", e.attemptId())
                     .put("message", messageForMode(e.message(), wire))
                     .build();
-            case AgentEvent.MessageDelta e -> JsonObject.builder()
+            case AgentEvent.MessageDelta e -> JsonMaps.builder()
                     .put("attemptId", e.attemptId())
                     .put("delta", assistantDeltaToJson(e.delta(), wire))
                     .build();
-            case AgentEvent.MessageEnd e -> JsonObject.builder()
+            case AgentEvent.MessageEnd e -> JsonMaps.builder()
                     .put("attemptId", e.attemptId())
                     .put("message", messageForMode(e.message(), wire))
                     .build();
-            case AgentEvent.DraftReset e -> JsonObject.builder()
+            case AgentEvent.DraftReset e -> JsonMaps.builder()
                     .put("oldAttemptId", e.oldAttemptId())
                     .put("newAttemptId", e.newAttemptId())
                     .put("reason", wire ? sanitizeDiagnostic(e.reason()) : e.reason())
                     .build();
-            case AgentEvent.ToolExecutionStart e -> JsonObject.builder()
+            case AgentEvent.ToolExecutionStart e -> JsonMaps.builder()
                     .put("toolCallId", e.toolCallId())
                     .put("toolName", e.toolName())
                     .put("executionKey", e.executionKey())
                     .put("attempt", e.attempt())
                     .put("arguments", wire ? sanitizeJsonObject(e.arguments()) : e.arguments())
                     .build();
-            case AgentEvent.ToolExecutionUpdate e -> JsonObject.builder()
+            case AgentEvent.ToolExecutionUpdate e -> JsonMaps.builder()
                     .put("toolCallId", e.toolCallId())
                     .put("toolName", e.toolName())
                     .put("partial", toolResultForMode(e.partial(), wire))
@@ -529,13 +526,13 @@ public final class AgentEventWireCodec {
             case AgentEvent.ToolExecutionEnd e -> wire
                     ? encodeToolExecutionEndPayload(
                             e.toolCallId(), e.toolName(), e.executionKey(), e.result())
-                    : JsonObject.builder()
+                    : JsonMaps.builder()
                             .put("toolCallId", e.toolCallId())
                             .put("toolName", e.toolName())
                             .put("executionKey", e.executionKey())
                             .put("result", StoreRecordCodec.toolResultToJson(e.result()))
                             .build();
-            case AgentEvent.ToolOutcomeUnknown e -> JsonObject.builder()
+            case AgentEvent.ToolOutcomeUnknown e -> JsonMaps.builder()
                     .put("batchId", e.batchId())
                     .put("callIndex", e.callIndex())
                     .put("toolCallId", e.toolCallId())
@@ -543,7 +540,7 @@ public final class AgentEventWireCodec {
                     .put("executionKey", e.executionKey())
                     .put("reason", wire ? sanitizeDiagnostic(e.reason()) : e.reason())
                     .build();
-            case AgentEvent.ToolOutcomeResolved e -> JsonObject.builder()
+            case AgentEvent.ToolOutcomeResolved e -> JsonMaps.builder()
                     .put("batchId", e.batchId())
                     .put("callIndex", e.callIndex())
                     .put("toolCallId", e.toolCallId())
@@ -551,50 +548,50 @@ public final class AgentEventWireCodec {
                     .put("actor", e.actor())
                     .put("reason", wire ? sanitizeDiagnostic(e.reason()) : e.reason())
                     .build();
-            case AgentEvent.ContextUsageUpdated e -> JsonObject.builder()
+            case AgentEvent.ContextUsageUpdated e -> JsonMaps.builder()
                     .put("usage", contextUsageToJson(e.usage()))
                     .build();
-            case AgentEvent.ContextCompactionStarted e -> JsonObject.builder()
+            case AgentEvent.ContextCompactionStarted e -> JsonMaps.builder()
                     .put("trigger", e.trigger().name())
                     .put("tokensBefore", e.tokensBefore())
                     .build();
-            case AgentEvent.ContextCompactionEnded e -> JsonObject.builder()
+            case AgentEvent.ContextCompactionEnded e -> JsonMaps.builder()
                     .put("trigger", e.trigger().name())
                     .put("outcome", compactionOutcomeToJson(e.outcome(), wire))
                     .build();
-            case AgentEvent.SuspensionOpened e -> JsonObject.builder()
+            case AgentEvent.SuspensionOpened e -> JsonMaps.builder()
                     .put("batch", wire
                             ? wireSuspensionBatchToJson(e.batch())
                             : StoreRecordCodec.suspensionBatchToJson(e.batch()))
                     .build();
-            case AgentEvent.SuspensionItemResolved e -> JsonObject.builder()
+            case AgentEvent.SuspensionItemResolved e -> JsonMaps.builder()
                     .put("batchId", e.batchId())
                     .put("item", wire
                             ? wireSuspensionItemToJson(e.item())
                             : StoreRecordCodec.suspensionItemToJson(e.item()))
                     .put("batchRevision", e.batchRevision())
                     .build();
-            case AgentEvent.RunSuspended e -> JsonObject.builder()
+            case AgentEvent.RunSuspended e -> JsonMaps.builder()
                     .put("batchId", e.batchId())
                     .put("turnIndex", e.turnIndex())
                     .build();
-            case AgentEvent.RunPaused e -> JsonObject.builder()
+            case AgentEvent.RunPaused e -> JsonMaps.builder()
                     .put("actor", e.actor())
                     .put("reason", wire ? sanitizeDiagnostic(e.reason()) : e.reason())
                     .put("pausedAt", e.pausedAt().toString())
                     .build();
-            case AgentEvent.RunResumed e -> JsonObject.builder()
+            case AgentEvent.RunResumed e -> JsonMaps.builder()
                     .put("reason", wire ? sanitizeDiagnostic(e.reason()) : e.reason())
                     .put("turnIndex", e.turnIndex())
                     .build();
             case AgentEvent.RunOutcomeUnknown e -> {
-                JsonObject.Builder b = JsonObject.builder().put("batchId", e.batchId());
+                JsonMaps.Builder b = JsonMaps.builder().put("batchId", e.batchId());
                 if (wire) {
                     b.put("state", "OUTCOME_UNKNOWN");
                 }
                 yield b.put("toolCallIds", stringListToJson(e.toolCallIds())).build();
             }
-            case AgentEvent.BudgetUpdated e -> JsonObject.builder()
+            case AgentEvent.BudgetUpdated e -> JsonMaps.builder()
                     .put("accounting", wire
                             ? accountingToJson(e.accounting())
                             : StoreRecordCodec.runAccountingToJson(e.accounting()))
@@ -602,12 +599,12 @@ public final class AgentEventWireCodec {
                             ? budgetToJson(e.budget())
                             : StoreRecordCodec.runBudgetToJson(e.budget()))
                     .build();
-            case AgentEvent.LoopGuardTriggered e -> JsonObject.builder()
+            case AgentEvent.LoopGuardTriggered e -> JsonMaps.builder()
                     .put("turnIndex", e.turnIndex())
                     .put("action", e.action())
                     .put("reason", wire ? sanitizeDiagnostic(e.reason()) : e.reason())
                     .build();
-            case AgentEvent.GuardrailTriggered e -> JsonObject.builder()
+            case AgentEvent.GuardrailTriggered e -> JsonMaps.builder()
                     .put("stage", e.stage())
                     .put("guardrailName", e.guardrailName())
                     .put("action", e.action())
@@ -615,7 +612,7 @@ public final class AgentEventWireCodec {
                     .put("occurredAt", e.occurredAt().toString())
                     .build();
             case AgentEvent.OutputCorrectionRequested e -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("turnIndex", e.turnIndex())
                         .put("attempt", e.attempt())
                         .put("maxAttempts", e.maxAttempts())
@@ -624,13 +621,13 @@ public final class AgentEventWireCodec {
                 yield b.build();
             }
             case AgentEvent.SubRunEnded e -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("childRunKey", runKeyForMode(e.childRunKey(), wire))
                         .put("terminalState", e.terminalState().name());
                 putOptionalString(b, "errorCode", e.errorCode());
                 yield b.build();
             }
-            case AgentEvent.SubRunEventForwarded e -> JsonObject.builder()
+            case AgentEvent.SubRunEventForwarded e -> JsonMaps.builder()
                     .put("childRunKey", runKeyForMode(e.childRunKey(), wire))
                     .put("childEventType", e.childEventType())
                     .put("summaryPayload", wire
@@ -638,20 +635,20 @@ public final class AgentEventWireCodec {
                     .put("occurredAt", e.occurredAt().toString())
                     .build();
             case AgentEvent.TurnEnd e -> {
-                List<JsonValue> results = new ArrayList<>(e.toolResults().size());
+                List<Object> results = new ArrayList<>(e.toolResults().size());
                 for (ToolResultMessage toolResult : e.toolResults()) {
                     results.add(messageForMode(toolResult, wire));
                 }
-                yield JsonObject.builder()
+                yield JsonMaps.builder()
                         .put("turnIndex", e.turnIndex())
                         .put("assistantMessage", messageForMode(e.assistantMessage(), wire))
-                        .put("toolResults", JsonArray.of(results))
+                        .put("toolResults", results)
                         .build();
             }
-            case AgentEvent.RunCompleted e -> JsonObject.builder()
+            case AgentEvent.RunCompleted e -> JsonMaps.builder()
                     .put("result", agentResultToJson(e.result(), wire, codec))
                     .build();
-            case AgentEvent.RunFailed e -> JsonObject.builder()
+            case AgentEvent.RunFailed e -> JsonMaps.builder()
                     .put("terminalState", e.terminalState().name())
                     .put("error", exceptionToJson(e.error(), wire))
                     .build();
@@ -661,50 +658,50 @@ public final class AgentEventWireCodec {
     }
 
     /** Encodes all 12 {@link AssistantMessageEvent} variants for wire or lossless relay transport. */
-    private static JsonObject assistantDeltaToJson(AssistantMessageEvent delta, boolean wire) {
+    private static Map<String, Object> assistantDeltaToJson(AssistantMessageEvent delta, boolean wire) {
         return switch (delta) {
             case AssistantMessageEvent.Start e -> withPartial(
-                    JsonObject.builder().put("kind", "start"), e.partial(), wire);
+                    JsonMaps.builder().put("kind", "start"), e.partial(), wire);
             case AssistantMessageEvent.TextStart e -> withPartial(
-                    JsonObject.builder().put("kind", "text_start").put("contentIndex", e.contentIndex()),
+                    JsonMaps.builder().put("kind", "text_start").put("contentIndex", e.contentIndex()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.TextDelta e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "text_delta")
                             .put("contentIndex", e.contentIndex())
                             .put("delta", wire ? sanitizeText(e.delta()) : e.delta()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.TextEnd e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "text_end")
                             .put("contentIndex", e.contentIndex())
                             .put("content", wire ? sanitizeText(e.content()) : e.content()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.ThinkingStart e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "thinking_start")
                             .put("contentIndex", e.contentIndex()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.ThinkingDelta e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "thinking_delta")
                             .put("contentIndex", e.contentIndex())
                             .put("delta", wire ? sanitizeText(e.delta()) : e.delta()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.ThinkingEnd e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "thinking_end")
                             .put("contentIndex", e.contentIndex())
                             .put("content", wire ? sanitizeText(e.content()) : e.content()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.ToolCallStart e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "tool_call_start")
                             .put("contentIndex", e.contentIndex())
                             .put("toolCallId", e.toolCallId())
@@ -712,14 +709,14 @@ public final class AgentEventWireCodec {
                     e.partial(),
                     wire);
             case AssistantMessageEvent.ToolCallDelta e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "tool_call_delta")
                             .put("contentIndex", e.contentIndex())
                             .put("delta", wire ? sanitizeText(e.delta()) : e.delta()),
                     e.partial(),
                     wire);
             case AssistantMessageEvent.ToolCallEnd e -> withPartial(
-                    JsonObject.builder()
+                    JsonMaps.builder()
                             .put("kind", "tool_call_end")
                             .put("contentIndex", e.contentIndex())
                             .put("toolCall", wire
@@ -727,13 +724,13 @@ public final class AgentEventWireCodec {
                                     : losslessToolCallToJson(e.toolCall())),
                     e.partial(),
                     wire);
-            case AssistantMessageEvent.Done e -> JsonObject.builder()
+            case AssistantMessageEvent.Done e -> JsonMaps.builder()
                     .put("kind", "done")
                     .put("reason", e.reason().name())
                     .put("message", messageForMode(e.message(), wire))
                     .build();
             case AssistantMessageEvent.Error e -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("kind", "error")
                         .put("reason", e.reason().name())
                         .put("message", messageForMode(e.errorMessage(), wire));
@@ -746,8 +743,8 @@ public final class AgentEventWireCodec {
     }
 
     /** Appends the partial message snapshot only on lossless relay events. */
-    private static JsonObject withPartial(
-            JsonObject.Builder builder, AssistantMessage partial, boolean wire) {
+    private static Map<String, Object> withPartial(
+            JsonMaps.Builder builder, AssistantMessage partial, boolean wire) {
         if (!wire) {
             builder.put("partial", MessageCodec.toJson(partial));
         }
@@ -755,8 +752,8 @@ public final class AgentEventWireCodec {
     }
 
     /** Encodes a {@link ToolCall} with all replay metadata intact for cross-node reconstruction. */
-    private static JsonObject losslessToolCallToJson(ToolCall call) {
-        JsonObject.Builder builder = JsonObject.builder()
+    private static Map<String, Object> losslessToolCallToJson(ToolCall call) {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("id", call.id())
                 .put("name", call.name())
                 .put("arguments", call.arguments());
@@ -766,30 +763,30 @@ public final class AgentEventWireCodec {
     }
 
     /** Adapts canonical {@link MessageCodec#toJson(Message)} output to the redacted wire schema. */
-    private static JsonObject wireMessageToJson(Message message) {
-        JsonObject stored = MessageCodec.toJson(message);
+    private static Map<String, Object> wireMessageToJson(Message message) {
+        Map<String, Object> stored = MessageCodec.toJson(message);
         return switch (message) {
             case SystemMessage m -> {
-                JsonObject.Builder sections = JsonObject.builder();
+                JsonMaps.Builder sections = JsonMaps.builder();
                 for (Map.Entry<String, String> entry : m.sections().entrySet()) {
                     putOptionalSanitizedString(sections, entry.getKey(), entry.getValue());
                 }
-                yield JsonObject.builder()
+                yield JsonMaps.builder()
                         .put("role", "system")
                         .put("content", sanitizeText(m.content()))
                         .put("sections", sections.build())
                         .put("timestamp", stored.get("timestamp"))
                         .build();
             }
-            case UserMessage ignored -> JsonObject.builder()
+            case UserMessage ignored -> JsonMaps.builder()
                     .put("role", "user")
-                    .put("content", adaptContentBlocksToWire(stored.getArray("content")))
+                    .put("content", adaptContentBlocksToWire(JsonMaps.getList(stored, "content")))
                     .put("timestamp", stored.get("timestamp"))
                     .build();
             case AssistantMessage m -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("role", "assistant")
-                        .put("content", adaptContentBlocksToWire(stored.getArray("content")))
+                        .put("content", adaptContentBlocksToWire(JsonMaps.getList(stored, "content")))
                         .put("api", stored.get("api"))
                         .put("provider", stored.get("provider"))
                         .put("model", stored.get("model"))
@@ -801,11 +798,11 @@ public final class AgentEventWireCodec {
                 putOptionalSanitizedString(b, "errorMessage", m.errorMessage());
                 yield b.build();
             }
-            case ToolResultMessage m -> JsonObject.builder()
+            case ToolResultMessage m -> JsonMaps.builder()
                     .put("role", "tool_result")
                     .put("toolCallId", stored.get("toolCallId"))
                     .put("toolName", stored.get("toolName"))
-                    .put("content", adaptContentBlocksToWire(stored.getArray("content")))
+                    .put("content", adaptContentBlocksToWire(JsonMaps.getList(stored, "content")))
                     .put("isError", stored.get("isError"))
                     .put("timestamp", stored.get("timestamp"))
                     .put("durationMs", m.duration().toMillis())
@@ -816,54 +813,54 @@ public final class AgentEventWireCodec {
     }
 
     /** Projects canonical store content blocks onto redacted wire blocks without base64 or signatures. */
-    private static JsonArray adaptContentBlocksToWire(JsonArray blocks) {
-        List<JsonValue> values = new ArrayList<>(blocks.size());
-        for (JsonValue element : blocks.values()) {
-            values.add(adaptContentBlockToWire((JsonObject) element));
+    @SuppressWarnings("unchecked")
+    private static List<Object> adaptContentBlocksToWire(List<Object> blocks) {
+        List<Object> values = new ArrayList<>(blocks.size());
+        for (Object element : blocks) {
+            values.add(adaptContentBlockToWire((Map<String, Object>) element));
         }
-        return JsonArray.of(values);
+        return JsonMaps.copyList(values);
     }
 
     /** Projects one canonical store content block onto its redacted wire representation. */
-    private static JsonObject adaptContentBlockToWire(JsonObject block) {
-        String type = block.getString("type");
+    private static Map<String, Object> adaptContentBlockToWire(Map<String, Object> block) {
+        String type = JsonMaps.getString(block, "type");
         return switch (type) {
             case "text" -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("type", "text")
-                        .put("text", sanitizeText(block.getString("text")));
-                putOptionalString(b, "textSignature", block.getString("textSignature"));
+                        .put("text", sanitizeText(JsonMaps.getString(block, "text")));
+                putOptionalString(b, "textSignature", JsonMaps.getString(block, "textSignature"));
                 yield b.build();
             }
-            case "thinking" -> JsonObject.builder()
+            case "thinking" -> JsonMaps.builder()
                     .put("type", "thinking")
-                    .put("thinking", sanitizeText(block.getString("thinking")))
+                    .put("thinking", sanitizeText(JsonMaps.getString(block, "thinking")))
                     .put("redacted", block.get("redacted"))
                     .build();
             case "tool-call" -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("type", "tool_call")
                         .put("id", block.get("id"))
                         .put("name", block.get("name"))
-                        .put("arguments", sanitizeJsonObject(block.getObject("arguments")));
-                putOptionalSanitizedString(b, "argumentsError", block.getString("argumentsError"));
+                        .put("arguments", sanitizeJsonObject(JsonMaps.getObject(block, "arguments")));
+                putOptionalSanitizedString(b, "argumentsError", JsonMaps.getString(block, "argumentsError"));
                 yield b.build();
             }
             case "image" -> {
-                JsonObject.Builder b = JsonObject.builder()
+                JsonMaps.Builder b = JsonMaps.builder()
                         .put("type", "image")
                         .put("modality", "IMAGE");
-                putOptionalString(b, "mimeType", block.getString("mimeType"));
+                putOptionalString(b, "mimeType", JsonMaps.getString(block, "mimeType"));
                 // Never echo raw remote URLs on the wire because presigned query strings carry secrets.
-                JsonValue url = block.get("url");
-                if (url != null && !(url instanceof JsonNull)) {
+                if (block.get("url") != null) {
                     b.put("source", "url");
                 }
                 yield b.put("dataRedacted", true).build();
             }
             case "document" -> {
-                String mimeType = block.getString("mimeType");
-                yield JsonObject.builder()
+                String mimeType = JsonMaps.getString(block, "mimeType");
+                yield JsonMaps.builder()
                         .put("type", "document")
                         .put("modality", "application/pdf".equals(mimeType) ? "PDF" : "TEXT_DOCUMENT")
                         .put("mimeType", mimeType)
@@ -876,13 +873,12 @@ public final class AgentEventWireCodec {
     }
 
     /** Adapts canonical {@link StoreRecordCodec#toolResultToJson(ToolResult)} output to redacted wire form. */
-    private static JsonObject wireToolResultToJson(ToolResult result) {
-        JsonObject stored = StoreRecordCodec.toolResultToJson(result);
-        JsonValue details = stored.get("details");
-        return JsonObject.builder()
-                .put("content", adaptContentBlocksToWire(stored.getArray("content")))
-                .put("details", details == null || details instanceof JsonNull
-                        ? JsonNull.INSTANCE : sanitizeValue(details))
+    private static Map<String, Object> wireToolResultToJson(ToolResult result) {
+        Map<String, Object> stored = StoreRecordCodec.toolResultToJson(result);
+        Object details = stored.get("details");
+        return JsonMaps.builder()
+                .put("content", adaptContentBlocksToWire(JsonMaps.getList(stored, "content")))
+                .put("details", details == null ? null : sanitizeValue(details))
                 .put("isError", stored.get("isError"))
                 .put("terminate", stored.get("terminate"))
                 .put("durationMs", result.duration().toMillis())
@@ -890,41 +886,44 @@ public final class AgentEventWireCodec {
     }
 
     /** Adapts canonical {@link StoreRecordCodec#suspensionBatchToJson(SuspensionBatch)} to redacted wire form. */
-    private static JsonObject wireSuspensionBatchToJson(SuspensionBatch batch) {
-        JsonObject stored = StoreRecordCodec.suspensionBatchToJson(batch);
-        List<JsonValue> items = new ArrayList<>(batch.items().size());
-        JsonArray storedItems = stored.getArray("items");
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> wireSuspensionBatchToJson(SuspensionBatch batch) {
+        Map<String, Object> stored = StoreRecordCodec.suspensionBatchToJson(batch);
+        List<Object> items = new ArrayList<>(batch.items().size());
+        List<Object> storedItems = JsonMaps.getList(stored, "items");
         for (int i = 0; i < batch.items().size(); i++) {
-            items.add(adaptSuspensionItemToWire((JsonObject) storedItems.get(i), batch.items().get(i)));
+            items.add(adaptSuspensionItemToWire(
+                    (Map<String, Object>) storedItems.get(i), batch.items().get(i)));
         }
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("batchId", stored.get("batchId"))
                 .put("runKey", flatRunKeyToJson(batch.run()))
                 .put("revision", stored.get("revision"))
                 .put("state", stored.get("state"))
-                .put("items", JsonArray.of(items))
+                .put("items", items)
                 .put("createdAt", stored.get("createdAt"));
         putOptionalInstant(builder, "readyAt", batch.readyAt());
         return builder.build();
     }
 
     /** Adapts canonical {@link StoreRecordCodec#suspensionItemToJson(SuspensionItem)} to redacted wire form. */
-    private static JsonObject wireSuspensionItemToJson(SuspensionItem item) {
+    private static Map<String, Object> wireSuspensionItemToJson(SuspensionItem item) {
         return adaptSuspensionItemToWire(StoreRecordCodec.suspensionItemToJson(item), item);
     }
 
     /** Projects one stored suspension item onto the redacted wire schema. */
-    private static JsonObject adaptSuspensionItemToWire(JsonObject stored, SuspensionItem item) {
+    private static Map<String, Object> adaptSuspensionItemToWire(
+            Map<String, Object> stored, SuspensionItem item) {
         SuspensionAnswer answer = item.answer();
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("itemId", stored.get("itemId"))
                 .put("ordinal", stored.get("ordinal"))
                 .put("kind", item.kind().name())
                 .put("state", stored.get("state"))
-                .put("request", adaptSuspensionRequestToWire(stored.getObject("request")))
+                .put("request", adaptSuspensionRequestToWire(JsonMaps.getObject(stored, "request")))
                 .put("answer", answer == null
-                        ? JsonNull.INSTANCE
-                        : adaptSuspensionAnswerToWire(stored.getObject("answer"), answer));
+                        ? null
+                        : adaptSuspensionAnswerToWire(JsonMaps.getObject(stored, "answer"), answer));
         putOptionalString(builder, "intentId", item.intentId());
         putOptionalInstant(builder, "expiresAt", item.expiresAt());
         putOptionalString(builder, "actor", item.actor());
@@ -934,40 +933,41 @@ public final class AgentEventWireCodec {
     }
 
     /** Projects one stored suspension request onto the redacted wire schema. */
-    private static JsonObject adaptSuspensionRequestToWire(JsonObject stored) {
-        String kind = stored.getString("kind");
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> adaptSuspensionRequestToWire(Map<String, Object> stored) {
+        String kind = JsonMaps.getString(stored, "kind");
         return switch (kind) {
-            case "APPROVAL" -> JsonObject.builder()
+            case "APPROVAL" -> JsonMaps.builder()
                     .put("kind", kind)
                     .put("toolCallId", stored.get("toolCallId"))
                     .put("toolName", stored.get("toolName"))
-                    .put("argumentSummary", sanitizeJsonObject(stored.getObject("argumentSummary")))
-                    .put("reason", sanitizeDiagnostic(stored.getString("reason")))
+                    .put("argumentSummary", sanitizeJsonObject(JsonMaps.getObject(stored, "argumentSummary")))
+                    .put("reason", sanitizeDiagnostic(JsonMaps.getString(stored, "reason")))
                     .build();
-            case "USER_INPUT" -> JsonObject.builder()
+            case "USER_INPUT" -> JsonMaps.builder()
                     .put("kind", kind)
                     .put("title", stored.get("title"))
-                    .put("description", sanitizeText(stored.getString("description")))
+                    .put("description", sanitizeText(JsonMaps.getString(stored, "description")))
                     .put("schema", stored.get("schema"))
                     .build();
             case "CHILD_WAIT" -> {
-                JsonArray storedChildren = stored.getArray("childRuns");
-                List<JsonValue> children = new ArrayList<>(storedChildren.size());
-                for (JsonValue child : storedChildren.values()) {
-                    children.add(flattenRunKey((JsonObject) child));
+                List<Object> storedChildren = JsonMaps.getList(stored, "childRuns");
+                List<Object> children = new ArrayList<>(storedChildren.size());
+                for (Object child : storedChildren) {
+                    children.add(flattenRunKey((Map<String, Object>) child));
                 }
-                yield JsonObject.builder()
+                yield JsonMaps.builder()
                         .put("kind", kind)
-                        .put("childRuns", JsonArray.of(children))
+                        .put("childRuns", children)
                         .put("requireAll", stored.get("requireAll"))
                         .put("waitUntil", stored.get("waitUntil"))
                         .build();
             }
-            case "EXTERNAL_CALL" -> JsonObject.builder()
+            case "EXTERNAL_CALL" -> JsonMaps.builder()
                     .put("kind", kind)
                     .put("toolCallId", stored.get("toolCallId"))
                     .put("toolName", stored.get("toolName"))
-                    .put("arguments", sanitizeJsonObject(stored.getObject("arguments")))
+                    .put("arguments", sanitizeJsonObject(JsonMaps.getObject(stored, "arguments")))
                     .put("targetHint", stored.get("targetHint"))
                     .put("executionKey", stored.get("executionKey"))
                     .put("expiresAt", stored.get("expiresAt"))
@@ -977,39 +977,41 @@ public final class AgentEventWireCodec {
     }
 
     /** Projects one stored suspension answer onto the redacted wire schema. */
-    private static JsonObject adaptSuspensionAnswerToWire(JsonObject stored, SuspensionAnswer answer) {
-        String kind = stored.getString("kind");
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> adaptSuspensionAnswerToWire(
+            Map<String, Object> stored, SuspensionAnswer answer) {
+        String kind = JsonMaps.getString(stored, "kind");
         return switch (answer) {
-            case ApprovalAnswer ignored -> JsonObject.builder()
+            case ApprovalAnswer ignored -> JsonMaps.builder()
                     .put("kind", kind)
                     .put("approved", stored.get("approved"))
-                    .put("reason", sanitizeDiagnostic(stored.getString("reason")))
+                    .put("reason", sanitizeDiagnostic(JsonMaps.getString(stored, "reason")))
                     .build();
-            case InputSubmission ignored -> JsonObject.builder()
+            case InputSubmission ignored -> JsonMaps.builder()
                     .put("kind", kind)
-                    .put("values", sanitizeJsonObject(stored.getObject("values")))
+                    .put("values", sanitizeJsonObject(JsonMaps.getObject(stored, "values")))
                     .build();
             case ChildWaitResult ignored -> {
-                JsonArray storedOutcomes = stored.getArray("outcomes");
-                List<JsonValue> outcomes = new ArrayList<>(storedOutcomes.size());
-                for (JsonValue element : storedOutcomes.values()) {
-                    JsonObject o = (JsonObject) element;
-                    JsonObject.Builder ob = JsonObject.builder()
-                            .put("childKey", flattenRunKey(o.getObject("childKey")))
+                List<Object> storedOutcomes = JsonMaps.getList(stored, "outcomes");
+                List<Object> outcomes = new ArrayList<>(storedOutcomes.size());
+                for (Object element : storedOutcomes) {
+                    Map<String, Object> o = (Map<String, Object>) element;
+                    JsonMaps.Builder ob = JsonMaps.builder()
+                            .put("childKey", flattenRunKey(JsonMaps.getObject(o, "childKey")))
                             .put("state", o.get("state"));
-                    putOptionalSanitizedString(ob, "summaryText", o.getString("summaryText"));
-                    JsonObject sv = o.getObject("structuredValue");
-                    ob.put("structuredValue", sv == null ? JsonNull.INSTANCE : sanitizeJsonObject(sv));
-                    putOptionalSanitizedString(ob, "errorMessage", o.getString("errorMessage"));
+                    putOptionalSanitizedString(ob, "summaryText", JsonMaps.getString(o, "summaryText"));
+                    Map<String, Object> sv = JsonMaps.getObject(o, "structuredValue");
+                    ob.put("structuredValue", sv == null ? null : sanitizeJsonObject(sv));
+                    putOptionalSanitizedString(ob, "errorMessage", JsonMaps.getString(o, "errorMessage"));
                     outcomes.add(ob.build());
                 }
-                yield JsonObject.builder()
+                yield JsonMaps.builder()
                         .put("kind", kind)
-                        .put("outcomes", JsonArray.of(outcomes))
+                        .put("outcomes", outcomes)
                         .put("timedOut", stored.get("timedOut"))
                         .build();
             }
-            case ExternalCallAnswer a -> JsonObject.builder()
+            case ExternalCallAnswer a -> JsonMaps.builder()
                     .put("kind", kind)
                     .put("result", wireToolResultToJson(a.result()))
                     .build();
@@ -1019,9 +1021,9 @@ public final class AgentEventWireCodec {
     }
 
     /** Flattens a nested store {@code RunKey} object into the flat wire schema. */
-    private static JsonObject flattenRunKey(JsonObject nested) {
-        JsonObject sk = nested.getObject("sessionKey");
-        return JsonObject.builder()
+    private static Map<String, Object> flattenRunKey(Map<String, Object> nested) {
+        Map<String, Object> sk = JsonMaps.getObject(nested, "sessionKey");
+        return JsonMaps.builder()
                 .put("tenantId", sk.get("tenantId"))
                 .put("userId", sk.get("userId"))
                 .put("sessionId", sk.get("sessionId"))
@@ -1029,12 +1031,12 @@ public final class AgentEventWireCodec {
                 .build();
     }
 
-    private static JsonObject runKeyForMode(RunKey runKey, boolean wire) {
+    private static Map<String, Object> runKeyForMode(RunKey runKey, boolean wire) {
         return wire ? flatRunKeyToJson(runKey) : StoreRecordCodec.runKeyToJson(runKey);
     }
 
-    private static JsonObject flatRunKeyToJson(RunKey runKey) {
-        return JsonObject.builder()
+    private static Map<String, Object> flatRunKeyToJson(RunKey runKey) {
+        return JsonMaps.builder()
                 .put("tenantId", runKey.tenantId())
                 .put("userId", runKey.userId())
                 .put("sessionId", runKey.sessionId())
@@ -1042,37 +1044,37 @@ public final class AgentEventWireCodec {
                 .build();
     }
 
-    private static JsonObject modelRefForMode(ModelRef model, boolean wire) {
+    private static Map<String, Object> modelRefForMode(ModelRef model, boolean wire) {
         return wire ? modelRefSummaryToJson(model) : StoreRecordCodec.modelRefToJson(model);
     }
 
-    private static JsonObject modelRefSummaryToJson(ModelRef model) {
-        return JsonObject.builder()
+    private static Map<String, Object> modelRefSummaryToJson(ModelRef model) {
+        return JsonMaps.builder()
                 .put("provider", model.provider())
                 .put("model", model.model())
                 .put("api", model.api())
                 .build();
     }
 
-    private static JsonObject messageForMode(Message message, boolean wire) {
+    private static Map<String, Object> messageForMode(Message message, boolean wire) {
         return wire ? wireMessageToJson(message) : MessageCodec.toJson(message);
     }
 
-    private static JsonObject toolResultForMode(ToolResult result, boolean wire) {
+    private static Map<String, Object> toolResultForMode(ToolResult result, boolean wire) {
         return wire ? wireToolResultToJson(result) : StoreRecordCodec.toolResultToJson(result);
     }
 
-    private static JsonObject profileSnapshotToJson(RunProfileSnapshot profile) {
-        List<JsonValue> candidates = new ArrayList<>(profile.candidateModels().size());
+    private static Map<String, Object> profileSnapshotToJson(RunProfileSnapshot profile) {
+        List<Object> candidates = new ArrayList<>(profile.candidateModels().size());
         for (ModelRef candidate : profile.candidateModels()) {
             candidates.add(modelRefSummaryToJson(candidate));
         }
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("profileId", profile.profileId())
                 .put("version", profile.version())
                 .put("fingerprint", profile.fingerprint())
                 .put("defaultModel", modelRefSummaryToJson(profile.defaultModel()))
-                .put("candidateModels", JsonArray.of(candidates))
+                .put("candidateModels", candidates)
                 .put("allowedTools", stringListToJson(profile.allowedTools()))
                 .put("mcpServerIds", stringListToJson(profile.mcpServerIds()))
                 .put("budget", budgetToJson(profile.budget()))
@@ -1081,8 +1083,8 @@ public final class AgentEventWireCodec {
         return builder.build();
     }
 
-    private static JsonObject accountingToJson(RunAccounting accounting) {
-        return JsonObject.builder()
+    private static Map<String, Object> accountingToJson(RunAccounting accounting) {
+        return JsonMaps.builder()
                 .put("modelCalls", accounting.modelCalls())
                 .put("toolCalls", accounting.toolCalls())
                 .put("consumedUsage", MessageCodec.usageToJson(accounting.consumedUsage()))
@@ -1091,13 +1093,13 @@ public final class AgentEventWireCodec {
                 .put("turnCount", accounting.turnCount())
                 .put("activeDurationMs", accounting.activeDuration().toMillis())
                 .put("estimatedCost", accounting.estimatedCost() == null
-                        ? JsonNull.INSTANCE
+                        ? null
                         : StoreRecordCodec.moneyAmountToJson(accounting.estimatedCost()))
                 .build();
     }
 
-    private static JsonObject budgetToJson(RunBudget budget) {
-        JsonObject.Builder builder = JsonObject.builder();
+    private static Map<String, Object> budgetToJson(RunBudget budget) {
+        JsonMaps.Builder builder = JsonMaps.builder();
         putOptionalInt(builder, "maxModelCalls", budget.maxModelCalls());
         putOptionalInt(builder, "maxToolCalls", budget.maxToolCalls());
         putOptionalLong(builder, "maxInputTokens", budget.maxInputTokens());
@@ -1106,12 +1108,12 @@ public final class AgentEventWireCodec {
         putOptionalDurationMs(builder, "maxActiveDurationMs", budget.maxActiveDuration());
         putOptionalInstant(builder, "deadline", budget.deadline());
         builder.put("maxCost", budget.maxCost() == null
-                ? JsonNull.INSTANCE : StoreRecordCodec.moneyAmountToJson(budget.maxCost()));
+                ? null : StoreRecordCodec.moneyAmountToJson(budget.maxCost()));
         return builder.build();
     }
 
-    private static JsonObject contextUsageToJson(ContextUsage usage) {
-        JsonObject.Builder builder = JsonObject.builder()
+    private static Map<String, Object> contextUsageToJson(ContextUsage usage) {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("systemTokens", usage.systemTokens())
                 .put("toolSchemaTokens", usage.toolSchemaTokens())
                 .put("responseSchemaTokens", usage.responseSchemaTokens())
@@ -1131,16 +1133,16 @@ public final class AgentEventWireCodec {
         return builder.build();
     }
 
-    private static JsonObject compactionOutcomeToJson(CompactionOutcome outcome, boolean wire) {
-        JsonObject.Builder builder = JsonObject.builder()
+    private static Map<String, Object> compactionOutcomeToJson(CompactionOutcome outcome, boolean wire) {
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("status", outcome.status().name())
                 .put("summaryUsage", MessageCodec.usageToJson(outcome.summaryUsage()))
                 .put("durationMs", outcome.duration().toMillis());
         if (outcome.payload() != null) {
-            JsonObject payload = outcome.payload().toJson();
+            Map<String, Object> payload = outcome.payload().toJson();
             builder.put("payload", wire ? sanitizeJsonObject(payload) : payload);
         } else {
-            builder.putNull("payload");
+            builder.put("payload", null);
         }
         if (wire) {
             putOptionalSanitizedString(builder, "reason", outcome.reason());
@@ -1150,13 +1152,13 @@ public final class AgentEventWireCodec {
         return builder.build();
     }
 
-    private static JsonObject agentResultToJson(
+    private static Map<String, Object> agentResultToJson(
             AgentResult<?> result, boolean wire, JsonCodec codec) {
-        JsonObject.Builder builder = JsonObject.builder()
+        JsonMaps.Builder builder = JsonMaps.builder()
                 .put("runKey", runKeyForMode(result.runKey(), wire))
                 .put("state", result.state().name())
                 .put("finalMessage", result.finalMessage() == null
-                        ? JsonNull.INSTANCE : messageForMode(result.finalMessage(), wire))
+                        ? null : messageForMode(result.finalMessage(), wire))
                 .put("value", encodeDynamicValue(result.value(), wire, codec))
                 .put("usage", MessageCodec.usageToJson(result.usage()))
                 .put("accounting", wire
@@ -1165,7 +1167,7 @@ public final class AgentEventWireCodec {
                 .put("turnCount", result.turnCount())
                 .put("activeDurationMs", result.activeDuration().toMillis())
                 .put("failure", result.failure() == null
-                        ? JsonNull.INSTANCE : exceptionToJson(result.failure(), wire));
+                        ? null : exceptionToJson(result.failure(), wire));
         if (wire) {
             putOptionalSanitizedString(builder, "terminationReason", result.terminationReason());
         } else {
@@ -1175,61 +1177,56 @@ public final class AgentEventWireCodec {
     }
 
     /** Encodes a dynamic result value as a sanitized raw JSON value (wire) or tagged envelope (relay). */
-    private static JsonValue encodeDynamicValue(Object value, boolean wire, JsonCodec codec) {
+    private static Object encodeDynamicValue(Object value, boolean wire, JsonCodec codec) {
         if (value == null) {
-            return wire ? JsonNull.INSTANCE : JsonObject.builder().put("kind", "null").build();
-        }
-        if (value instanceof JsonValue jsonValue) {
-            return wire
-                    ? sanitizeValue(jsonValue)
-                    : JsonObject.builder().put("kind", "json").put("data", jsonValue).build();
+            return wire ? null : JsonMaps.builder().put("kind", "null").build();
         }
         if (value instanceof String text) {
             return wire
-                    ? new JsonString(sanitizeText(text))
-                    : JsonObject.builder().put("kind", "string").put("data", text).build();
+                    ? sanitizeText(text)
+                    : JsonMaps.builder().put("kind", "string").put("data", text).build();
         }
         if (value instanceof Boolean bool) {
             return wire
-                    ? JsonBoolean.of(bool)
-                    : JsonObject.builder().put("kind", "boolean").put("data", bool).build();
+                    ? bool
+                    : JsonMaps.builder().put("kind", "boolean").put("data", bool).build();
         }
         if (value instanceof BigDecimal decimal) {
             return wire
-                    ? JsonNumber.of(decimal)
-                    : JsonObject.builder().put("kind", "decimal").put("data", decimal.toPlainString()).build();
+                    ? decimal
+                    : JsonMaps.builder().put("kind", "decimal").put("data", decimal.toPlainString()).build();
         }
         if (value instanceof Integer || value instanceof Long
                 || value instanceof Short || value instanceof Byte) {
             long longValue = ((Number) value).longValue();
             return wire
-                    ? new JsonNumber(longValue)
-                    : JsonObject.builder().put("kind", "long").put("data", longValue).build();
+                    ? longValue
+                    : JsonMaps.builder().put("kind", "long").put("data", longValue).build();
         }
         if (value instanceof Double || value instanceof Float) {
             double numeric = ((Number) value).doubleValue();
             if (!Double.isFinite(numeric)) {
-                return wire ? JsonNull.INSTANCE : JsonObject.builder().put("kind", "null").build();
+                return wire ? null : JsonMaps.builder().put("kind", "null").build();
             }
             return wire
-                    ? new JsonNumber(numeric)
-                    : JsonObject.builder().put("kind", "double").put("data", numeric).build();
+                    ? numeric
+                    : JsonMaps.builder().put("kind", "double").put("data", numeric).build();
         }
         try {
-            JsonValue parsed = codec.parse(codec.serialize(value));
+            Object parsed = codec.parse(codec.toJson(value));
             return wire
                     ? sanitizeValue(parsed)
-                    : JsonObject.builder().put("kind", "json").put("data", parsed).build();
+                    : JsonMaps.builder().put("kind", "json").put("data", parsed).build();
         } catch (RuntimeException ignored) {
             String fallback = String.valueOf(value);
             return wire
-                    ? new JsonString(sanitizeDiagnostic(fallback))
-                    : JsonObject.builder().put("kind", "string").put("data", fallback).build();
+                    ? sanitizeDiagnostic(fallback)
+                    : JsonMaps.builder().put("kind", "string").put("data", fallback).build();
         }
     }
 
-    private static JsonObject exceptionToJson(JaException error, boolean wire) {
-        JsonObject.Builder builder = JsonObject.builder();
+    private static Map<String, Object> exceptionToJson(JaException error, boolean wire) {
+        JsonMaps.Builder builder = JsonMaps.builder();
         if (wire) {
             builder.put("code", error.code());
         }
@@ -1244,23 +1241,28 @@ public final class AgentEventWireCodec {
     }
 
     /** Recursively redacts credential-bearing keys and omits opaque provider replay signatures. */
-    private static JsonObject sanitizeJsonObject(JsonObject raw) {
-        if (raw == null) {
-            return JsonObject.empty();
+    private static Map<String, Object> sanitizeJsonObject(Map<String, Object> raw) {
+        return sanitizeMap(raw);
+    }
+
+    /** Recursively redacts credential-bearing keys from any map while preserving insertion order. */
+    private static Map<String, Object> sanitizeMap(Map<?, ?> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
         }
-        JsonObject.Builder builder = JsonObject.builder();
-        for (Map.Entry<String, JsonValue> entry : raw.fields().entrySet()) {
-            String key = entry.getKey();
+        LinkedHashMap<String, Object> result = LinkedHashMap.newLinkedHashMap(raw.size());
+        for (Map.Entry<?, ?> entry : raw.entrySet()) {
+            String key = String.valueOf(Objects.requireNonNull(entry.getKey(), "JSON object key"));
             if (isExcludedReplaySignatureKey(key)) {
                 continue;
             }
             if (SensitiveDataSanitizer.isSensitiveKeyName(key)) {
-                builder.put(key, REDACTED);
+                result.put(key, REDACTED);
             } else {
-                builder.put(key, sanitizeValue(entry.getValue()));
+                result.put(key, sanitizeValue(entry.getValue()));
             }
         }
-        return builder.build();
+        return result.isEmpty() ? Map.of() : Collections.unmodifiableMap(result);
     }
 
     /** Identifies opaque provider replay-signature fields excluded from user-facing wire payloads. */
@@ -1279,27 +1281,35 @@ public final class AgentEventWireCodec {
         return "thoughtsignature".equals(normalized) || "thinkingsignature".equals(normalized);
     }
 
-    /** Recursively sanitizes any {@link JsonValue} subtype. */
-    private static JsonValue sanitizeValue(JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
-            return JsonNull.INSTANCE;
+    /** Recursively sanitizes any pure-JDK JSON value. */
+    private static Object sanitizeValue(Object value) {
+        if (value == null) {
+            return null;
         }
-        return switch (value) {
-            case JsonObject obj -> sanitizeJsonObject(obj);
-            case JsonArray arr -> {
-                List<JsonValue> copy = new ArrayList<>(arr.size());
-                for (JsonValue element : arr.values()) {
-                    copy.add(sanitizeValue(element));
-                }
-                yield JsonArray.of(copy);
+        if (value instanceof Map<?, ?> map) {
+            return sanitizeMap(map);
+        }
+        if (value instanceof Collection<?> list) {
+            if (list.isEmpty()) {
+                return List.of();
             }
-            case JsonString str -> new JsonString(sanitizeText(str.value()));
-            case JsonNumber number -> number;
-            case JsonBoolean bool -> bool;
-            case JsonNull nullValue -> nullValue;
-            default -> throw new IllegalStateException(
-                    "Unsupported JsonValue type: " + value.getClass().getName());
-        };
+            List<Object> copy = new ArrayList<>(list.size());
+            for (Object element : list) {
+                copy.add(sanitizeValue(element));
+            }
+            return Collections.unmodifiableList(copy);
+        }
+        if (value instanceof String str) {
+            return sanitizeText(str);
+        }
+        if (value instanceof Number number) {
+            return number;
+        }
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        throw new IllegalStateException(
+                "Unsupported JSON value type: " + value.getClass().getName());
     }
 
     private static String sanitizeText(String text) {
@@ -1310,61 +1320,37 @@ public final class AgentEventWireCodec {
         return text == null ? "" : SensitiveDataSanitizer.sanitizeDiagnostic(text, MAX_ERROR_MESSAGE_CHARS);
     }
 
-    private static JsonArray stringListToJson(Iterable<String> items) {
-        List<JsonValue> values = new ArrayList<>();
+    private static List<Object> stringListToJson(Iterable<String> items) {
+        List<Object> values = new ArrayList<>();
         for (String item : items) {
-            values.add(new JsonString(item));
+            values.add(item);
         }
-        return JsonArray.of(values);
+        return values.isEmpty() ? List.of() : Collections.unmodifiableList(values);
     }
 
-    private static void putOptionalString(JsonObject.Builder builder, String key, String value) {
-        if (value == null) {
-            builder.putNull(key);
-        } else {
-            builder.put(key, value);
-        }
+    private static void putOptionalString(JsonMaps.Builder builder, String key, String value) {
+        builder.put(key, value);
     }
 
     private static void putOptionalSanitizedString(
-            JsonObject.Builder builder, String key, String value) {
-        if (value == null) {
-            builder.putNull(key);
-        } else {
-            builder.put(key, sanitizeText(value));
-        }
+            JsonMaps.Builder builder, String key, String value) {
+        builder.put(key, value == null ? null : sanitizeText(value));
     }
 
-    private static void putOptionalInt(JsonObject.Builder builder, String key, Integer value) {
-        if (value == null) {
-            builder.putNull(key);
-        } else {
-            builder.put(key, value.longValue());
-        }
+    private static void putOptionalInt(JsonMaps.Builder builder, String key, Integer value) {
+        builder.put(key, value == null ? null : value.longValue());
     }
 
-    private static void putOptionalLong(JsonObject.Builder builder, String key, Long value) {
-        if (value == null) {
-            builder.putNull(key);
-        } else {
-            builder.put(key, value);
-        }
+    private static void putOptionalLong(JsonMaps.Builder builder, String key, Long value) {
+        builder.put(key, value);
     }
 
     private static void putOptionalDurationMs(
-            JsonObject.Builder builder, String key, Duration value) {
-        if (value == null) {
-            builder.putNull(key);
-        } else {
-            builder.put(key, value.toMillis());
-        }
+            JsonMaps.Builder builder, String key, Duration value) {
+        builder.put(key, value == null ? null : value.toMillis());
     }
 
-    private static void putOptionalInstant(JsonObject.Builder builder, String key, Instant value) {
-        if (value == null) {
-            builder.putNull(key);
-        } else {
-            builder.put(key, value.toString());
-        }
+    private static void putOptionalInstant(JsonMaps.Builder builder, String key, Instant value) {
+        builder.put(key, value == null ? null : value.toString());
     }
 }

@@ -41,10 +41,8 @@ import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -328,10 +326,10 @@ class OpenAiChatProtocolAdapterTest {
         WireTranslationSession replaySession = adapter.streamTranslator(ProtocolStreamOptions.defaults()).open(replayCtx);
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replaySession.onReplayedJournal(
-                new JournalEvent(runKey, 1L, "message.end", "e-2", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 1L, "message.end", "e-2", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replaySession.onReplayedJournal(
                 new JournalEvent(runKey, 2L, "run.completed", null,
-                        JsonObject.builder().put("terminalState", "COMPLETED").build(), Instant.now()), 1L));
+                        JsonMaps.of("terminalState", "COMPLETED"), Instant.now()), 1L));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("Fast hydrated answer")));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("\"total_tokens\":70")));
         assertEquals("[DONE]", replayed.getLast().data());
@@ -341,22 +339,24 @@ class OpenAiChatProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START));
         List<WireFrame> failFrames = failReplay.onReplayedJournal(
                 new JournalEvent(runKey, 3L, "run.failed", null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("terminalState", "FAILED")
                                 .put("errorCode", JaErrorCode.PROVIDER_ERROR.code())
                                 .put("errorMessage", "Upstream 502")
                                 .build(),
                         Instant.now()), 1L);
         assertEquals(2, failFrames.size());
-        assertEquals("upstream_error", CODEC.parseObject(failFrames.get(0).data()).getObject("error").getString("type"));
-        assertEquals("Upstream 502", CODEC.parseObject(failFrames.get(0).data()).getObject("error").getString("message"));
+        assertEquals("upstream_error",
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(failFrames.get(0).data()), "error"), "type"));
+        assertEquals("Upstream 502",
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(failFrames.get(0).data()), "error"), "message"));
         assertEquals("[DONE]", failFrames.get(1).data());
 
         // 3. Replayed run.suspended with open ExternalCallRequest emits finish_reason = "tool_calls".
         SuspensionBatch extBatch = new SuspensionBatch(
                 "b-ext", runKey, 1L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("i-1", 0, "int-1",
-                        new ExternalCallRequest("tc-ext", "client_fn", JsonObject.empty(), "", "exec-1", null),
+                        new ExternalCallRequest("tc-ext", "client_fn", JsonMaps.empty(), "", "exec-1", null),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         WireHistoryLookup suspLookup = new WireHistoryLookup() {
@@ -379,9 +379,9 @@ class OpenAiChatProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), suspLookup));
         List<WireFrame> suspFrames = suspSession.onReplayedJournal(
                 new JournalEvent(runKey, 1L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-ext").build(), Instant.now()), 1L);
-        JsonObject suspChoice = (JsonObject) CODEC.parseObject(suspFrames.get(0).data()).getArray("choices").get(0);
-        assertEquals("tool_calls", suspChoice.getString("finish_reason"));
+                        JsonMaps.of("batchId", "b-ext"), Instant.now()), 1L);
+        Map<String, Object> suspChoice = asMap(JsonMaps.getList(CODEC.parseObject(suspFrames.get(0).data()), "choices").get(0));
+        assertEquals("tool_calls", JsonMaps.getString(suspChoice, "finish_reason"));
 
         // 4. Multi-turn tool loop ending with final text emits finish_reason = "stop" (NOT "tool_calls"),
         //    zero-arg ToolCallEnd emits "{}", and live MessageEnd backfills when deltas were missed.
@@ -393,7 +393,7 @@ class OpenAiChatProtocolAdapterTest {
         mtFrames.addAll(multiTurn.onLiveEvent(live(runKey, 2L, new AgentEvent.MessageDelta(
                 runKey, "a1", new AssistantMessageEvent.ToolCallStart(0, "tc-0", "ping", partial))), 0L));
         mtFrames.addAll(multiTurn.onLiveEvent(live(runKey, 3L, new AgentEvent.MessageDelta(
-                runKey, "a1", new AssistantMessageEvent.ToolCallEnd(0, ToolCall.of("tc-0", "ping", JsonObject.empty()), partial))), 0L));
+                runKey, "a1", new AssistantMessageEvent.ToolCallEnd(0, ToolCall.of("tc-0", "ping", JsonMaps.empty()), partial))), 0L));
         mtFrames.addAll(multiTurn.onLiveEvent(live(runKey, 4L, new AgentEvent.TurnStarted(runKey, 1, model)), 1L));
         mtFrames.addAll(multiTurn.onLiveEvent(live(runKey, 5L, new AgentEvent.MessageEnd(runKey, "a2", persisted)), 2L));
         AgentResult<String> doneResult = new AgentResult<>(
@@ -402,15 +402,17 @@ class OpenAiChatProtocolAdapterTest {
         mtFrames.addAll(multiTurn.onLiveEvent(live(runKey, 6L, new AgentEvent.RunCompleted(runKey, doneResult)), 3L));
 
         // Zero-arg ToolCallEnd emitted "{}" as arguments delta!
-        JsonObject zeroArgChunk = CODEC.parseObject(mtFrames.get(1).data());
-        JsonObject zeroArgCall = (JsonObject) ((JsonObject) zeroArgChunk.getArray("choices").get(0))
-                .getObject("delta").getArray("tool_calls").get(0);
-        assertEquals("{}", zeroArgCall.getObject("function").getString("arguments"));
+        Map<String, Object> zeroArgChunk = CODEC.parseObject(mtFrames.get(1).data());
+        Map<String, Object> zeroArgCall = asMap(JsonMaps.getList(
+                JsonMaps.getObject(asMap(JsonMaps.getList(zeroArgChunk, "choices").get(0)), "delta"),
+                "tool_calls").get(0));
+        assertEquals("{}", JsonMaps.getString(JsonMaps.getObject(zeroArgCall, "function"), "arguments"));
         // Live MessageEnd backfilled final text!
         assertTrue(mtFrames.stream().anyMatch(f -> f.data().contains("Fast hydrated answer")));
         // Final finish_reason is "stop" (NOT "tool_calls")!
-        JsonObject finalFinishChunk = CODEC.parseObject(mtFrames.get(mtFrames.size() - 3).data());
-        assertEquals("stop", ((JsonObject) finalFinishChunk.getArray("choices").get(0)).getString("finish_reason"));
+        Map<String, Object> finalFinishChunk = CODEC.parseObject(mtFrames.get(mtFrames.size() - 3).data());
+        assertEquals("stop",
+                JsonMaps.getString(asMap(JsonMaps.getList(finalFinishChunk, "choices").get(0)), "finish_reason"));
 
         // 5. RunOutcomeUnknown emits OpenAI error + [DONE] (not "stop").
         WireTranslationSession unknownSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -418,7 +420,8 @@ class OpenAiChatProtocolAdapterTest {
         List<WireFrame> unknownFrames = unknownSession.onLiveEvent(
                 live(runKey, 1L, new AgentEvent.RunOutcomeUnknown(runKey, "batch-u", List.of("tc-1"))), 1L);
         assertEquals(2, unknownFrames.size());
-        assertEquals("conflict_error", CODEC.parseObject(unknownFrames.get(0).data()).getObject("error").getString("type"));
+        assertEquals("conflict_error",
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(unknownFrames.get(0).data()), "error"), "type"));
         assertEquals("[DONE]", unknownFrames.get(1).data());
 
         // 6. Non-streaming encodeResponse throws failure for FAILED/CANCELLED instead of fabricating "stop".
@@ -539,7 +542,7 @@ class OpenAiChatProtocolAdapterTest {
 
         RunKey runKey = RunKey.of(SessionKey.of("sess-1"), "run-99");
         Usage usage = new Usage(100L, 40L, 25L, 0L, 12L, 140L);
-        ToolCall call = ToolCall.of("call_abc", "get_weather", JsonObject.builder().put("city", "Tokyo").build());
+        ToolCall call = ToolCall.of("call_abc", "get_weather", JsonMaps.of("city", "Tokyo"));
         AssistantMessage message = new AssistantMessage(
                 List.of(
                         ThinkingContent.of("Checking Tokyo weather"),
@@ -567,37 +570,38 @@ class OpenAiChatProtocolAdapterTest {
                 "completed");
 
         String encoded = adapter.encodeResponse(result, ProtocolResponseOptions.defaults());
-        JsonObject root = CODEC.parseObject(encoded);
-        assertEquals("chatcmpl-run-99", root.getString("id"));
-        assertEquals("chat.completion", root.getString("object"));
-        assertEquals(1_700_000_000, root.getInt("created"));
-        assertEquals("gpt-4o", root.getString("model"));
-        JsonObject choice = (JsonObject) root.getArray("choices").get(0);
-        assertEquals("tool_calls", choice.getString("finish_reason"));
-        JsonObject msg = choice.getObject("message");
-        assertEquals("assistant", msg.getString("role"));
-        assertEquals("Let me check.", msg.getString("content"));
-        assertEquals("Checking Tokyo weather", msg.getString("reasoning_content"));
-        JsonObject encodedCall = (JsonObject) msg.getArray("tool_calls").get(0);
-        assertEquals("call_abc", encodedCall.getString("id"));
-        assertEquals("function", encodedCall.getString("type"));
-        assertEquals("get_weather", encodedCall.getObject("function").getString("name"));
-        assertEquals("{\"city\":\"Tokyo\"}", encodedCall.getObject("function").getString("arguments"));
-        JsonObject encodedUsage = root.getObject("usage");
-        assertEquals(100, encodedUsage.getInt("prompt_tokens"));
-        assertEquals(40, encodedUsage.getInt("completion_tokens"));
-        assertEquals(140, encodedUsage.getInt("total_tokens"));
-        assertEquals(25, encodedUsage.getObject("prompt_tokens_details").getInt("cached_tokens"));
-        assertEquals(12, encodedUsage.getObject("completion_tokens_details").getInt("reasoning_tokens"));
+        Map<String, Object> root = CODEC.parseObject(encoded);
+        assertEquals("chatcmpl-run-99", JsonMaps.getString(root, "id"));
+        assertEquals("chat.completion", JsonMaps.getString(root, "object"));
+        assertEquals(1_700_000_000, JsonMaps.getInt(root, "created"));
+        assertEquals("gpt-4o", JsonMaps.getString(root, "model"));
+        Map<String, Object> choice = asMap(JsonMaps.getList(root, "choices").get(0));
+        assertEquals("tool_calls", JsonMaps.getString(choice, "finish_reason"));
+        Map<String, Object> msg = JsonMaps.getObject(choice, "message");
+        assertEquals("assistant", JsonMaps.getString(msg, "role"));
+        assertEquals("Let me check.", JsonMaps.getString(msg, "content"));
+        assertEquals("Checking Tokyo weather", JsonMaps.getString(msg, "reasoning_content"));
+        Map<String, Object> encodedCall = asMap(JsonMaps.getList(msg, "tool_calls").get(0));
+        assertEquals("call_abc", JsonMaps.getString(encodedCall, "id"));
+        assertEquals("function", JsonMaps.getString(encodedCall, "type"));
+        assertEquals("get_weather", JsonMaps.getString(JsonMaps.getObject(encodedCall, "function"), "name"));
+        assertEquals("{\"city\":\"Tokyo\"}", JsonMaps.getString(JsonMaps.getObject(encodedCall, "function"), "arguments"));
+        Map<String, Object> encodedUsage = JsonMaps.getObject(root, "usage");
+        assertEquals(100, JsonMaps.getInt(encodedUsage, "prompt_tokens"));
+        assertEquals(40, JsonMaps.getInt(encodedUsage, "completion_tokens"));
+        assertEquals(140, JsonMaps.getInt(encodedUsage, "total_tokens"));
+        assertEquals(25, JsonMaps.getInt(JsonMaps.getObject(encodedUsage, "prompt_tokens_details"), "cached_tokens"));
+        assertEquals(12, JsonMaps.getInt(JsonMaps.getObject(encodedUsage, "completion_tokens_details"), "reasoning_tokens"));
 
         String errorJson = adapter.encodeError(
                 JaException.unauthorized("Invalid key Bearer secret-token-999"));
-        JsonObject errorRoot = CODEC.parseObject(errorJson);
-        JsonObject errObj = errorRoot.getObject("error");
-        assertEquals("authentication_error", errObj.getString("type"));
-        assertEquals(JaErrorCode.UNAUTHORIZED.code(), errObj.getString("code"));
-        assertEquals(JsonNull.INSTANCE, errObj.get("param"));
-        assertFalse(errObj.getString("message").contains("secret-token-999"));
+        Map<String, Object> errorRoot = CODEC.parseObject(errorJson);
+        Map<String, Object> errObj = JsonMaps.getObject(errorRoot, "error");
+        assertEquals("authentication_error", JsonMaps.getString(errObj, "type"));
+        assertEquals(JaErrorCode.UNAUTHORIZED.code(), JsonMaps.getString(errObj, "code"));
+        assertTrue(errObj.containsKey("param"));
+        assertNull(errObj.get("param"));
+        assertFalse(JsonMaps.getString(errObj, "message").contains("secret-token-999"));
     }
 
     /** Verifies first-chunk-only role, tool-call delta minimalism, heartbeat, error, and idempotency. */
@@ -647,27 +651,27 @@ class OpenAiChatProtocolAdapterTest {
         // Frame 0: first delta includes role="assistant".
         assertEquals(WireFrame.Kind.DATA, all.get(0).kind());
         assertNull(all.get(0).event());
-        JsonObject firstDelta = ((JsonObject) CODEC.parseObject(all.get(0).data()).getArray("choices").get(0))
-                .getObject("delta");
-        assertEquals("assistant", firstDelta.getString("role"));
-        assertEquals("Hi ", firstDelta.getString("content"));
+        Map<String, Object> firstDelta = JsonMaps.getObject(
+                asMap(JsonMaps.getList(CODEC.parseObject(all.get(0).data()), "choices").get(0)), "delta");
+        assertEquals("assistant", JsonMaps.getString(firstDelta, "role"));
+        assertEquals("Hi ", JsonMaps.getString(firstDelta, "content"));
 
         // Frame 1: subsequent delta omits role.
-        JsonObject secondDelta = ((JsonObject) CODEC.parseObject(all.get(1).data()).getArray("choices").get(0))
-                .getObject("delta");
+        Map<String, Object> secondDelta = JsonMaps.getObject(
+                asMap(JsonMaps.getList(CODEC.parseObject(all.get(1).data()), "choices").get(0)), "delta");
         assertFalse(secondDelta.containsKey("role"));
-        assertEquals("there", secondDelta.getString("content"));
+        assertEquals("there", JsonMaps.getString(secondDelta, "content"));
 
         // ToolExecutionEnd was NOT emitted as text; frame 2 is the keep-alive comment.
         assertEquals(WireFrame.Kind.COMMENT, all.get(2).kind());
         assertEquals("keep-alive", all.get(2).data());
 
         // Frame 3: finish chunk; Frame 4: usage chunk with empty choices; Frame 5: raw [DONE].
-        JsonObject finishChunk = CODEC.parseObject(all.get(3).data());
-        assertEquals("stop", ((JsonObject) finishChunk.getArray("choices").get(0)).getString("finish_reason"));
-        JsonObject usageChunk = CODEC.parseObject(all.get(4).data());
-        assertEquals(0, usageChunk.getArray("choices").size());
-        assertEquals(15, usageChunk.getObject("usage").getInt("total_tokens"));
+        Map<String, Object> finishChunk = CODEC.parseObject(all.get(3).data());
+        assertEquals("stop", JsonMaps.getString(asMap(JsonMaps.getList(finishChunk, "choices").get(0)), "finish_reason"));
+        Map<String, Object> usageChunk = CODEC.parseObject(all.get(4).data());
+        assertEquals(0, JsonMaps.getList(usageChunk, "choices").size());
+        assertEquals(15, JsonMaps.getInt(JsonMaps.getObject(usageChunk, "usage"), "total_tokens"));
         assertEquals(WireFrame.Kind.RAW_DATA, all.get(5).kind());
         assertEquals("[DONE]", all.get(5).data());
 
@@ -678,7 +682,8 @@ class OpenAiChatProtocolAdapterTest {
         assertEquals(2, errFrames.size());
         assertEquals(WireFrame.Kind.DATA, errFrames.get(0).kind());
         assertFalse(errFrames.get(0).data().contains("sk-live-99999"));
-        assertEquals("upstream_error", CODEC.parseObject(errFrames.get(0).data()).getObject("error").getString("type"));
+        assertEquals("upstream_error",
+                JsonMaps.getString(JsonMaps.getObject(CODEC.parseObject(errFrames.get(0).data()), "error"), "type"));
         assertEquals(WireFrame.Kind.RAW_DATA, errFrames.get(1).kind());
         assertEquals("[DONE]", errFrames.get(1).data());
     }
@@ -726,8 +731,8 @@ class OpenAiChatProtocolAdapterTest {
                 List.of(
                         ThinkingContent.of("Plan: call two tools."),
                         TextContent.of("Checking now."),
-                        ToolCall.of("call_0", "weather", JsonObject.builder().put("city", "Paris").build()),
-                        ToolCall.of("call_1", "clock", JsonObject.builder().put("tz", "UTC").build())),
+                        ToolCall.of("call_0", "weather", JsonMaps.of("city", "Paris")),
+                        ToolCall.of("call_1", "clock", JsonMaps.of("tz", "UTC"))),
                 ModelApi.OPENAI_COMPLETIONS,
                 "openai",
                 "gpt-4o",
@@ -752,15 +757,15 @@ class OpenAiChatProtocolAdapterTest {
         frames.addAll(session.onComplete(new WireCompletionContext(runKey, 1L, RunState.COMPLETED, true)));
 
         // Verify tool-call delta frames omit repeated id/type/name.
-        JsonObject toolDeltaChunk = CODEC.parseObject(frames.get(5).data());
-        JsonArray toolDeltaArr = ((JsonObject) toolDeltaChunk.getArray("choices").get(0))
-                .getObject("delta")
-                .getArray("tool_calls");
-        JsonObject toolDeltaEntry = (JsonObject) toolDeltaArr.get(0);
-        assertEquals(0, toolDeltaEntry.getInt("index"));
+        Map<String, Object> toolDeltaChunk = CODEC.parseObject(frames.get(5).data());
+        List<Object> toolDeltaArr = JsonMaps.getList(
+                JsonMaps.getObject(asMap(JsonMaps.getList(toolDeltaChunk, "choices").get(0)), "delta"),
+                "tool_calls");
+        Map<String, Object> toolDeltaEntry = asMap(toolDeltaArr.get(0));
+        assertEquals(0, JsonMaps.getInt(toolDeltaEntry, "index"));
         assertFalse(toolDeltaEntry.containsKey("id"));
         assertFalse(toolDeltaEntry.containsKey("type"));
-        assertFalse(toolDeltaEntry.getObject("function").containsKey("name"));
+        assertFalse(JsonMaps.getObject(toolDeltaEntry, "function").containsKey("name"));
 
         String sseBody = renderSse(frames);
 
@@ -799,13 +804,13 @@ class OpenAiChatProtocolAdapterTest {
             ToolCall weather = decoded.toolCalls().get(0);
             assertEquals("call_0", weather.id());
             assertEquals("weather", weather.name());
-            assertEquals("Paris", weather.arguments().getString("city"));
+            assertEquals("Paris", JsonMaps.getString(weather.arguments(), "city"));
             assertNull(weather.argumentsError());
 
             ToolCall clock = decoded.toolCalls().get(1);
             assertEquals("call_1", clock.id());
             assertEquals("clock", clock.name());
-            assertEquals("UTC", clock.arguments().getString("tz"));
+            assertEquals("UTC", JsonMaps.getString(clock.arguments(), "tz"));
             assertNull(clock.argumentsError());
 
             assertEquals(120L, decoded.usage().inputTokens());
@@ -855,14 +860,14 @@ class OpenAiChatProtocolAdapterTest {
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replay.onReplayedJournal(
                 new JournalEvent(runKey, 1L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-1").build(), Instant.now()), 1L));
+                        JsonMaps.of("batchId", "b-1"), Instant.now()), 1L));
         assertTrue(replayed.isEmpty(), "Historical run.suspended must not terminate a resumed run");
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 2L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 2L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 3L, "message.end", "e-final", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 3L, "message.end", "e-final", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(runKey, 4L, "run.completed", null, JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(runKey, 4L, "run.completed", null, JsonMaps.empty(), Instant.now()), 1L));
         assertTrue(replayed.stream().anyMatch(f -> f.data().contains("Resumed final answer")));
         assertEquals("[DONE]", replayed.getLast().data());
         // Post-terminal heartbeat & gap return empty.
@@ -892,13 +897,13 @@ class OpenAiChatProtocolAdapterTest {
         resetFrames.addAll(resetSession.onLiveEvent(live(runKey, 4L,
                 new AgentEvent.MessageEnd(runKey, "a2", turn1Msg)), 2L));
         resetFrames.addAll(resetSession.onComplete(new WireCompletionContext(runKey, 1L, RunState.COMPLETED, true)));
-        JsonObject firstChunk = CODEC.parseObject(resetFrames.get(0).data());
-        assertEquals("ja-agent", firstChunk.getString("model"));
-        JsonObject finishChunk = CODEC.parseObject(resetFrames.get(resetFrames.size() - 3).data());
-        assertEquals("stop", ((JsonObject) finishChunk.getArray("choices").get(0)).getString("finish_reason"));
-        JsonObject usageChunk = CODEC.parseObject(resetFrames.get(resetFrames.size() - 2).data());
-        assertEquals(30, usageChunk.getObject("usage").getInt("prompt_tokens"));
-        assertEquals(20, usageChunk.getObject("usage").getInt("completion_tokens"));
+        Map<String, Object> firstChunk = CODEC.parseObject(resetFrames.get(0).data());
+        assertEquals("ja-agent", JsonMaps.getString(firstChunk, "model"));
+        Map<String, Object> finishChunk = CODEC.parseObject(resetFrames.get(resetFrames.size() - 3).data());
+        assertEquals("stop", JsonMaps.getString(asMap(JsonMaps.getList(finishChunk, "choices").get(0)), "finish_reason"));
+        Map<String, Object> usageChunk = CODEC.parseObject(resetFrames.get(resetFrames.size() - 2).data());
+        assertEquals(30, JsonMaps.getInt(JsonMaps.getObject(usageChunk, "usage"), "prompt_tokens"));
+        assertEquals(20, JsonMaps.getInt(JsonMaps.getObject(usageChunk, "usage"), "completion_tokens"));
 
         // 3. M10: redacted thinking must NOT leak in encodeResponse.
         AssistantMessage redactedMsg = new AssistantMessage(
@@ -910,10 +915,10 @@ class OpenAiChatProtocolAdapterTest {
         AgentResult<String> redactedRes = new AgentResult<>(
                 runKey, RunState.COMPLETED, redactedMsg, "Visible answer", Usage.ZERO,
                 RunAccounting.ZERO, 1, Duration.ZERO, null, "completed");
-        JsonObject encoded = CODEC.parseObject(
+        Map<String, Object> encoded = CODEC.parseObject(
                 adapter.encodeResponse(redactedRes, ProtocolResponseOptions.defaults()));
-        assertEquals("ja-agent", encoded.getString("model"));
-        JsonObject encodedMsg = ((JsonObject) encoded.getArray("choices").get(0)).getObject("message");
+        assertEquals("ja-agent", JsonMaps.getString(encoded, "model"));
+        Map<String, Object> encodedMsg = JsonMaps.getObject(asMap(JsonMaps.getList(encoded, "choices").get(0)), "message");
         assertFalse(encodedMsg.containsKey("reasoning_content"));
 
         // 4. Empty user message rejected with INVALID_ARGUMENT.
@@ -933,7 +938,7 @@ class OpenAiChatProtocolAdapterTest {
         SuspensionBatch batch2 = new SuspensionBatch(
                 "b2", runKey, 2L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("i-2", 0, "int-2",
-                        new ExternalCallRequest("tc-2", "client_fn", JsonObject.empty(), "", "exec-2", null),
+                        new ExternalCallRequest("tc-2", "client_fn", JsonMaps.empty(), "", "exec-2", null),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         StoredRun suspendedRun = new StoredRun(
@@ -969,23 +974,23 @@ class OpenAiChatProtocolAdapterTest {
                 .open(new WireSessionContext(runKey, 1L, DeliveryCursor.START, Map.of(), multiWaitLookup));
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 1L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 2L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 3L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 3L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(runKey, 4L, "run.paused", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(runKey, 4L, "run.paused", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(runKey, 5L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L).isEmpty());
         List<WireFrame> terminalFrames = replay.onReplayedJournal(
                 new JournalEvent(runKey, 6L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L);
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L);
         assertFalse(terminalFrames.isEmpty());
-        JsonObject choice = (JsonObject) CODEC.parseObject(terminalFrames.get(0).data()).getArray("choices").get(0);
-        assertEquals("tool_calls", choice.getString("finish_reason"));
+        Map<String, Object> choice = asMap(JsonMaps.getList(CODEC.parseObject(terminalFrames.get(0).data()), "choices").get(0));
+        assertEquals("tool_calls", JsonMaps.getString(choice, "finish_reason"));
         assertEquals("[DONE]", terminalFrames.getLast().data());
 
         // 2. Live race: stale RunSuspended(b1) & RunPaused below high watermark must NOT terminate stream.
@@ -998,6 +1003,11 @@ class OpenAiChatProtocolAdapterTest {
         List<WireFrame> liveB2 = liveRace.onLiveEvent(
                 live(runKey, 3L, new AgentEvent.RunSuspended(runKey, "b2", 1)), 6L);
         assertEquals("[DONE]", liveB2.getLast().data());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return assertInstanceOf(Map.class, value);
     }
 
     /** Serializes translated {@link WireFrame}s into raw HTTP SSE wire bytes. */

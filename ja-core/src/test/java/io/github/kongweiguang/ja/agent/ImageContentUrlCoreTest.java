@@ -30,11 +30,8 @@ import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.TextContent;
@@ -78,7 +75,7 @@ class ImageContentUrlCoreTest {
                 ImageContent.url(IMAGE_URL),
                 ImageContent.url(IMAGE_URL, "image/png")), now);
 
-        JsonObject json = MessageCodec.toJson(original, writer);
+        Map<String, Object> json = MessageCodec.toJson(original, writer);
         assertFalse(writerCalled.get());
 
         UserMessage decoded = (UserMessage) MessageCodec.fromJson(json);
@@ -98,7 +95,7 @@ class ImageContentUrlCoreTest {
     /** Verifies malformed JSON containing both url and base64Data fails as PROTOCOL_ERROR. */
     @Test
     void messageCodecRejectsDualUrlAndBase64() {
-        JsonObject malformed = JsonObject.builder()
+        Map<String, Object> malformed = JsonMaps.builder()
                 .put("type", "image")
                 .put("url", IMAGE_URL)
                 .put("base64Data", SAMPLE_BASE64)
@@ -165,16 +162,17 @@ class ImageContentUrlCoreTest {
         assertFalse(encoded.contains("top-secret-value"));
         assertFalse(encoded.contains(IMAGE_URL));
 
-        JsonObject root = CODEC.parseObject(encoded);
-        JsonObject block = (JsonObject) root.getObject("payload")
-                .getObject("message")
-                .getArray("content")
+        Map<String, Object> root = CODEC.parseObject(encoded);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> block = (Map<String, Object>) JsonMaps.getList(
+                        JsonMaps.getObject(JsonMaps.getObject(root, "payload"), "message"), "content")
                 .get(0);
-        assertEquals("image", block.getString("type"));
-        assertEquals("IMAGE", block.getString("modality"));
-        assertEquals("url", block.getString("source"));
-        assertEquals(Boolean.TRUE, block.getBoolean("dataRedacted"));
-        assertInstanceOf(JsonNull.class, block.get("mimeType"));
+        assertEquals("image", JsonMaps.getString(block, "type"));
+        assertEquals("IMAGE", JsonMaps.getString(block, "modality"));
+        assertEquals("url", JsonMaps.getString(block, "source"));
+        assertEquals(Boolean.TRUE, JsonMaps.getBoolean(block, "dataRedacted"));
+        assertTrue(block.containsKey("mimeType"));
+        assertNull(block.get("mimeType"));
     }
 
     /** Verifies DefaultTokenEstimator charges the fixed 1024-token image cost for URL images. */
@@ -192,17 +190,19 @@ class ImageContentUrlCoreTest {
     @Test
     void childContextSeederOmitsUrlImagesCleanly() throws Exception {
         Class<?> seeder = Class.forName("io.github.kongweiguang.ja.agent.subrun.ChildContextSeeder");
-        Method omitAttachments = seeder.getDeclaredMethod("omitAttachments", JsonValue.class);
+        Method omitAttachments = seeder.getDeclaredMethod("omitAttachments", Object.class);
         omitAttachments.setAccessible(true);
 
-        JsonObject persisted = MessageCodec.toJson(
+        Map<String, Object> persisted = MessageCodec.toJson(
                 new UserMessage(List.of(ImageContent.url(PRESIGNED_URL))));
-        JsonObject omitted = (JsonObject) omitAttachments.invoke(null, persisted);
-        JsonArray content = omitted.getArray("content");
-        JsonObject replaced = (JsonObject) content.get(0);
-        assertEquals("text", replaced.getString("type"));
-        assertEquals("[omitted attachment: unknown]", replaced.getString("text"));
-        assertFalse(replaced.getString("text").contains("top-secret-value"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> omitted = (Map<String, Object>) omitAttachments.invoke(null, persisted);
+        List<Object> content = JsonMaps.getList(omitted, "content");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> replaced = (Map<String, Object>) content.get(0);
+        assertEquals("text", JsonMaps.getString(replaced, "type"));
+        assertEquals("[omitted attachment: unknown]", JsonMaps.getString(replaced, "text"));
+        assertFalse(JsonMaps.getString(replaced, "text").contains("top-secret-value"));
     }
 
     /** Verifies readLines avoids integer overflow when startLine > 1 and maxLines is MAX_VALUE. */

@@ -10,10 +10,10 @@ import io.github.kongweiguang.ja.agent.tool.JsonSchemaValidator;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
@@ -358,7 +358,7 @@ public final class SuspensionService {
     private SuspensionAnswer syntheticExpiredAnswer(RunKey runKey, SuspensionItem item) {
         return switch (item.request()) {
             case ApprovalRequest ignored -> new ApprovalAnswer(false, EXPIRED_APPROVAL_REASON);
-            case InputRequest ignored -> new InputSubmission(JsonObject.empty());
+            case InputRequest ignored -> new InputSubmission(Map.of());
             case ChildWaitRequest waitRequest -> {
                 ChildWaitResult evaluated = childWaitTimeoutEvaluator.apply(runKey, waitRequest);
                 if (evaluated == null) {

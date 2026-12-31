@@ -2,9 +2,10 @@
 package io.github.kongweiguang.ja.protocol.openai;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -38,7 +39,7 @@ public record OpenAiChatRequest(
         List<String> stop,
         String reasoningEffort,
         String user,
-        JsonObject responseFormat) {
+        Map<String, Object> responseFormat) {
 
     private static final Set<String> VALID_ROLES =
             Set.of("system", "developer", "user", "assistant", "tool");
@@ -60,6 +61,7 @@ public record OpenAiChatRequest(
         stop = stop == null ? List.of() : List.copyOf(stop);
         reasoningEffort = normalizeOptional(reasoningEffort);
         user = normalizeOptional(user);
+        responseFormat = responseFormat == null ? null : JsonMaps.copyObject(responseFormat);
     }
 
     /** Normalizes blank optional text fields to {@code null}. */

@@ -2,10 +2,8 @@
 package io.github.kongweiguang.ja.ai.provider;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -85,11 +83,11 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
     @Override
     protected HttpRequestSpec buildRequest(CompletionRequest request, String credential) {
         CompatibilityProfile compatibility = request.model().compatibility();
-        JsonObject.Builder body = OpenAiProviderSupport.newStreamBody(request);
+        JsonMaps.Builder body = OpenAiProviderSupport.newStreamBody(request);
         if (request.systemPrompt() != null) {
             body.put("instructions", request.systemPrompt());
         }
-        List<JsonValue> input = new ArrayList<>();
+        List<Object> input = new ArrayList<>();
         for (Message message : request.messages()) {
             input.addAll(toInputItems(message));
         }
@@ -99,22 +97,22 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         if (dynamicContext != null && !dynamicContext.isBlank()) {
             input.add(OpenAiProviderSupport.roleMessage("developer", dynamicContext));
         }
-        body.put("input", new JsonArray(input));
+        body.put("input", input);
         if (!request.tools().isEmpty()) {
             body.put("tools", OpenAiProviderSupport.encodeTools(request.tools(), false));
         }
         if (request.responseFormat() != null) {
-            body.put("text", JsonObject.builder()
+            body.put("text", JsonMaps.builder()
                     .put("format", OpenAiProviderSupport.jsonSchemaObject(request.responseFormat()))
                     .build());
         }
-        JsonValue toolChoice = OpenAiProviderSupport.encodeToolChoice(request.toolChoice(), false);
+        Object toolChoice = OpenAiProviderSupport.encodeToolChoice(request.toolChoice(), false);
         if (toolChoice != null) {
             body.put("tool_choice", toolChoice);
         }
         if (compatibility.supportsReasoningEffort()
                 && request.thinkingLevel() != ThinkingLevel.OFF) {
-            body.put("reasoning", JsonObject.builder()
+            body.put("reasoning", JsonMaps.builder()
                     .put("effort", request.thinkingLevel().name().toLowerCase(Locale.ROOT))
                     .put("summary", "auto")
                     .build());
@@ -131,30 +129,30 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
     }
 
     /** Converts domain history to Responses input messages and function call items. */
-    private List<JsonValue> toInputItems(Message message) {
-        List<JsonValue> items = new ArrayList<>();
+    private List<Object> toInputItems(Message message) {
+        List<Object> items = new ArrayList<>();
         if (message instanceof SystemMessage system) {
             items.add(OpenAiProviderSupport.roleMessage(
                     "system", ProviderRequestSupport.renderSystem(system)));
         } else if (message instanceof UserMessage user) {
-            items.add(JsonObject.builder()
+            items.add(JsonMaps.builder()
                     .put("role", "user")
                     .put("content", OpenAiProviderSupport.encodeUserContent(user.content(), true))
                     .build());
         } else if (message instanceof AssistantMessage assistant) {
             String text = ProviderRequestSupport.text(assistant.content());
             if (!text.isEmpty()) {
-                items.add(JsonObject.builder()
+                items.add(JsonMaps.builder()
                         .put("role", "assistant")
-                        .put("content", new JsonArray(List.of(JsonObject.builder()
+                        .put("content", List.of(JsonMaps.builder()
                                 .put("type", "output_text")
                                 .put("text", text)
-                                .build())))
+                                .build()))
                         .build());
             }
             for (ToolCall call : assistant.toolCalls()) {
                 OpenAiProviderSupport.validateReplayable(call);
-                items.add(JsonObject.builder()
+                items.add(JsonMaps.builder()
                         .put("type", "function_call")
                         .put("call_id", call.id())
                         .put("name", call.name())
@@ -163,7 +161,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
             }
         } else if (message instanceof ToolResultMessage result) {
             ProviderRequestSupport.rejectToolResultAttachments(result.content(), "OpenAI Responses");
-            items.add(JsonObject.builder()
+            items.add(JsonMaps.builder()
                     .put("type", "function_call_output")
                     .put("call_id", result.toolCallId())
                     .put("output", ProviderRequestSupport.text(result.content()))
@@ -193,7 +191,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
             if (terminal || event.data().isBlank()) {
                 return;
             }
-            JsonObject root = codec().parseObject(event.data());
+            Map<String, Object> root = codec().parseObject(event.data());
             String type = ProviderRequestSupport.string(root, "type");
             if (type == null) {
                 type = event.event();
@@ -237,16 +235,16 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Reads response id and cumulative usage from a response-bearing event. */
-        private void readResponse(JsonObject root) {
-            JsonObject response = ProviderRequestSupport.object(root, "response");
+        private void readResponse(Map<String, Object> root) {
+            Map<String, Object> response = ProviderRequestSupport.object(root, "response");
             if (response != null) {
                 readMetadata(response, true);
             }
         }
 
         /** Starts a function call when its output item is added. */
-        private void addOutputItem(JsonObject root) {
-            JsonObject item = ProviderRequestSupport.object(root, "item");
+        private void addOutputItem(Map<String, Object> root) {
+            Map<String, Object> item = ProviderRequestSupport.object(root, "item");
             if (item == null || !"function_call".equals(ProviderRequestSupport.string(item, "type"))) {
                 return;
             }
@@ -288,8 +286,8 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Uses a completed output item as a fallback when no separate arguments.done arrived. */
-        private void completeOutputItem(JsonObject root) {
-            JsonObject item = ProviderRequestSupport.object(root, "item");
+        private void completeOutputItem(Map<String, Object> root) {
+            Map<String, Object> item = ProviderRequestSupport.object(root, "item");
             if (item == null || !"function_call".equals(ProviderRequestSupport.string(item, "type"))) {
                 return;
             }
@@ -317,7 +315,9 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
          * any conflicting non-blank value as a protocol error.
          */
         private void mergeIdentity(
-                OpenAiProviderSupport.ToolAssembly assembly, JsonObject item, String itemId) {
+                OpenAiProviderSupport.ToolAssembly assembly,
+                Map<String, Object> item,
+                String itemId) {
             OpenAiProviderSupport.mergeIdentity(
                     assembly,
                     accumulator,
@@ -329,7 +329,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Appends one arguments delta to the call identified by item_id. */
-        private void appendArguments(JsonObject root) {
+        private void appendArguments(Map<String, Object> root) {
             OpenAiProviderSupport.ToolAssembly assembly = requireTool(root);
             if (assembly.ended) {
                 throw JaException.protocolError(
@@ -350,7 +350,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Replaces fragments with the authoritative complete arguments text and emits ToolCallEnd. */
-        private void completeArguments(JsonObject root) {
+        private void completeArguments(Map<String, Object> root) {
             OpenAiProviderSupport.ToolAssembly assembly = requireTool(root);
             // P1-05A: Merge any non-blank call_id/name supplied alongside arguments.done,
             // rejecting conflicts before finalizing the call.
@@ -365,7 +365,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Appends output text, separating different item ids into different content blocks. */
-        private void appendText(JsonObject root) {
+        private void appendText(Map<String, Object> root) {
             closeThinking();
             String itemId = itemId(root);
             if (activeText != null && !itemId.equals(activeTextItem)) {
@@ -382,7 +382,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Appends reasoning summary or reasoning text with item-based block separation. */
-        private void appendThinking(JsonObject root) {
+        private void appendThinking(Map<String, Object> root) {
             closeText();
             String itemId = itemId(root);
             if (activeThinking != null && !itemId.equals(activeThinkingItem)) {
@@ -419,15 +419,15 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
          * (filtering, timeout, unknown, or missing metadata) must surface as real failures rather than a
          * fake {@link StopReason#LENGTH} which could alter tool truncation handling.
          */
-        private void completeResponse(JsonObject root, boolean incomplete) {
+        private void completeResponse(Map<String, Object> root, boolean incomplete) {
             readResponse(root);
             if (!incomplete) {
                 terminal = true;
                 stopReason = StopReason.STOP;
                 return;
             }
-            JsonObject response = ProviderRequestSupport.object(root, "response");
-            JsonObject details = response == null
+            Map<String, Object> response = ProviderRequestSupport.object(root, "response");
+            Map<String, Object> details = response == null
                     ? null
                     : ProviderRequestSupport.object(response, "incomplete_details");
             if (details == null) {
@@ -467,7 +467,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Resolves mandatory item_id state or fails instead of associating fragments blindly. */
-        private OpenAiProviderSupport.ToolAssembly requireTool(JsonObject root) {
+        private OpenAiProviderSupport.ToolAssembly requireTool(Map<String, Object> root) {
             String itemId = itemId(root);
             OpenAiProviderSupport.ToolAssembly assembly = toolsByItemId.get(itemId);
             if (assembly == null) {
@@ -477,7 +477,7 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Reads an item id from either an event root or an output item. */
-        private static String itemId(JsonObject object) {
+        private static String itemId(Map<String, Object> object) {
             String itemId = ProviderRequestSupport.string(object, "item_id");
             if (itemId == null) {
                 itemId = ProviderRequestSupport.string(object, "id");
@@ -492,9 +492,9 @@ public final class OpenAiResponsesProvider extends AbstractStreamingProvider {
         }
 
         /** Extracts a safe provider error from response.failed or error events. */
-        private JaException responseFailure(JsonObject root) {
-            JsonObject response = ProviderRequestSupport.object(root, "response");
-            JsonObject container = response == null ? root : response;
+        private JaException responseFailure(Map<String, Object> root) {
+            Map<String, Object> response = ProviderRequestSupport.object(root, "response");
+            Map<String, Object> container = response == null ? root : response;
             return OpenAiProviderSupport.classifyError(
                     container, codec(), "OpenAI Responses error: ", "unknown provider error");
         }

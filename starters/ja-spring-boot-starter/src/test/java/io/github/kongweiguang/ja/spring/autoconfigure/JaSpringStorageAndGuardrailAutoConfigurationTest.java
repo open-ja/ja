@@ -32,7 +32,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.agent.tool.Tools;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.StopReason;
@@ -356,7 +356,7 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                     var tool = Tools.define(
                             "bigTool",
                             "Produces large output",
-                            JsonObject.empty(),
+                            JsonMaps.empty(),
                             (ctx, args, cancel, updates) ->
                                     CompletableFuture.completedFuture(ToolResult.text("ok")));
                     SessionKey sessionKey = SessionKey.of("s-offload");

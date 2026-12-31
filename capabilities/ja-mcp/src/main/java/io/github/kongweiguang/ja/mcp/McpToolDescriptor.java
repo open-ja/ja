@@ -2,7 +2,8 @@
 package io.github.kongweiguang.ja.mcp;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -18,7 +19,7 @@ import java.util.Objects;
 public record McpToolDescriptor(
         String name,
         String description,
-        JsonObject inputSchema,
+        Map<String, Object> inputSchema,
         McpToolAnnotations annotations) {
     /** Rejects incomplete descriptors before they enter the agent tool catalog. */
     public McpToolDescriptor {
@@ -28,6 +29,7 @@ public record McpToolDescriptor(
         }
         description = description == null ? "" : description;
         Objects.requireNonNull(inputSchema, "inputSchema");
+        inputSchema = JsonMaps.copyObject(inputSchema);
         annotations = annotations == null ? McpToolAnnotations.empty() : annotations;
     }
 }

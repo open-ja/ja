@@ -17,8 +17,9 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -369,7 +370,7 @@ public sealed interface RunCommit permits
             StoredRun terminalRun,
             String errorCode,
             String errorMessage,
-            JsonObject terminalResultJson,
+            Map<String, Object> terminalResultJson,
             List<JournalEventDraft> events) implements RunCommit {
         /** Validates common commit preconditions and terminal run identity alignment. */
         public FinishRun {
@@ -380,6 +381,7 @@ public sealed interface RunCommit permits
             finalBatch = Objects.requireNonNull(finalBatch, "finalBatch");
             terminalRun = Objects.requireNonNull(terminalRun, "terminalRun");
             errorCode = optionalText(errorCode, "errorCode");
+            terminalResultJson = terminalResultJson == null ? null : JsonMaps.copyObject(terminalResultJson);
             events = List.copyOf(Objects.requireNonNull(events, "events"));
             if (!runKey.equals(terminalRun.key())) {
                 throw new IllegalArgumentException("terminalRun key must match commit runKey");

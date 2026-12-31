@@ -4,10 +4,8 @@ package io.github.kongweiguang.ja.agent.context;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -106,14 +104,15 @@ class InvalidToolCallProjectionWireTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         RecordedRequest recorded = takeRequest();
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        JsonArray messages = body.getArray("messages");
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        List<Object> messages = JsonMaps.getList(body, "messages");
 
-        JsonObject assistantMsg = null;
-        JsonObject toolMsg = null;
-        for (JsonValue value : messages.values()) {
-            JsonObject msg = (JsonObject) value;
-            String role = msg.getString("role");
+        Map<String, Object> assistantMsg = null;
+        Map<String, Object> toolMsg = null;
+        for (Object value : messages) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> msg = (Map<String, Object>) value;
+            String role = JsonMaps.getString(msg, "role");
             if ("assistant".equals(role) && msg.get("tool_calls") != null) {
                 assistantMsg = msg;
             } else if ("tool".equals(role)) {
@@ -123,17 +122,18 @@ class InvalidToolCallProjectionWireTest {
         assertNotNull(assistantMsg, "Expected assistant message with tool_calls");
         assertNotNull(toolMsg, "Expected tool result message");
 
-        JsonArray toolCalls = assistantMsg.getArray("tool_calls");
+        List<Object> toolCalls = JsonMaps.getList(assistantMsg, "tool_calls");
         assertEquals(1, toolCalls.size());
-        JsonObject call = (JsonObject) toolCalls.get(0);
-        assertEquals("call-bad", call.getString("id"));
-        assertEquals("function", call.getString("type"));
-        JsonObject function = call.getObject("function");
-        assertEquals("weather", function.getString("name"));
-        assertEquals("{}", function.getString("arguments"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> call = (Map<String, Object>) toolCalls.get(0);
+        assertEquals("call-bad", JsonMaps.getString(call, "id"));
+        assertEquals("function", JsonMaps.getString(call, "type"));
+        Map<String, Object> function = JsonMaps.getObject(call, "function");
+        assertEquals("weather", JsonMaps.getString(function, "name"));
+        assertEquals("{}", JsonMaps.getString(function, "arguments"));
 
-        assertEquals("tool", toolMsg.getString("role"));
-        assertEquals("call-bad", toolMsg.getString("tool_call_id"));
+        assertEquals("tool", JsonMaps.getString(toolMsg, "role"));
+        assertEquals("call-bad", JsonMaps.getString(toolMsg, "tool_call_id"));
     }
 
     /**
@@ -158,14 +158,15 @@ class InvalidToolCallProjectionWireTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         RecordedRequest recorded = takeRequest();
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        JsonArray input = body.getArray("input");
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        List<Object> input = JsonMaps.getList(body, "input");
 
-        JsonObject functionCall = null;
-        JsonObject functionOutput = null;
-        for (JsonValue value : input.values()) {
-            JsonObject item = (JsonObject) value;
-            String type = item.getString("type");
+        Map<String, Object> functionCall = null;
+        Map<String, Object> functionOutput = null;
+        for (Object value : input) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> item = (Map<String, Object>) value;
+            String type = JsonMaps.getString(item, "type");
             if ("function_call".equals(type)) {
                 functionCall = item;
             } else if ("function_call_output".equals(type)) {
@@ -175,10 +176,10 @@ class InvalidToolCallProjectionWireTest {
         assertNotNull(functionCall, "Expected function_call item");
         assertNotNull(functionOutput, "Expected function_call_output item");
 
-        assertEquals("call-bad", functionCall.getString("call_id"));
-        assertEquals("weather", functionCall.getString("name"));
-        assertEquals("{}", functionCall.getString("arguments"));
-        assertEquals("call-bad", functionOutput.getString("call_id"));
+        assertEquals("call-bad", JsonMaps.getString(functionCall, "call_id"));
+        assertEquals("weather", JsonMaps.getString(functionCall, "name"));
+        assertEquals("{}", JsonMaps.getString(functionCall, "arguments"));
+        assertEquals("call-bad", JsonMaps.getString(functionOutput, "call_id"));
     }
 
     /**
@@ -203,21 +204,23 @@ class InvalidToolCallProjectionWireTest {
         stream.result().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         RecordedRequest recorded = takeRequest();
-        JsonObject body = CODEC.parseObject(recorded.getBody().readUtf8());
-        JsonArray messages = body.getArray("messages");
+        Map<String, Object> body = CODEC.parseObject(recorded.getBody().readUtf8());
+        List<Object> messages = JsonMaps.getList(body, "messages");
 
-        JsonObject assistantMsg = null;
-        JsonObject toolResultBlock = null;
-        for (JsonValue value : messages.values()) {
-            JsonObject msg = (JsonObject) value;
-            String role = msg.getString("role");
+        Map<String, Object> assistantMsg = null;
+        Map<String, Object> toolResultBlock = null;
+        for (Object value : messages) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> msg = (Map<String, Object>) value;
+            String role = JsonMaps.getString(msg, "role");
             if ("assistant".equals(role)) {
                 assistantMsg = msg;
             } else if ("user".equals(role)) {
-                JsonValue content = msg.get("content");
-                if (content instanceof JsonArray arr && arr.size() > 0) {
-                    JsonObject first = (JsonObject) arr.get(0);
-                    if ("tool_result".equals(first.getString("type"))) {
+                Object content = msg.get("content");
+                if (content instanceof List<?> arr && !arr.isEmpty()) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> first = (Map<String, Object>) arr.get(0);
+                    if ("tool_result".equals(JsonMaps.getString(first, "type"))) {
                         toolResultBlock = first;
                     }
                 }
@@ -226,22 +229,23 @@ class InvalidToolCallProjectionWireTest {
         assertNotNull(assistantMsg, "Expected assistant message");
         assertNotNull(toolResultBlock, "Expected tool_result block");
 
-        JsonArray content = assistantMsg.getArray("content");
-        JsonObject toolUse = null;
-        for (JsonValue value : content.values()) {
-            JsonObject block = (JsonObject) value;
-            if ("tool_use".equals(block.getString("type"))) {
+        List<Object> content = JsonMaps.getList(assistantMsg, "content");
+        Map<String, Object> toolUse = null;
+        for (Object value : content) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> block = (Map<String, Object>) value;
+            if ("tool_use".equals(JsonMaps.getString(block, "type"))) {
                 toolUse = block;
                 break;
             }
         }
         assertNotNull(toolUse, "Expected tool_use block in assistant content");
-        assertEquals("call-bad", toolUse.getString("id"));
-        assertEquals("weather", toolUse.getString("name"));
-        assertEquals(JsonObject.empty(), toolUse.getObject("input"));
+        assertEquals("call-bad", JsonMaps.getString(toolUse, "id"));
+        assertEquals("weather", JsonMaps.getString(toolUse, "name"));
+        assertEquals(Map.of(), JsonMaps.getObject(toolUse, "input"));
 
-        assertEquals("tool_result", toolResultBlock.getString("type"));
-        assertEquals("call-bad", toolResultBlock.getString("tool_use_id"));
+        assertEquals("tool_result", JsonMaps.getString(toolResultBlock, "type"));
+        assertEquals("call-bad", JsonMaps.getString(toolResultBlock, "tool_use_id"));
     }
 
     /**

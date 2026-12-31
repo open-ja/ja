@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -50,7 +50,7 @@ class InvalidToolCallReplayProjectionTest {
     @Test
     void projectsInvalidToolCallAsProtocolValidReplayCall() {
         ToolCall invalid = ToolCall.invalid("call-bad", "weather", "Malformed JSON object (raw length=42)");
-        ToolCall valid = ToolCall.of("call-good", "time", JsonObject.builder().put("zone", "UTC").build());
+        ToolCall valid = ToolCall.of("call-good", "time", JsonMaps.of("zone", "UTC"));
         AssistantMessage assistant = assistant(invalid, valid);
         ToolResultMessage errorResult = new ToolResultMessage(
                 "call-bad",
@@ -98,7 +98,7 @@ class InvalidToolCallReplayProjectionTest {
         // The originally-valid call is unchanged.
         ToolCall replayedGood = projectedAssistant.toolCalls().get(1);
         assertEquals("call-good", replayedGood.id());
-        assertEquals("UTC", replayedGood.arguments().getString("zone"));
+        assertEquals("UTC", JsonMaps.getString(replayedGood.arguments(), "zone"));
 
         // The paired error ToolResultMessage is still present for the model to see.
         List<ToolResultMessage> results = projected.stream()
@@ -132,7 +132,7 @@ class InvalidToolCallReplayProjectionTest {
                 NOW.plusSeconds(1),
                 Duration.ZERO);
         AssistantMessage recovery = assistant(
-                ToolCall.of("call-fixed", "weather", JsonObject.builder().put("city", "Paris").build()));
+                ToolCall.of("call-fixed", "weather", JsonMaps.of("city", "Paris")));
         ToolResultMessage okResult = new ToolResultMessage(
                 "call-fixed",
                 "weather",
@@ -217,7 +217,7 @@ class InvalidToolCallReplayProjectionTest {
                 .orElseThrow();
         assertFalse(sanitized.hasArgumentsError(),
                 "Projected call must be sanitized (no arguments error)");
-        assertEquals(JsonObject.empty(), sanitized.arguments(),
+        assertEquals(Map.of(), sanitized.arguments(),
                 "Sanitized call must have empty arguments");
         assertEquals("call-bad", sanitized.id(), "Sanitized call must preserve id");
         assertEquals("weather", sanitized.name(), "Sanitized call must preserve name");

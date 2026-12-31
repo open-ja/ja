@@ -34,7 +34,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.Message;
@@ -93,7 +93,7 @@ class JdbcCrossNodeRunCommandTest {
         CountDownLatch releaseTool = new CountDownLatch(1);
         AgentTool stepTool = blockingStepTool(toolEntered, releaseTool);
         RecordingProvider providerA = new RecordingProvider()
-                .enqueueToolCall("tc-jdbc-1", "step_once", JsonObject.empty())
+                .enqueueToolCall("tc-jdbc-1", "step_once", JsonMaps.empty())
                 .enqueueText("after-jdbc-steer")
                 .enqueueText("after-jdbc-followup");
         ModelRef model = ModelRef.mock("m-jdbc-cross-node");
@@ -294,7 +294,7 @@ class JdbcCrossNodeRunCommandTest {
                 PreparedStatement stmt = connection.prepareStatement(walSql);
                 ResultSet rows = stmt.executeQuery()) {
             while (rows.next()) {
-                JsonObject json = SessionStoreJson.parseLine(JdbcValues.readLargeText(rows, "line_json"));
+                Map<String, Object> json = SessionStoreJson.parseLine(JdbcValues.readLargeText(rows, "line_json"));
                 String kind = SessionStoreJson.requiredString(json, "kind");
                 if ("run-command".equals(kind)) {
                     commands.add(SessionStoreJson.decodeRunCommand(json));
@@ -331,7 +331,7 @@ class JdbcCrossNodeRunCommandTest {
             @Override
             public ToolDefinition definition() {
                 return new ToolDefinition(
-                        "step_once", "Blocks until released", JsonObject.builder().put("type", "object").build());
+                        "step_once", "Blocks until released", JsonMaps.builder().put("type", "object").build());
             }
 
             @Override
@@ -342,7 +342,7 @@ class JdbcCrossNodeRunCommandTest {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 entered.countDown();
@@ -382,7 +382,7 @@ class JdbcCrossNodeRunCommandTest {
             return this;
         }
 
-        RecordingProvider enqueueToolCall(String id, String name, JsonObject arguments) {
+        RecordingProvider enqueueToolCall(String id, String name, Map<String, Object> arguments) {
             scripts.add(new MockModelProvider().enqueueToolCall(id, name, arguments));
             return this;
         }

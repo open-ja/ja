@@ -2,12 +2,8 @@
 package io.github.kongweiguang.ja.ai.provider;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -41,13 +37,13 @@ final class OpenAiProviderSupport {
     }
 
     /** Creates the base streaming request body common to Chat Completions and Responses APIs. */
-    static JsonObject.Builder newStreamBody(CompletionRequest request) {
-        return JsonObject.builder().put("model", request.model().model()).put("stream", true);
+    static JsonMaps.Builder newStreamBody(CompletionRequest request) {
+        return JsonMaps.builder().put("model", request.model().model()).put("stream", true);
     }
 
     /** Applies shared temperature, token-limit, and prompt-cache fields. */
     static void applyCommonOptions(
-            JsonObject.Builder body, CompletionRequest request, String maxTokensField) {
+            JsonMaps.Builder body, CompletionRequest request, String maxTokensField) {
         if (request.temperature() != null) {
             body.put("temperature", request.temperature());
         }
@@ -68,7 +64,7 @@ final class OpenAiProviderSupport {
     /** Applies compatibility extensions and builds the authenticated SSE POST request. */
     static HttpRequestSpec finishPost(
             CompletionRequest request,
-            JsonObject.Builder body,
+            JsonMaps.Builder body,
             CompatibilityProfile compatibility,
             String credential,
             JsonCodec codec) {
@@ -82,13 +78,13 @@ final class OpenAiProviderSupport {
     }
 
     /** Builds a plain role/content message object. */
-    static JsonObject roleMessage(String role, String content) {
-        return JsonObject.builder().put("role", role).put("content", content).build();
+    static Map<String, Object> roleMessage(String role, String content) {
+        return JsonMaps.builder().put("role", role).put("content", content).build();
     }
 
     /** Builds the shared strict JSON Schema object used by both OpenAI response-format shapes. */
-    static JsonObject jsonSchemaObject(ResponseFormat format) {
-        return JsonObject.builder()
+    static Map<String, Object> jsonSchemaObject(ResponseFormat format) {
+        return JsonMaps.builder()
                 .put("type", "json_schema")
                 .put("name", format.name())
                 .put("strict", format.strict())
@@ -97,15 +93,15 @@ final class OpenAiProviderSupport {
     }
 
     /** Encodes function tool definitions in either nested (Completions) or flat (Responses) form. */
-    static JsonArray encodeTools(List<ToolDefinition> tools, boolean nestedFunction) {
-        List<JsonValue> encoded = new ArrayList<>(tools.size());
+    static List<Object> encodeTools(List<ToolDefinition> tools, boolean nestedFunction) {
+        List<Object> encoded = new ArrayList<>(tools.size());
         for (ToolDefinition tool : tools) {
-            JsonObject.Builder schema = JsonObject.builder()
+            JsonMaps.Builder schema = JsonMaps.builder()
                     .put("name", tool.name())
                     .put("description", tool.description())
                     .put("parameters", tool.parameters());
             if (nestedFunction) {
-                encoded.add(JsonObject.builder()
+                encoded.add(JsonMaps.builder()
                         .put("type", "function")
                         .put("function", schema.build())
                         .build());
@@ -113,48 +109,48 @@ final class OpenAiProviderSupport {
                 encoded.add(schema.put("type", "function").build());
             }
         }
-        return new JsonArray(encoded);
+        return encoded;
     }
 
     /** Maps neutral tool choice onto Completions or Responses wire format, omitting Auto. */
-    static JsonValue encodeToolChoice(ToolChoice toolChoice, boolean nestedFunction) {
+    static Object encodeToolChoice(ToolChoice toolChoice, boolean nestedFunction) {
         if (toolChoice instanceof ToolChoice.Auto) {
             return null;
         }
         if (toolChoice instanceof ToolChoice.None) {
-            return new JsonString("none");
+            return "none";
         }
         if (toolChoice instanceof ToolChoice.Required) {
-            return new JsonString("required");
+            return "required";
         }
         if (toolChoice instanceof ToolChoice.Named named) {
-            JsonObject.Builder choice = JsonObject.builder().put("type", "function");
+            JsonMaps.Builder choice = JsonMaps.builder().put("type", "function");
             return (nestedFunction
-                    ? choice.put("function", JsonObject.builder().put("name", named.name()).build())
+                    ? choice.put("function", JsonMaps.builder().put("name", named.name()).build())
                     : choice.put("name", named.name())).build();
         }
         throw JaException.invalidArgument("Unsupported tool choice: " + toolChoice);
     }
 
     /** Converts user text, images, and documents to Completions or Responses wire content. */
-    static JsonValue encodeUserContent(List<ContentBlock> content, boolean responsesApi) {
+    static Object encodeUserContent(List<ContentBlock> content, boolean responsesApi) {
         if (content.size() == 1 && content.get(0) instanceof TextContent text) {
-            return new JsonString(text.text());
+            return text.text();
         }
         String textType = responsesApi ? "input_text" : "text";
-        List<JsonValue> values = new ArrayList<>(content.size());
+        List<Object> values = new ArrayList<>(content.size());
         for (ContentBlock block : content) {
             if (block instanceof TextContent text) {
-                values.add(JsonObject.builder().put("type", textType).put("text", text.text()).build());
+                values.add(JsonMaps.builder().put("type", textType).put("text", text.text()).build());
             } else if (block instanceof ImageContent image) {
                 String imageUrl = image.isUrl()
                         ? image.url()
                         : "data:" + image.mimeType() + ";base64," + image.base64Data();
                 values.add(responsesApi
-                        ? JsonObject.builder().put("type", "input_image").put("image_url", imageUrl).build()
-                        : JsonObject.builder()
+                        ? JsonMaps.builder().put("type", "input_image").put("image_url", imageUrl).build()
+                        : JsonMaps.builder()
                                 .put("type", "image_url")
-                                .put("image_url", JsonObject.builder().put("url", imageUrl).build())
+                                .put("image_url", JsonMaps.builder().put("url", imageUrl).build())
                                 .build());
             } else if (block instanceof DocumentContent document) {
                 values.add(encodeDocument(document, responsesApi, textType));
@@ -164,29 +160,29 @@ final class OpenAiProviderSupport {
                         : "Unsupported user content block: " + block.getClass().getName());
             }
         }
-        return new JsonArray(values);
+        return values;
     }
 
     /** Encodes PDFs as file inputs and text documents as delimited text blocks. */
-    private static JsonObject encodeDocument(
+    private static Map<String, Object> encodeDocument(
             DocumentContent document, boolean responsesApi, String textType) {
         if (!PDF_MIME_TYPE.equals(document.mimeType())) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("type", textType)
                     .put("text", ProviderRequestSupport.delimitedDocument(document))
                     .build();
         }
         String fileData = "data:application/pdf;base64," + document.base64Data();
         if (responsesApi) {
-            return JsonObject.builder()
+            return JsonMaps.builder()
                     .put("type", "input_file")
                     .put("filename", document.fileName())
                     .put("file_data", fileData)
                     .build();
         }
-        return JsonObject.builder()
+        return JsonMaps.builder()
                 .put("type", "file")
-                .put("file", JsonObject.builder()
+                .put("file", JsonMaps.builder()
                         .put("filename", document.fileName())
                         .put("file_data", fileData)
                         .build())
@@ -202,14 +198,14 @@ final class OpenAiProviderSupport {
     }
 
     /** Parses cumulative OpenAI usage including cache and reasoning token detail subsets. */
-    static Usage parseUsage(JsonObject usage, boolean responsesApi) {
+    static Usage parseUsage(Map<String, Object> usage, boolean responsesApi) {
         long input = ProviderRequestSupport.longValue(
                 usage, responsesApi ? "input_tokens" : "prompt_tokens");
         long output = ProviderRequestSupport.longValue(
                 usage, responsesApi ? "output_tokens" : "completion_tokens");
         long cacheWrite = ProviderRequestSupport.longValue(usage, "cache_write_tokens");
         long cacheRead = 0L;
-        JsonObject inputDetails = ProviderRequestSupport.object(
+        Map<String, Object> inputDetails = ProviderRequestSupport.object(
                 usage, responsesApi ? "input_tokens_details" : "prompt_tokens_details");
         if (inputDetails != null) {
             cacheRead = ProviderRequestSupport.longValue(inputDetails, "cached_tokens");
@@ -217,7 +213,7 @@ final class OpenAiProviderSupport {
                 cacheWrite = ProviderRequestSupport.longValue(inputDetails, "cache_write_tokens");
             }
         }
-        JsonObject outputDetails = ProviderRequestSupport.object(
+        Map<String, Object> outputDetails = ProviderRequestSupport.object(
                 usage, responsesApi ? "output_tokens_details" : "completion_tokens_details");
         long reasoning = outputDetails == null
                 ? 0L
@@ -228,23 +224,27 @@ final class OpenAiProviderSupport {
     }
 
     /** Extracts a safe provider error payload and classifies context overflow conditions. */
+    @SuppressWarnings("unchecked")
     static JaException classifyError(
-            JsonObject container, JsonCodec codec, String diagnosticPrefix, String fallbackMessage) {
-        JsonValue error = container.get("error");
+            Map<String, Object> container,
+            JsonCodec codec,
+            String diagnosticPrefix,
+            String fallbackMessage) {
+        Object error = container.get("error");
         String code = ProviderRequestSupport.optionalString(container, "code");
         String type = ProviderRequestSupport.optionalString(container, "type");
         String message = ProviderRequestSupport.optionalString(container, "message");
-        if (error instanceof JsonObject object) {
+        if (error instanceof Map<?, ?> rawObject) {
+            Map<String, Object> object = (Map<String, Object>) rawObject;
             code = nestedString(object, "code", code);
             type = nestedString(object, "type", type);
             String nestedMessage = ProviderRequestSupport.optionalString(object, "message");
             message = nestedMessage != null
                     ? nestedMessage
                     : (fallbackMessage == null ? codec.toJson(error) : message);
-        } else if (error instanceof JsonString string) {
-            message = string.value();
-        } else if (error != null && !(error instanceof JsonNull)
-                && (fallbackMessage == null || message == null)) {
+        } else if (error instanceof String string) {
+            message = string;
+        } else if (error != null && (fallbackMessage == null || message == null)) {
             message = codec.toJson(error);
         }
         String effectiveMessage = Objects.toString(
@@ -254,7 +254,7 @@ final class OpenAiProviderSupport {
     }
 
     /** Returns an optional string field from {@code object}, keeping {@code fallback} when absent. */
-    private static String nestedString(JsonObject object, String key, String fallback) {
+    private static String nestedString(Map<String, Object> object, String key, String fallback) {
         String nested = ProviderRequestSupport.optionalString(object, key);
         return nested != null ? nested : fallback;
     }
@@ -335,13 +335,13 @@ final class OpenAiProviderSupport {
         }
 
         /** Updates response id and usage from an object carrying optional {@code id}/{@code usage}. */
-        final void readMetadata(JsonObject source, boolean responsesApi) {
+        final void readMetadata(Map<String, Object> source, boolean responsesApi) {
             String id = ProviderRequestSupport.string(source, "id");
             if (id != null) {
                 responseId = id;
                 accumulator.updateResponseId(id);
             }
-            JsonObject usageObject = ProviderRequestSupport.object(source, "usage");
+            Map<String, Object> usageObject = ProviderRequestSupport.object(source, "usage");
             if (usageObject != null) {
                 usage = parseUsage(usageObject, responsesApi);
                 accumulator.updateUsage(usage);

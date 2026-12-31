@@ -5,8 +5,9 @@ import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -44,7 +45,7 @@ public record ToolIntent(
         int callIndex,
         String toolCallId,
         String toolName,
-        JsonObject arguments,
+        Map<String, Object> arguments,
         String toolFingerprint,
         ReplayPolicy replayPolicy,
         String executionKey,
@@ -65,7 +66,7 @@ public record ToolIntent(
         requireNonNegative(callIndex, "callIndex");
         requireNonBlank(toolCallId, "toolCallId");
         requireNonBlank(toolName, "toolName");
-        Objects.requireNonNull(arguments, "arguments");
+        arguments = JsonMaps.copyObject(Objects.requireNonNull(arguments, "arguments"));
         requireNonBlank(toolFingerprint, "toolFingerprint");
         Objects.requireNonNull(replayPolicy, "replayPolicy");
         requireNonBlank(executionKey, "executionKey");

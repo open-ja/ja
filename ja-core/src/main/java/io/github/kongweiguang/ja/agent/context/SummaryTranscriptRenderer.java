@@ -1,13 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.context;
 
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
@@ -19,6 +13,7 @@ import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -288,26 +283,26 @@ public final class SummaryTranscriptRenderer {
     }
 
     /** Renders a domain JSON value as compact JSON without relying on record {@code toString()}. */
-    static String formatJson(JsonValue value) {
+    static String formatJson(Object value) {
         StringBuilder out = new StringBuilder();
         appendJson(out, value);
         return out.toString();
     }
 
-    /** Recursively appends compact JSON representation for any {@link JsonValue} subtype. */
-    private static void appendJson(StringBuilder out, JsonValue value) {
-        if (value == null || value instanceof JsonNull) {
+    /** Recursively appends compact JSON representation for any pure-JDK JSON value. */
+    private static void appendJson(StringBuilder out, Object value) {
+        if (value == null) {
             out.append("null");
-        } else if (value instanceof JsonBoolean bool) {
-            out.append(bool.value());
-        } else if (value instanceof JsonNumber number) {
-            out.append(number.value().toPlainString());
-        } else if (value instanceof JsonString string) {
-            appendJsonString(out, string.value());
-        } else if (value instanceof JsonArray array) {
+        } else if (value instanceof Boolean bool) {
+            out.append(bool);
+        } else if (value instanceof Number number) {
+            out.append(JsonMaps.toBigDecimal(number).toPlainString());
+        } else if (value instanceof String string) {
+            appendJsonString(out, string);
+        } else if (value instanceof List<?> array) {
             out.append('[');
             boolean first = true;
-            for (JsonValue item : array.values()) {
+            for (Object item : array) {
                 if (!first) {
                     out.append(',');
                 }
@@ -315,15 +310,15 @@ public final class SummaryTranscriptRenderer {
                 appendJson(out, item);
             }
             out.append(']');
-        } else if (value instanceof JsonObject object) {
+        } else if (value instanceof Map<?, ?> object) {
             out.append('{');
             boolean first = true;
-            for (var entry : object.fields().entrySet()) {
+            for (Map.Entry<?, ?> entry : object.entrySet()) {
                 if (!first) {
                     out.append(',');
                 }
                 first = false;
-                appendJsonString(out, entry.getKey());
+                appendJsonString(out, String.valueOf(entry.getKey()));
                 out.append(':');
                 appendJson(out, entry.getValue());
             }

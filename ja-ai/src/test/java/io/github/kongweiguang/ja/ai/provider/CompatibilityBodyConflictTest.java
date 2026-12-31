@@ -15,10 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
@@ -182,12 +179,11 @@ class CompatibilityBodyConflictTest {
                 completions(server).withCompatibility(profile));
         streamSucceeded(completionsProvider, request);
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        assertEquals(42, body.getInt("seed"));
-        JsonNumber topP = (JsonNumber) body.get("top_p");
-        assertEquals(0.9, topP.value().doubleValue(), 0.0001);
-        assertEquals("abc", body.getObject("metadata").getString("trace"));
-        assertEquals("test-model", body.getString("model"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        assertEquals(42, JsonMaps.getInt(body, "seed"));
+        assertEquals(0.9, JsonMaps.getDouble(body, "top_p"), 0.0001);
+        assertEquals("abc", JsonMaps.getString(JsonMaps.getObject(body, "metadata"), "trace"));
+        assertEquals("test-model", JsonMaps.getString(body, "model"));
     }
 
     /** Verifies a text extension without the protected format key remains usable on Responses. */
@@ -204,8 +200,8 @@ class CompatibilityBodyConflictTest {
                 responsesProvider,
                 request(responses(server).withCompatibility(profile)));
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        assertEquals("low", body.getObject("text").getString("verbosity"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        assertEquals("low", JsonMaps.getString(JsonMaps.getObject(body, "text"), "verbosity"));
     }
 
     /** Streams a request and asserts the protected-field client error without HTTP traffic. */
@@ -268,14 +264,11 @@ class CompatibilityBodyConflictTest {
     }
 
     /** Provides a representative strict object schema for structured-output request tests. */
-    private static JsonObject objectSchema() {
-        return JsonObject.builder()
-                .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("required", JsonArray.of(new JsonString("title")))
-                .put("additionalProperties", false)
-                .build();
+    private static Map<String, Object> objectSchema() {
+        return JsonMaps.of(
+                "type", "object",
+                "properties", JsonMaps.of("title", JsonMaps.of("type", "string")),
+                "required", List.of("title"),
+                "additionalProperties", false);
     }
 }

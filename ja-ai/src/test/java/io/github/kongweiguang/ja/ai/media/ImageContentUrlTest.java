@@ -17,8 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.http.OkHttpTransport;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
@@ -333,11 +332,12 @@ class ImageContentUrlTest {
 
         await(provider, urlImageRequest(completions(server).withCapabilities(fullCapabilities())));
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        JsonArray blocks = ((JsonObject) body.getArray("messages").get(0)).getArray("content");
-        JsonObject image = (JsonObject) blocks.get(1);
-        assertEquals("image_url", image.getString("type"));
-        assertEquals(VALID_URL, image.getObject("image_url").getString("url"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        List<Object> blocks = JsonMaps.getList(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(body, "messages"), 0), "content");
+        Map<String, Object> image = ProviderRequestSupport.objectAt(blocks, 1);
+        assertEquals("image_url", JsonMaps.getString(image, "type"));
+        assertEquals(VALID_URL, JsonMaps.getString(JsonMaps.getObject(image, "image_url"), "url"));
     }
 
     /** Verifies OpenAI Responses emits remote image URLs as input_image strings. */
@@ -352,11 +352,12 @@ class ImageContentUrlTest {
 
         await(provider, urlImageRequest(responses(server).withCapabilities(fullCapabilities())));
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        JsonArray blocks = ((JsonObject) body.getArray("input").get(0)).getArray("content");
-        JsonObject image = (JsonObject) blocks.get(1);
-        assertEquals("input_image", image.getString("type"));
-        assertEquals(VALID_URL, image.getString("image_url"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        List<Object> blocks = JsonMaps.getList(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(body, "input"), 0), "content");
+        Map<String, Object> image = ProviderRequestSupport.objectAt(blocks, 1);
+        assertEquals("input_image", JsonMaps.getString(image, "type"));
+        assertEquals(VALID_URL, JsonMaps.getString(image, "image_url"));
     }
 
     /** Verifies Anthropic Messages emits URL source objects without media_type or data fields. */
@@ -375,13 +376,14 @@ class ImageContentUrlTest {
 
         await(provider, urlImageRequest(anthropic(server).withCapabilities(fullCapabilities())));
 
-        JsonObject body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
-        JsonArray blocks = ((JsonObject) body.getArray("messages").get(0)).getArray("content");
-        JsonObject image = (JsonObject) blocks.get(1);
-        assertEquals("image", image.getString("type"));
-        JsonObject source = image.getObject("source");
-        assertEquals("url", source.getString("type"));
-        assertEquals(VALID_URL, source.getString("url"));
+        Map<String, Object> body = CODEC.parseObject(takeRequest(server).getBody().readUtf8());
+        List<Object> blocks = JsonMaps.getList(
+                ProviderRequestSupport.objectAt(JsonMaps.getList(body, "messages"), 0), "content");
+        Map<String, Object> image = ProviderRequestSupport.objectAt(blocks, 1);
+        assertEquals("image", JsonMaps.getString(image, "type"));
+        Map<String, Object> source = JsonMaps.getObject(image, "source");
+        assertEquals("url", JsonMaps.getString(source, "type"));
+        assertEquals(VALID_URL, JsonMaps.getString(source, "url"));
         assertFalse(source.containsKey("media_type"));
         assertFalse(source.containsKey("data"));
     }

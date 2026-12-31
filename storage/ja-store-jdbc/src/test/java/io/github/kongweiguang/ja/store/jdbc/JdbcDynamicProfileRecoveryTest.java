@@ -41,7 +41,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -95,7 +95,7 @@ class JdbcDynamicProfileRecoveryTest {
                 .toolScope(AccessScope.only(Set.of("jdbc_approval")))
                 .build());
         RecordingProvider firstProvider = new RecordingProvider()
-                .enqueueToolCall("jdbc-call", "jdbc_approval", JsonObject.empty());
+                .enqueueToolCall("jdbc-call", "jdbc_approval", JsonMaps.empty());
         SessionKey key = new SessionKey("tenant", "user", "jdbc-restart");
         String runId;
         try (AgentRuntime runtime = runtime(
@@ -138,7 +138,7 @@ class JdbcDynamicProfileRecoveryTest {
                 .toolScope(AccessScope.only(Set.of("jdbc_delete_tool")))
                 .build());
         RecordingProvider firstProvider = new RecordingProvider()
-                .enqueueToolCall("jdbc-delete-call", "jdbc_delete_tool", JsonObject.empty())
+                .enqueueToolCall("jdbc-delete-call", "jdbc_delete_tool", JsonMaps.empty())
                 .enqueueText("must-not-run");
         SessionKey key = new SessionKey("tenant", "user", "jdbc-delete");
         String runId;
@@ -259,7 +259,7 @@ class JdbcDynamicProfileRecoveryTest {
 
     private static AgentTool approvalTool(String name, AtomicInteger executions) {
         ToolDefinition definition = new ToolDefinition(
-                name, "approval test tool", JsonObject.builder().put("type", "object").build());
+                name, "approval test tool", JsonMaps.builder().put("type", "object").build());
         ToolFlags flags = ToolFlags.builder()
                 .readOnly(false)
                 .concurrencySafe(false)
@@ -280,7 +280,7 @@ class JdbcDynamicProfileRecoveryTest {
             @Override
             public CompletableFuture<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 executions.incrementAndGet();
@@ -340,7 +340,7 @@ class JdbcDynamicProfileRecoveryTest {
             return this;
         }
 
-        private RecordingProvider enqueueToolCall(String id, String name, JsonObject arguments) {
+        private RecordingProvider enqueueToolCall(String id, String name, Map<String, Object> arguments) {
             scripts.add(new MockModelProvider().enqueueToolCall(id, name, arguments));
             return this;
         }

@@ -10,11 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
@@ -42,46 +38,29 @@ class StructuredOutputSchemaSubsetTest {
     /** Verifies closed nested objects, arrays, enums, and local refs are accepted. */
     @Test
     void acceptsClosedNestedObjectsArraysEnumsAndLocalRefs() {
-        JsonObject itemDefinition = closedWithRequired(
-                JsonObject.builder()
-                        .put("name", stringType())
-                        .build(),
-                JsonArray.of(new JsonString("name")));
-        JsonObject schema = JsonObject.builder()
+        Map<String, Object> itemDefinition = closedWithRequired(
+                JsonMaps.of("name", stringType()),
+                List.of("name"));
+        Map<String, Object> schema = JsonMaps.builder()
                 .put("$schema", "https://json-schema.org/draft/2020-12/schema")
                 .put("type", "object")
-                .put("$defs", JsonObject.builder().put("item", itemDefinition).build())
-                .put("properties", JsonObject.builder()
+                .put("$defs", JsonMaps.of("item", itemDefinition))
+                .put("properties", JsonMaps.builder()
                         .put("child", closedWithRequired(
-                                JsonObject.builder()
-                                        .put("flag", JsonObject.builder().put("type", "boolean").build())
-                                        .build(),
-                                JsonArray.of(new JsonString("flag"))))
-                        .put("items", JsonObject.builder()
+                                JsonMaps.of("flag", JsonMaps.of("type", "boolean")),
+                                List.of("flag")))
+                        .put("items", JsonMaps.builder()
                                 .put("type", "array")
-                                .put("items", JsonObject.builder()
-                                        .put("$ref", "#/$defs/item")
-                                        .build())
+                                .put("items", JsonMaps.of("$ref", "#/$defs/item"))
                                 .build())
-                        .put("status", JsonObject.builder()
+                        .put("status", JsonMaps.builder()
                                 .put("type", "string")
-                                .put("enum", JsonArray.of(
-                                        new JsonString("open"), new JsonString("closed")))
+                                .put("enum", List.of("open", "closed"))
                                 .build())
-                        .put("direct", JsonObject.builder()
-                                .put("$ref", "#/$defs/item")
-                                .build())
-                        .put("nullable", JsonObject.builder()
-                                .put("type", JsonArray.of(
-                                        new JsonString("string"), new JsonString("null")))
-                                .build())
+                        .put("direct", JsonMaps.of("$ref", "#/$defs/item"))
+                        .put("nullable", JsonMaps.of("type", List.of("string", "null")))
                         .build())
-                .put("required", JsonArray.of(
-                        new JsonString("child"),
-                        new JsonString("items"),
-                        new JsonString("status"),
-                        new JsonString("direct"),
-                        new JsonString("nullable")))
+                .put("required", List.of("child", "items", "status", "direct", "nullable"))
                 .put("additionalProperties", false)
                 .build();
 
@@ -94,50 +73,46 @@ class StructuredOutputSchemaSubsetTest {
     /** Verifies closed object requirements apply to root and nested objects. */
     @Test
     void rejectsRootAndNestedClosedObjectViolations() {
-        JsonObject missingAdditional = JsonObject.builder()
+        Map<String, Object> missingAdditional = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder().put("title", stringType()).build())
+                .put("properties", JsonMaps.of("title", stringType()))
                 .build();
         assertTrue(subsetValidator.validate(missingAdditional).stream()
                 .anyMatch(message -> message.contains("$.additionalProperties")));
 
-        JsonObject openRoot = JsonObject.builder()
+        Map<String, Object> openRoot = JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder().put("title", stringType()).build())
+                .put("properties", JsonMaps.of("title", stringType()))
                 .put("additionalProperties", true)
                 .build();
         assertFalse(subsetValidator.validate(openRoot).isEmpty());
 
-        JsonObject nonObjectRoot = JsonObject.builder()
+        Map<String, Object> nonObjectRoot = JsonMaps.builder()
                 .put("type", "string")
-                .put("properties", JsonObject.builder().put("title", stringType()).build())
+                .put("properties", JsonMaps.of("title", stringType()))
                 .build();
         assertTrue(subsetValidator.validate(nonObjectRoot).stream()
                 .anyMatch(message -> message.contains("root schema type must be object")));
 
-        JsonObject missingProperties = JsonObject.builder()
-                .put("type", "object")
-                .put("additionalProperties", false)
-                .build();
+        Map<String, Object> missingProperties = JsonMaps.of(
+                "type", "object",
+                "additionalProperties", false);
         assertTrue(subsetValidator.validate(missingProperties).stream()
                 .anyMatch(message -> message.contains("$.properties: root schema must define properties")));
 
-        JsonObject nestedOpen = closed(JsonObject.builder()
-                .put("child", JsonObject.builder().put("type", "object").build())
-                .build());
+        Map<String, Object> nestedOpen = closed(JsonMaps.of("child", JsonMaps.of("type", "object")));
         List<String> nestedViolations = subsetValidator.validate(nestedOpen);
         assertTrue(nestedViolations.stream()
                 .anyMatch(message -> message.contains("$.properties.child.additionalProperties")));
         assertTrue(nestedViolations.stream()
                 .anyMatch(message -> message.contains("$.properties.child.properties")));
 
-        JsonObject mapLikeChild = closed(JsonObject.builder()
-                .put("child", JsonObject.builder()
+        Map<String, Object> mapLikeChild = closed(JsonMaps.of(
+                "child", JsonMaps.builder()
                         .put("type", "object")
-                        .put("properties", JsonObject.builder().build())
+                        .put("properties", Map.of())
                         .put("additionalProperties", stringType())
-                        .build())
-                .build());
+                        .build()));
         assertTrue(subsetValidator.validate(mapLikeChild).stream()
                 .anyMatch(message -> message.contains("$.properties.child.additionalProperties")));
     }
@@ -155,11 +130,10 @@ class StructuredOutputSchemaSubsetTest {
                 "discriminator",
                 "prefixItems");
         for (String keyword : keywords) {
-            JsonObject.Builder builder = JsonObject.builder();
-            closed(JsonObject.builder().put("title", stringType()).build())
-                    .fields()
+            JsonMaps.Builder builder = JsonMaps.builder();
+            closed(JsonMaps.of("title", stringType()))
                     .forEach(builder::put);
-            builder.put(keyword, JsonObject.builder().build());
+            builder.put(keyword, Map.of());
             List<String> violations = subsetValidator.validate(builder.build());
             assertTrue(
                     violations.stream().anyMatch(message -> message.contains("." + keyword)),
@@ -170,60 +144,39 @@ class StructuredOutputSchemaSubsetTest {
     /** Verifies array items, required declarations, enum values, and type names are checked. */
     @Test
     void validatesArraysRequiredEnumsAndTypes() {
-        JsonObject missingItems = closed(JsonObject.builder()
-                .put("list", JsonObject.builder().put("type", "array").build())
-                .build());
+        Map<String, Object> missingItems = closed(JsonMaps.of("list", JsonMaps.of("type", "array")));
         assertTrue(subsetValidator.validate(missingItems).stream()
                 .anyMatch(message -> message.contains("$.properties.list.items")));
 
-        JsonObject tupleItems = closed(JsonObject.builder()
-                .put("list", JsonObject.builder()
-                        .put("type", "array")
-                        .put("items", JsonArray.of(stringType()))
-                        .build())
-                .build());
+        Map<String, Object> tupleItems = closed(JsonMaps.of(
+                "list", JsonMaps.of("type", "array", "items", List.of(stringType()))));
         assertTrue(subsetValidator.validate(tupleItems).stream()
                 .anyMatch(message -> message.contains("items must be a single schema object")));
 
-        JsonObject badRequired = closedWithRequired(JsonObject.builder()
-                .put("title", stringType())
-                .build(), new JsonString("title"));
+        Map<String, Object> badRequired = closedWithRequired(
+                JsonMaps.of("title", stringType()), "title");
         assertTrue(subsetValidator.validate(badRequired).stream()
                 .anyMatch(message -> message.contains(".required: must be an array")));
 
-        JsonObject duplicateRequired = closedWithRequired(JsonObject.builder()
-                .put("title", stringType())
-                .build(), JsonArray.of(
-                new JsonString("title"),
-                new JsonString("title"),
-                new JsonString("missing")));
+        Map<String, Object> duplicateRequired = closedWithRequired(
+                JsonMaps.of("title", stringType()), List.of("title", "title", "missing"));
         List<String> requiredViolations = subsetValidator.validate(duplicateRequired);
         assertTrue(requiredViolations.stream()
                 .anyMatch(message -> message.contains("duplicate property name 'title'")));
         assertTrue(requiredViolations.stream()
                 .anyMatch(message -> message.contains("required property 'missing'")));
 
-        JsonObject emptyEnum = closed(JsonObject.builder()
-                .put("status", JsonObject.builder()
-                        .put("type", "string")
-                        .put("enum", JsonArray.of())
-                        .build())
-                .build());
+        Map<String, Object> emptyEnum = closed(JsonMaps.of(
+                "status", JsonMaps.of("type", "string", "enum", List.of())));
         assertTrue(subsetValidator.validate(emptyEnum).stream()
                 .anyMatch(message -> message.contains(".enum: enum must be a non-empty array")));
 
-        JsonObject complexEnum = closed(JsonObject.builder()
-                .put("status", JsonObject.builder()
-                        .put("type", "string")
-                        .put("enum", JsonArray.of(JsonObject.builder().build()))
-                        .build())
-                .build());
+        Map<String, Object> complexEnum = closed(JsonMaps.of(
+                "status", JsonMaps.of("type", "string", "enum", List.of(Map.of()))));
         assertTrue(subsetValidator.validate(complexEnum).stream()
                 .anyMatch(message -> message.contains("enum entries must be primitive values")));
 
-        JsonObject unknownType = closed(JsonObject.builder()
-                .put("date", JsonObject.builder().put("type", "date").build())
-                .build());
+        Map<String, Object> unknownType = closed(JsonMaps.of("date", JsonMaps.of("type", "date")));
         assertTrue(subsetValidator.validate(unknownType).stream()
                 .anyMatch(message -> message.contains("unsupported JSON Schema type 'date'")));
     }
@@ -231,49 +184,31 @@ class StructuredOutputSchemaSubsetTest {
     /** Verifies external refs and missing local targets are incompatibilities while local refs pass. */
     @Test
     void rejectsExternalRefsAndMissingLocalTargets() {
-        JsonObject externalRef = closed(JsonObject.builder()
-                .put("item", JsonObject.builder()
-                        .put("$ref", "https://evil.example/schema.json")
-                        .build())
-                .build());
+        Map<String, Object> externalRef = closed(
+                JsonMaps.of("item", JsonMaps.of("$ref", "https://evil.example/schema.json")));
         assertTrue(subsetValidator.validate(externalRef).stream()
                 .anyMatch(message -> message.contains("external or non-local $ref")));
 
-        JsonObject relativeRef = closed(JsonObject.builder()
-                .put("item", JsonObject.builder()
-                        .put("$ref", "other.json#/$defs/item")
-                        .build())
-                .build());
+        Map<String, Object> relativeRef = closed(
+                JsonMaps.of("item", JsonMaps.of("$ref", "other.json#/$defs/item")));
         assertTrue(subsetValidator.validate(relativeRef).stream()
                 .anyMatch(message -> message.contains("external or non-local $ref")));
 
-        JsonObject missingTarget = closed(JsonObject.builder()
-                .put("item", JsonObject.builder()
-                        .put("$ref", "#/$defs/missing")
-                        .build())
-                .build());
+        Map<String, Object> missingTarget = closed(
+                JsonMaps.of("item", JsonMaps.of("$ref", "#/$defs/missing")));
         assertTrue(subsetValidator.validate(missingTarget).stream()
                 .anyMatch(message -> message.contains("local $ref target was not found")));
 
-        JsonObject nonStringRef = closed(JsonObject.builder()
-                .put("item", JsonObject.builder()
-                        .put("$ref", new JsonNumber(42))
-                        .build())
-                .build());
+        Map<String, Object> nonStringRef = closed(
+                JsonMaps.of("item", JsonMaps.of("$ref", 42)));
         assertTrue(subsetValidator.validate(nonStringRef).stream()
                 .anyMatch(message -> message.contains("$ref must be a string")));
 
-        JsonObject localRef = JsonObject.builder()
+        Map<String, Object> localRef = JsonMaps.builder()
                 .put("type", "object")
-                .put("$defs", JsonObject.builder()
-                        .put("item", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("properties", JsonObject.builder()
-                        .put("item", JsonObject.builder()
-                                .put("$ref", "#/$defs/item")
-                                .build())
-                        .build())
-                .put("required", JsonArray.of(new JsonString("item")))
+                .put("$defs", JsonMaps.of("item", JsonMaps.of("type", "string")))
+                .put("properties", JsonMaps.of("item", JsonMaps.of("$ref", "#/$defs/item")))
+                .put("required", List.of("item"))
                 .put("additionalProperties", false)
                 .build();
         assertTrue(subsetValidator.validate(localRef).isEmpty());
@@ -394,9 +329,7 @@ class StructuredOutputSchemaSubsetTest {
                 OutputContracts.forRecord("structured.report", StructuredReport.class);
         OutputContract<MapReport> mapContract =
                 OutputContracts.forRecord("map.report", MapReport.class);
-        ToolDefinition search = new ToolDefinition("search", "Search", closed(JsonObject.builder()
-                .put("query", stringType())
-                .build()));
+        ToolDefinition search = new ToolDefinition("search", "Search", closed(JsonMaps.of("query", stringType())));
         CompletionRequest request = CompletionRequest.builder()
                 .model(ModelRef.mock("mock-model"))
                 .addMessage(UserMessage.text("find report"))
@@ -422,8 +355,8 @@ class StructuredOutputSchemaSubsetTest {
     }
 
     /** Builds a closed object schema around the supplied properties. */
-    private static JsonObject closed(JsonObject properties) {
-        return JsonObject.builder()
+    private static Map<String, Object> closed(Map<String, Object> properties) {
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
                 .put("additionalProperties", false)
@@ -431,8 +364,8 @@ class StructuredOutputSchemaSubsetTest {
     }
 
     /** Builds a closed object schema with an explicit required value fixture. */
-    private static JsonObject closedWithRequired(JsonObject properties, JsonValue required) {
-        return JsonObject.builder()
+    private static Map<String, Object> closedWithRequired(Map<String, Object> properties, Object required) {
+        return JsonMaps.builder()
                 .put("type", "object")
                 .put("properties", properties)
                 .put("required", required)
@@ -441,8 +374,8 @@ class StructuredOutputSchemaSubsetTest {
     }
 
     /** Returns a minimal string type schema. */
-    private static JsonObject stringType() {
-        return JsonObject.builder().put("type", "string").build();
+    private static Map<String, Object> stringType() {
+        return JsonMaps.of("type", "string");
     }
 
     /** Priority enum used to exercise inline generated enums. */

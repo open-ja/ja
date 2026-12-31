@@ -18,7 +18,7 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
@@ -32,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -63,24 +64,24 @@ class Wave1AProtocolRegressionTest {
         all.addAll(emit(session, new AssistantMessageEvent.ToolCallDelta(0, "{\"a\":1}", partial), 3));
         all.addAll(emit(session, new AssistantMessageEvent.ToolCallDelta(1, "{\"b\":2}", partial), 4));
         all.addAll(emit(session, new AssistantMessageEvent.ToolCallEnd(
-                0, new ToolCall("call_a", "tool_a", JsonObject.builder().put("a", 1).build(), null), partial), 5));
+                0, new ToolCall("call_a", "tool_a", JsonMaps.of("a", 1), null), partial), 5));
         all.addAll(emit(session, new AssistantMessageEvent.ToolCallEnd(
-                1, new ToolCall("call_b", "tool_b", JsonObject.builder().put("b", 2).build(), null), partial), 6));
+                1, new ToolCall("call_b", "tool_b", JsonMaps.of("b", 2), null), partial), 6));
 
         List<String> startedIds = new ArrayList<>();
         List<String> deltas = new ArrayList<>();
         for (WireFrame frame : all) {
             if ("content_block_start".equals(frame.event())) {
-                JsonObject obj = CODEC.parseObject(frame.data());
-                JsonObject block = obj.getObject("content_block");
-                if (block != null && "tool_use".equals(block.getString("type"))) {
-                    startedIds.add(block.getString("id"));
+                Map<String, Object> obj = CODEC.parseObject(frame.data());
+                Map<String, Object> block = JsonMaps.getObject(obj, "content_block");
+                if (block != null && "tool_use".equals(JsonMaps.getString(block, "type"))) {
+                    startedIds.add(JsonMaps.getString(block, "id"));
                 }
             } else if ("content_block_delta".equals(frame.event())) {
-                JsonObject obj = CODEC.parseObject(frame.data());
-                JsonObject delta = obj.getObject("delta");
-                if (delta != null && "input_json_delta".equals(delta.getString("type"))) {
-                    deltas.add(delta.getString("partial_json"));
+                Map<String, Object> obj = CODEC.parseObject(frame.data());
+                Map<String, Object> delta = JsonMaps.getObject(obj, "delta");
+                if (delta != null && "input_json_delta".equals(JsonMaps.getString(delta, "type"))) {
+                    deltas.add(JsonMaps.getString(delta, "partial_json"));
                 }
             }
         }
@@ -105,7 +106,7 @@ class Wave1AProtocolRegressionTest {
             all.addAll(emit(session, new AssistantMessageEvent.ToolCallStart(0, "", "", partial), 1));
             all.addAll(emit(session, new AssistantMessageEvent.ToolCallDelta(0, "{\"x\":9}", partial), 2));
             all.addAll(emit(session, new AssistantMessageEvent.ToolCallEnd(
-                    0, new ToolCall("real_1", "lookup", JsonObject.builder().put("x", 9).build(), null), partial), 3));
+                    0, new ToolCall("real_1", "lookup", JsonMaps.of("x", 9), null), partial), 3));
             String joined = all.stream().map(WireFrame::data).reduce("", String::concat);
             assertTrue(joined.contains("real_1"), "Missing real_1 for " + adapter.protocolId());
             assertFalse(joined.contains("\"id\":\"\""), "Found blank id in " + adapter.protocolId());
@@ -166,10 +167,10 @@ class Wave1AProtocolRegressionTest {
                 1L,
                 "model.call_ended",
                 null,
-                JsonObject.builder().put("stopReason", "stop_sequence").build(),
+                JsonMaps.of("stopReason", "stop_sequence"),
                 T0);
         JournalEvent completed = new JournalEvent(
-                RUN_KEY, 2L, "run.completed", null, JsonObject.empty(), T0);
+                RUN_KEY, 2L, "run.completed", null, JsonMaps.empty(), T0);
 
         List<WireFrame> frames = new ArrayList<>();
         frames.addAll(session.onReplayedJournal(callEnded, 1L));
@@ -178,9 +179,9 @@ class Wave1AProtocolRegressionTest {
         String stopReason = null;
         for (WireFrame frame : frames) {
             if ("message_delta".equals(frame.event())) {
-                JsonObject delta = CODEC.parseObject(frame.data()).getObject("delta");
+                Map<String, Object> delta = JsonMaps.getObject(CODEC.parseObject(frame.data()), "delta");
                 if (delta != null) {
-                    stopReason = delta.getString("stop_reason");
+                    stopReason = JsonMaps.getString(delta, "stop_reason");
                 }
             }
         }

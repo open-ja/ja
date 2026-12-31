@@ -39,9 +39,8 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
@@ -116,21 +115,21 @@ class AiSdkProtocolAdapterTest {
                 null,
                 "completed");
 
-        JsonObject response = CODEC.parseObject(
+        Map<String, Object> response = CODEC.parseObject(
                 adapter.encodeResponse(result, ProtocolResponseOptions.defaults()));
-        assertEquals("msg_run-7", response.getString("messageId"));
-        assertEquals("stop", response.getString("finishReason"));
-        JsonArray parts = response.getArray("parts");
+        assertEquals("msg_run-7", JsonMaps.getString(response, "messageId"));
+        assertEquals("stop", JsonMaps.getString(response, "finishReason"));
+        List<Object> parts = JsonMaps.getList(response, "parts");
         assertEquals(2, parts.size());
-        assertEquals("reasoning", ((JsonObject) parts.get(0)).getString("type"));
-        assertEquals("text", ((JsonObject) parts.get(1)).getString("type"));
-        assertEquals(20, response.getObject("metadata").getObject("usage").getInt("totalTokens"));
+        assertEquals("reasoning", JsonMaps.getString(asMap(parts.get(0)), "type"));
+        assertEquals("text", JsonMaps.getString(asMap(parts.get(1)), "type"));
+        assertEquals(20, JsonMaps.getInt(JsonMaps.getObject(JsonMaps.getObject(response, "metadata"), "usage"), "totalTokens"));
 
-        JsonObject errorObj = CODEC.parseObject(
+        Map<String, Object> errorObj = CODEC.parseObject(
                 adapter.encodeError(JaException.unauthorized("Bad token sk-live-secret")));
-        assertEquals("error", errorObj.getString("type"));
-        assertNotNull(errorObj.getString("errorText"));
-        assertFalse(errorObj.getString("errorText").contains("sk-live-secret"));
+        assertEquals("error", JsonMaps.getString(errorObj, "type"));
+        assertNotNull(JsonMaps.getString(errorObj, "errorText"));
+        assertFalse(JsonMaps.getString(errorObj, "errorText").contains("sk-live-secret"));
         assertFalse(errorObj.containsKey("error"));
     }
 
@@ -206,7 +205,7 @@ class AiSdkProtocolAdapterTest {
                 live(seq++, new AgentEvent.MessageDelta(RUN_KEY, "a1",
                         new AssistantMessageEvent.ThinkingDelta(0, "Checking order", emptyAssistant(StopReason.TOOL_USE)))),
                 1L));
-        JsonObject toolArgs = JsonObject.builder().put("orderId", "ORD-1").build();
+        Map<String, Object> toolArgs = JsonMaps.of("orderId", "ORD-1");
         ToolCall call = ToolCall.of("tc-1", "lookup_order", toolArgs);
         allFrames.addAll(session.onLiveEvent(
                 live(seq++, new AgentEvent.MessageDelta(RUN_KEY, "a1",
@@ -244,8 +243,8 @@ class AiSdkProtocolAdapterTest {
         assertEquals(WireFrame.Kind.RAW_DATA, allFrames.getLast().kind());
         assertEquals("[DONE]", allFrames.getLast().data());
 
-        List<JsonObject> parts = parseDataFrames(allFrames.subList(0, allFrames.size() - 1));
-        List<String> types = parts.stream().map(p -> p.getString("type")).toList();
+        List<Map<String, Object>> parts = parseDataFrames(allFrames.subList(0, allFrames.size() - 1));
+        List<String> types = parts.stream().map(p -> JsonMaps.getString(p, "type")).toList();
         assertEquals(List.of(
                 "start",
                 "start-step",
@@ -264,15 +263,15 @@ class AiSdkProtocolAdapterTest {
                 "finish-step",
                 "finish"), types);
 
-        assertEquals("msg_run-7", parts.get(0).getString("messageId"));
-        assertEquals("rsn_0_1", parts.get(2).getString("id"));
-        assertEquals("{\"orderId\":\"ORD-1\"}", parts.get(6).getString("inputTextDelta"));
-        assertInstanceOf(JsonObject.class, parts.get(7).get("input"));
-        assertEquals("ORD-1", parts.get(7).getObject("input").getString("orderId"));
-        assertEquals("Shipped", parts.get(8).getString("output"));
-        assertEquals("txt_1_1", parts.get(11).getString("id"));
-        assertEquals("stop", parts.get(15).getString("finishReason"));
-        assertEquals(30, parts.get(15).getObject("messageMetadata").getObject("usage").getInt("totalTokens"));
+        assertEquals("msg_run-7", JsonMaps.getString(parts.get(0), "messageId"));
+        assertEquals("rsn_0_1", JsonMaps.getString(parts.get(2), "id"));
+        assertEquals("{\"orderId\":\"ORD-1\"}", JsonMaps.getString(parts.get(6), "inputTextDelta"));
+        assertInstanceOf(Map.class, parts.get(7).get("input"));
+        assertEquals("ORD-1", JsonMaps.getString(JsonMaps.getObject(parts.get(7), "input"), "orderId"));
+        assertEquals("Shipped", JsonMaps.getString(parts.get(8), "output"));
+        assertEquals("txt_1_1", JsonMaps.getString(parts.get(11), "id"));
+        assertEquals("stop", JsonMaps.getString(parts.get(15), "finishReason"));
+        assertEquals(30, JsonMaps.getInt(JsonMaps.getObject(JsonMaps.getObject(parts.get(15), "messageMetadata"), "usage"), "totalTokens"));
     }
 
     @Test
@@ -292,8 +291,8 @@ class AiSdkProtocolAdapterTest {
                         RUN_KEY, "tc-orphan-err", "fail_tool", "exec-2", ToolResult.error("failed sk-secret-abc"))),
                 2L));
 
-        List<JsonObject> parts = parseDataFrames(frames);
-        List<String> types = parts.stream().map(p -> p.getString("type")).toList();
+        List<Map<String, Object>> parts = parseDataFrames(frames);
+        List<String> types = parts.stream().map(p -> JsonMaps.getString(p, "type")).toList();
         assertEquals(List.of(
                 "start",
                 "tool-input-start",
@@ -302,9 +301,9 @@ class AiSdkProtocolAdapterTest {
                 "tool-input-start",
                 "tool-input-available",
                 "tool-output-error"), types);
-        assertEquals(JsonObject.empty(), parts.get(2).getObject("input"));
-        assertEquals("ok", parts.get(3).getString("output"));
-        assertFalse(parts.get(6).getString("errorText").contains("sk-secret-abc"));
+        assertEquals(JsonMaps.empty(), JsonMaps.getObject(parts.get(2), "input"));
+        assertEquals("ok", JsonMaps.getString(parts.get(3), "output"));
+        assertFalse(JsonMaps.getString(parts.get(6), "errorText").contains("sk-secret-abc"));
     }
 
     @Test
@@ -321,11 +320,11 @@ class AiSdkProtocolAdapterTest {
                 List.of(
                         new SuspensionItem(
                                 "item-a", 0, "intent-a",
-                                new ApprovalRequest("tc-del", "delete_file", JsonObject.empty(), "Confirm"),
+                                new ApprovalRequest("tc-del", "delete_file", JsonMaps.empty(), "Confirm"),
                                 null, ItemState.PENDING, null, null, null, null),
                         new SuspensionItem(
                                 "item-b", 1, null,
-                                new InputRequest("Reason", "Provide note", JsonObject.builder().put("type", "object").build()),
+                                new InputRequest("Reason", "Provide note", JsonMaps.of("type", "object")),
                                 null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(),
                 null);
@@ -340,18 +339,18 @@ class AiSdkProtocolAdapterTest {
         assertEquals(WireFrame.Kind.RAW_DATA, frames.getLast().kind());
         assertEquals("[DONE]", frames.getLast().data());
 
-        List<JsonObject> parts = parseDataFrames(frames.subList(0, frames.size() - 1));
+        List<Map<String, Object>> parts = parseDataFrames(frames.subList(0, frames.size() - 1));
         assertEquals(List.of(
                 "start",
                 "start-step",
                 "tool-approval-request",
                 "data-ja-suspension",
                 "finish-step",
-                "finish"), parts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("batch-3:item-a", parts.get(2).getString("approvalId"));
-        assertEquals("tc-del", parts.get(2).getString("toolCallId"));
-        assertEquals("USER_INPUT", parts.get(3).getObject("data").getString("kind"));
-        assertEquals("tool-calls", parts.get(5).getString("finishReason"));
+                "finish"), parts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("batch-3:item-a", JsonMaps.getString(parts.get(2), "approvalId"));
+        assertEquals("tc-del", JsonMaps.getString(parts.get(2), "toolCallId"));
+        assertEquals("USER_INPUT", JsonMaps.getString(JsonMaps.getObject(parts.get(3), "data"), "kind"));
+        assertEquals("tool-calls", JsonMaps.getString(parts.get(5), "finishReason"));
     }
 
     @Test
@@ -374,7 +373,7 @@ class AiSdkProtocolAdapterTest {
 
         assertEquals(WireFrame.Kind.RAW_DATA, frames.getLast().kind());
         assertEquals("[DONE]", frames.getLast().data());
-        List<JsonObject> parts = parseDataFrames(frames.subList(0, frames.size() - 1));
+        List<Map<String, Object>> parts = parseDataFrames(frames.subList(0, frames.size() - 1));
         assertEquals(List.of(
                 "start",
                 "start-step",
@@ -382,8 +381,8 @@ class AiSdkProtocolAdapterTest {
                 "text-delta",
                 "text-end",
                 "finish-step",
-                "abort"), parts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("User stopped", parts.getLast().getString("reason"));
+                "abort"), parts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("User stopped", JsonMaps.getString(parts.getLast(), "reason"));
     }
 
     @Test
@@ -404,7 +403,7 @@ class AiSdkProtocolAdapterTest {
 
         assertEquals(WireFrame.Kind.RAW_DATA, frames.getLast().kind());
         assertEquals("[DONE]", frames.getLast().data());
-        List<JsonObject> parts = parseDataFrames(frames.subList(0, frames.size() - 1));
+        List<Map<String, Object>> parts = parseDataFrames(frames.subList(0, frames.size() - 1));
         assertEquals(List.of(
                 "start",
                 "start-step",
@@ -413,9 +412,9 @@ class AiSdkProtocolAdapterTest {
                 "reasoning-end",
                 "finish-step",
                 "error",
-                "finish"), parts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("Upstream failed", parts.get(6).getString("errorText"));
-        assertEquals("error", parts.get(7).getString("finishReason"));
+                "finish"), parts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("Upstream failed", JsonMaps.getString(parts.get(6), "errorText"));
+        assertEquals("error", JsonMaps.getString(parts.get(7), "finishReason"));
     }
 
     @Test
@@ -439,12 +438,12 @@ class AiSdkProtocolAdapterTest {
                         new AssistantMessageEvent.TextDelta(0, "draft 2", emptyAssistant(StopReason.STOP)))),
                 2L));
 
-        List<JsonObject> parts = parseDataFrames(frames);
-        List<JsonObject> textStarts = parts.stream()
-                .filter(p -> "text-start".equals(p.getString("type")))
+        List<Map<String, Object>> parts = parseDataFrames(frames);
+        List<Map<String, Object>> textStarts = parts.stream()
+                .filter(p -> "text-start".equals(JsonMaps.getString(p, "type")))
                 .toList();
         assertEquals(2, textStarts.size());
-        assertNotEquals(textStarts.get(0).getString("id"), textStarts.get(1).getString("id"));
+        assertNotEquals(JsonMaps.getString(textStarts.get(0), "id"), JsonMaps.getString(textStarts.get(1), "id"));
     }
 
     @Test
@@ -494,10 +493,10 @@ class AiSdkProtocolAdapterTest {
                 1L));
         resetFrames.addAll(resetSession.onLiveEvent(
                 live(1L, new AgentEvent.DraftReset(RUN_KEY, "a1", "a2", "retry")), 2L));
-        List<JsonObject> resetParts = parseDataFrames(resetFrames);
+        List<Map<String, Object>> resetParts = parseDataFrames(resetFrames);
         assertEquals(List.of("start", "tool-input-start", "tool-input-error"),
-                resetParts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("Draft reset; retrying model turn", resetParts.get(2).getString("errorText"));
+                resetParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("Draft reset; retrying model turn", JsonMaps.getString(resetParts.get(2), "errorText"));
 
         // 5. Journal replay hydration via WireHistoryLookup (message.end + run.suspended with SuspensionBatch).
         AssistantMessage persisted = new AssistantMessage(
@@ -507,7 +506,7 @@ class AiSdkProtocolAdapterTest {
         SuspensionBatch openBatch = new SuspensionBatch(
                 "b-sdk", RUN_KEY, 1L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-1", 0, "int-1",
-                        new ApprovalRequest("tc-del", "delete", JsonObject.empty(), "Approve"),
+                        new ApprovalRequest("tc-del", "delete", JsonMaps.empty(), "Approve"),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         WireHistoryLookup lookup = new WireHistoryLookup() {
@@ -530,18 +529,18 @@ class AiSdkProtocolAdapterTest {
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START, Map.of(), lookup));
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replaySession.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 1L, "message.end", "entry-sdk", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(RUN_KEY, 1L, "message.end", "entry-sdk", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replaySession.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 2L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-sdk").build(), Instant.now()), 1L));
+                        JsonMaps.of("batchId", "b-sdk"), Instant.now()), 1L));
         assertEquals("[DONE]", replayed.getLast().data());
-        List<JsonObject> replayParts = parseDataFrames(replayed.subList(0, replayed.size() - 1));
-        assertTrue(replayParts.stream().anyMatch(p -> "text-delta".equals(p.getString("type"))
-                && "Hydrated AI SDK text".equals(p.getString("delta"))));
-        assertTrue(replayParts.stream().anyMatch(p -> "tool-approval-request".equals(p.getString("type"))
-                && "b-sdk:it-1".equals(p.getString("approvalId"))));
-        assertEquals("finish", replayParts.getLast().getString("type"));
-        assertEquals("tool-calls", replayParts.getLast().getString("finishReason"));
+        List<Map<String, Object>> replayParts = parseDataFrames(replayed.subList(0, replayed.size() - 1));
+        assertTrue(replayParts.stream().anyMatch(p -> "text-delta".equals(JsonMaps.getString(p, "type"))
+                && "Hydrated AI SDK text".equals(JsonMaps.getString(p, "delta"))));
+        assertTrue(replayParts.stream().anyMatch(p -> "tool-approval-request".equals(JsonMaps.getString(p, "type"))
+                && "b-sdk:it-1".equals(JsonMaps.getString(p, "approvalId"))));
+        assertEquals("finish", JsonMaps.getString(replayParts.getLast(), "type"));
+        assertEquals("tool-calls", JsonMaps.getString(replayParts.getLast(), "finishReason"));
 
         // 6. RunPaused emits data-ja-paused + finish("other") + [DONE].
         WireTranslationSession pauseSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -549,10 +548,10 @@ class AiSdkProtocolAdapterTest {
         List<WireFrame> pauseFrames = pauseSession.onLiveEvent(
                 live(0L, new AgentEvent.RunPaused(RUN_KEY, "operator", "Paused by user", Instant.now())), 1L);
         assertEquals("[DONE]", pauseFrames.getLast().data());
-        List<JsonObject> pauseParts = parseDataFrames(pauseFrames.subList(0, pauseFrames.size() - 1));
+        List<Map<String, Object>> pauseParts = parseDataFrames(pauseFrames.subList(0, pauseFrames.size() - 1));
         assertEquals(List.of("start", "data-ja-paused", "finish"),
-                pauseParts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("other", pauseParts.getLast().getString("finishReason"));
+                pauseParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("other", JsonMaps.getString(pauseParts.getLast(), "finishReason"));
 
         // 7. RunOutcomeUnknown closes open parts + error + finish("error") + [DONE].
         WireTranslationSession unknownSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -565,10 +564,10 @@ class AiSdkProtocolAdapterTest {
         unknownFrames.addAll(unknownSession.onLiveEvent(
                 live(1L, new AgentEvent.RunOutcomeUnknown(RUN_KEY, "b-u", List.of("tc-1"))), 2L));
         assertEquals("[DONE]", unknownFrames.getLast().data());
-        List<JsonObject> unknownParts = parseDataFrames(unknownFrames.subList(0, unknownFrames.size() - 1));
+        List<Map<String, Object>> unknownParts = parseDataFrames(unknownFrames.subList(0, unknownFrames.size() - 1));
         assertEquals(List.of("start", "text-start", "text-delta", "text-end", "error", "finish"),
-                unknownParts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("error", unknownParts.getLast().getString("finishReason"));
+                unknownParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("error", JsonMaps.getString(unknownParts.getLast(), "finishReason"));
     }
 
     @Test
@@ -606,22 +605,22 @@ class AiSdkProtocolAdapterTest {
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START, Map.of(), resumedLookup));
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 1L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b-1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b-1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 2L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(RUN_KEY, 2L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         List<WireFrame> replayed = new ArrayList<>();
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 3L, "message.end", "e-final", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(RUN_KEY, 3L, "message.end", "e-final", JsonMaps.empty(), Instant.now()), 1L));
         replayed.addAll(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 4L, "run.completed", null, JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(RUN_KEY, 4L, "run.completed", null, JsonMaps.empty(), Instant.now()), 1L));
         assertEquals("[DONE]", replayed.getLast().data());
-        List<JsonObject> replayParts = parseDataFrames(replayed.subList(0, replayed.size() - 1));
-        assertTrue(replayParts.stream().anyMatch(p -> "text-delta".equals(p.getString("type"))
-                && "AI SDK resumed final".equals(p.getString("delta"))));
-        JsonObject replayFinish = replayParts.getLast();
-        assertEquals("stop", replayFinish.getString("finishReason"));
+        List<Map<String, Object>> replayParts = parseDataFrames(replayed.subList(0, replayed.size() - 1));
+        assertTrue(replayParts.stream().anyMatch(p -> "text-delta".equals(JsonMaps.getString(p, "type"))
+                && "AI SDK resumed final".equals(JsonMaps.getString(p, "delta"))));
+        Map<String, Object> replayFinish = replayParts.getLast();
+        assertEquals("stop", JsonMaps.getString(replayFinish, "finishReason"));
         // Message-level usage captured and totalTokens fallback = 15 + 9 = 24.
-        assertEquals(24, replayFinish.getObject("messageMetadata").getObject("usage").getInt("totalTokens"));
+        assertEquals(24, JsonMaps.getInt(JsonMaps.getObject(JsonMaps.getObject(replayFinish, "messageMetadata"), "usage"), "totalTokens"));
         assertTrue(replay.onHeartbeat().isEmpty(), "Post-terminal heartbeat must emit no frames");
 
         // 2. M3: stale lastStopReason=LENGTH resets on TurnStarted & DraftReset.
@@ -636,9 +635,9 @@ class AiSdkProtocolAdapterTest {
                 RUN_KEY, "a2", new AssistantMessageEvent.TextDelta(0, "ok", emptyAssistant(StopReason.STOP)))), 2L);
         List<WireFrame> resetFinishFrames = resetSession.onComplete(
                 new WireCompletionContext(RUN_KEY, 1L, RunState.COMPLETED, true));
-        List<JsonObject> resetFinishParts = parseDataFrames(
+        List<Map<String, Object>> resetFinishParts = parseDataFrames(
                 resetFinishFrames.subList(0, resetFinishFrames.size() - 1));
-        assertEquals("stop", resetFinishParts.getLast().getString("finishReason"));
+        assertEquals("stop", JsonMaps.getString(resetFinishParts.getLast(), "finishReason"));
 
         // 3. M8: onError closes unfinished tool-input-start with tool-input-error; replayToolExecutionEnd details fallback; input-only suspension -> "other".
         WireTranslationSession errToolSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -649,35 +648,32 @@ class AiSdkProtocolAdapterTest {
                 RUN_KEY, "a1", new AssistantMessageEvent.ToolCallStart(
                         0, "tc-broken", "search", emptyAssistant(StopReason.TOOL_USE)))), 1L));
         errFrames.addAll(errToolSession.onError(JaException.providerError("boom", false, 502, null)));
-        List<JsonObject> errParts = parseDataFrames(errFrames.subList(0, errFrames.size() - 1));
+        List<Map<String, Object>> errParts = parseDataFrames(errFrames.subList(0, errFrames.size() - 1));
         assertEquals(List.of("start", "tool-input-start", "tool-input-error", "error", "finish"),
-                errParts.stream().map(p -> p.getString("type")).toList());
+                errParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
 
         WireTranslationSession detailsSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START));
         List<WireFrame> detailsFrames = detailsSession.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 1L, "tool.execution_end", null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("toolCallId", "tc-det")
                                 .put("toolName", "inspect")
-                                .put("result", JsonObject.builder()
-                                        .put("details", JsonObject.builder()
-                                                .put("apiKey", "secret-val")
-                                                .put("count", 3)
-                                                .build())
-                                        .build())
+                                .put("result", JsonMaps.of("details", JsonMaps.of(
+                                        "apiKey", "secret-val",
+                                        "count", 3)))
                                 .build(),
                         Instant.now()), 1L);
-        List<JsonObject> detailsParts = parseDataFrames(detailsFrames);
-        JsonObject outPart = detailsParts.getLast();
-        assertEquals("tool-output-available", outPart.getString("type"));
-        assertEquals("[redacted]", outPart.getObject("output").getString("apiKey"));
-        assertEquals(3, outPart.getObject("output").getInt("count"));
+        List<Map<String, Object>> detailsParts = parseDataFrames(detailsFrames);
+        Map<String, Object> outPart = detailsParts.getLast();
+        assertEquals("tool-output-available", JsonMaps.getString(outPart, "type"));
+        assertEquals("[redacted]", JsonMaps.getString(JsonMaps.getObject(outPart, "output"), "apiKey"));
+        assertEquals(3, JsonMaps.getInt(JsonMaps.getObject(outPart, "output"), "count"));
 
         SuspensionBatch inputOnlyBatch = new SuspensionBatch(
                 "batch-in", RUN_KEY, 1L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-in", 0, null,
-                        new InputRequest("Ask", "Need info", JsonObject.builder().put("type", "object").build()),
+                        new InputRequest("Ask", "Need info", JsonMaps.of("type", "object")),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         WireTranslationSession inputSuspSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -689,9 +685,9 @@ class AiSdkProtocolAdapterTest {
         inputSuspFrames.addAll(inputSuspSession.onLiveEvent(
                 live(1L, new AgentEvent.RunSuspended(RUN_KEY, "batch-in", 0)), 2L));
         assertEquals("[DONE]", inputSuspFrames.getLast().data());
-        List<JsonObject> inputSuspParts = parseDataFrames(
+        List<Map<String, Object>> inputSuspParts = parseDataFrames(
                 inputSuspFrames.subList(0, inputSuspFrames.size() - 1));
-        assertEquals("other", inputSuspParts.getLast().getString("finishReason"));
+        assertEquals("other", JsonMaps.getString(inputSuspParts.getLast(), "finishReason"));
 
         // 4. M9: encodeResponse enforces requireCompletedResult on FAILED runs.
         AgentResult<String> failedResult = new AgentResult<>(
@@ -721,7 +717,7 @@ class AiSdkProtocolAdapterTest {
         SuspensionBatch batch2 = new SuspensionBatch(
                 "b2", RUN_KEY, 2L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-2", 0, "int-2",
-                        new ApprovalRequest("tc-2", "deploy", JsonObject.empty(), "Approve b2"),
+                        new ApprovalRequest("tc-2", "deploy", JsonMaps.empty(), "Approve b2"),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         StoredRun suspendedRun = new StoredRun(
@@ -759,35 +755,35 @@ class AiSdkProtocolAdapterTest {
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START, Map.of(), multiWaitLookup));
         List<WireFrame> turn1Frames = new ArrayList<>();
         turn1Frames.addAll(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 1L, "message.end", "e-t1", JsonObject.empty(), Instant.now()), 1L));
+                new JournalEvent(RUN_KEY, 1L, "message.end", "e-t1", JsonMaps.empty(), Instant.now()), 1L));
         List<WireFrame> b1OpenFrames = replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 2L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L);
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L);
         assertTrue(b1OpenFrames.isEmpty(), "Stale suspension.opened(b1) must NOT emit b2 during turn 1");
         assertTrue(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 3L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b1").build(), Instant.now()), 1L).isEmpty());
+                        JsonMaps.of("batchId", "b1"), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 4L, "run.resumed", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(RUN_KEY, 4L, "run.resumed", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
         assertTrue(replay.onReplayedJournal(
-                new JournalEvent(RUN_KEY, 5L, "run.paused", null, JsonObject.empty(), Instant.now()), 1L).isEmpty());
+                new JournalEvent(RUN_KEY, 5L, "run.paused", null, JsonMaps.empty(), Instant.now()), 1L).isEmpty());
 
         List<WireFrame> b2Frames = new ArrayList<>();
         b2Frames.addAll(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 6L, "suspension.opened", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L));
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L));
         b2Frames.addAll(replay.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 7L, "run.suspended", null,
-                        JsonObject.builder().put("batchId", "b2").build(), Instant.now()), 1L));
+                        JsonMaps.of("batchId", "b2"), Instant.now()), 1L));
         assertEquals("[DONE]", b2Frames.getLast().data());
-        List<JsonObject> b2Parts = parseDataFrames(b2Frames.subList(0, b2Frames.size() - 1));
+        List<Map<String, Object>> b2Parts = parseDataFrames(b2Frames.subList(0, b2Frames.size() - 1));
         long b2ApprovalCount = b2Parts.stream()
-                .filter(p -> "tool-approval-request".equals(p.getString("type"))
-                        && "b2:it-2".equals(p.getString("approvalId")))
+                .filter(p -> "tool-approval-request".equals(JsonMaps.getString(p, "type"))
+                        && "b2:it-2".equals(JsonMaps.getString(p, "approvalId")))
                 .count();
         assertEquals(1L, b2ApprovalCount);
-        assertEquals("finish", b2Parts.getLast().getString("type"));
-        assertEquals("tool-calls", b2Parts.getLast().getString("finishReason"));
+        assertEquals("finish", JsonMaps.getString(b2Parts.getLast(), "type"));
+        assertEquals("tool-calls", JsonMaps.getString(b2Parts.getLast(), "finishReason"));
         assertTrue(turn1Frames.stream().anyMatch(f -> f.data().contains("Turn 1 before b1")));
 
         // 2. Live race: stale RunSuspended(b1) & RunPaused must NOT terminate stream.
@@ -800,9 +796,9 @@ class AiSdkProtocolAdapterTest {
         List<WireFrame> liveB2 = liveRace.onLiveEvent(
                 live(2L, new AgentEvent.RunSuspended(RUN_KEY, "b2", 1)), 7L);
         assertEquals("[DONE]", liveB2.getLast().data());
-        List<JsonObject> liveB2Parts = parseDataFrames(liveB2.subList(0, liveB2.size() - 1));
-        assertTrue(liveB2Parts.stream().anyMatch(p -> "tool-approval-request".equals(p.getString("type"))
-                && "b2:it-2".equals(p.getString("approvalId"))));
+        List<Map<String, Object>> liveB2Parts = parseDataFrames(liveB2.subList(0, liveB2.size() - 1));
+        assertTrue(liveB2Parts.stream().anyMatch(p -> "tool-approval-request".equals(JsonMaps.getString(p, "type"))
+                && "b2:it-2".equals(JsonMaps.getString(p, "approvalId"))));
     }
 
     @Test
@@ -814,7 +810,7 @@ class AiSdkProtocolAdapterTest {
         SuspensionBatch openBatch = new SuspensionBatch(
                 "b-oncomplete", RUN_KEY, 1L, SuspensionState.OPEN,
                 List.of(new SuspensionItem("it-oc", 0, "int-oc",
-                        new ApprovalRequest("tc-oc", "approve_me", JsonObject.empty(), "Confirm"),
+                        new ApprovalRequest("tc-oc", "approve_me", JsonMaps.empty(), "Confirm"),
                         null, ItemState.PENDING, null, null, null, null)),
                 Instant.now(), null);
         WireHistoryLookup suspLookup = new WireHistoryLookup() {
@@ -841,11 +837,11 @@ class AiSdkProtocolAdapterTest {
         ocFrames.addAll(onCompleteSession.onComplete(
                 new WireCompletionContext(RUN_KEY, 1L, RunState.SUSPENDED, true)));
         assertEquals("[DONE]", ocFrames.getLast().data());
-        List<JsonObject> ocParts = parseDataFrames(ocFrames.subList(0, ocFrames.size() - 1));
+        List<Map<String, Object>> ocParts = parseDataFrames(ocFrames.subList(0, ocFrames.size() - 1));
         assertEquals(List.of("start", "start-step", "tool-approval-request", "finish-step", "finish"),
-                ocParts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("b-oncomplete:it-oc", ocParts.get(2).getString("approvalId"));
-        assertEquals("tool-calls", ocParts.get(4).getString("finishReason"));
+                ocParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("b-oncomplete:it-oc", JsonMaps.getString(ocParts.get(2), "approvalId"));
+        assertEquals("tool-calls", JsonMaps.getString(ocParts.get(4), "finishReason"));
 
         // 2. handleTurnEnd closes unfinished tool-input-start with tool-input-error BEFORE finish-step.
         WireTranslationSession turnEndSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -858,10 +854,10 @@ class AiSdkProtocolAdapterTest {
                         0, "tc-unfinished", "search", emptyAssistant(StopReason.TOOL_USE)))), 1L));
         teFrames.addAll(turnEndSession.onLiveEvent(live(2L, new AgentEvent.TurnEnd(
                 RUN_KEY, 0, emptyAssistant(StopReason.STOP), List.of())), 2L));
-        List<JsonObject> teParts = parseDataFrames(teFrames);
+        List<Map<String, Object>> teParts = parseDataFrames(teFrames);
         assertEquals(List.of("start", "start-step", "tool-input-start", "tool-input-error", "finish-step"),
-                teParts.stream().map(p -> p.getString("type")).toList());
-        assertEquals("Tool input did not complete", teParts.get(3).getString("errorText"));
+                teParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
+        assertEquals("Tool input did not complete", JsonMaps.getString(teParts.get(3), "errorText"));
 
         // 3. replayToolExecutionEnd closes active reasoning/text parts BEFORE tool input/output backfill.
         WireTranslationSession replayToolSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
@@ -873,16 +869,13 @@ class AiSdkProtocolAdapterTest {
                         0, "Working...", emptyAssistant(StopReason.TOOL_USE)))), 1L));
         rtFrames.addAll(replayToolSession.onReplayedJournal(
                 new JournalEvent(RUN_KEY, 2L, "tool.execution_end", null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("toolCallId", "tc-replay-1")
                                 .put("toolName", "lookup")
-                                .put("result", JsonObject.builder()
-                                        .put("content", JsonArray.of(
-                                                JsonObject.builder().put("text", "done").build()))
-                                        .build())
+                                .put("result", JsonMaps.of("content", List.of(JsonMaps.of("text", "done"))))
                                 .build(),
                         Instant.now()), 1L));
-        List<JsonObject> rtParts = parseDataFrames(rtFrames);
+        List<Map<String, Object>> rtParts = parseDataFrames(rtFrames);
         assertEquals(List.of(
                 "start",
                 "text-start",
@@ -891,13 +884,13 @@ class AiSdkProtocolAdapterTest {
                 "tool-input-start",
                 "tool-input-available",
                 "tool-output-available"),
-                rtParts.stream().map(p -> p.getString("type")).toList());
+                rtParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
 
         // 4. closeUnfinishedToolInputs removes toolCallId from toolInputStarted so retried turn
         //    reusing the same toolCallId emits a fresh tool-input-start.
         WireTranslationSession retryReuseSession = adapter.streamTranslator(ProtocolStreamOptions.defaults())
                 .open(new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START));
-        ToolCall reusedCall = ToolCall.of("tc-reuse", "search", JsonObject.builder().put("q", "ja").build());
+        ToolCall reusedCall = ToolCall.of("tc-reuse", "search", JsonMaps.of("q", "ja"));
         List<WireFrame> rrFrames = new ArrayList<>();
         rrFrames.addAll(retryReuseSession.onOpen());
         rrFrames.addAll(retryReuseSession.onLiveEvent(live(0L, new AgentEvent.MessageDelta(
@@ -911,25 +904,30 @@ class AiSdkProtocolAdapterTest {
         rrFrames.addAll(retryReuseSession.onLiveEvent(live(3L, new AgentEvent.MessageDelta(
                 RUN_KEY, "a2", new AssistantMessageEvent.ToolCallEnd(
                         0, reusedCall, emptyAssistant(StopReason.TOOL_USE)))), 2L));
-        List<JsonObject> rrParts = parseDataFrames(rrFrames);
+        List<Map<String, Object>> rrParts = parseDataFrames(rrFrames);
         assertEquals(List.of(
                 "start",
                 "tool-input-start",
                 "tool-input-error",
                 "tool-input-start",
                 "tool-input-available"),
-                rrParts.stream().map(p -> p.getString("type")).toList());
+                rrParts.stream().map(p -> JsonMaps.getString(p, "type")).toList());
     }
 
     /** Parses every emitted {@link WireFrame.Kind#DATA} frame and asserts unnamed SSE framing. */
-    private static List<JsonObject> parseDataFrames(List<WireFrame> frames) {
-        List<JsonObject> parsed = new ArrayList<>(frames.size());
+    private static List<Map<String, Object>> parseDataFrames(List<WireFrame> frames) {
+        List<Map<String, Object>> parsed = new ArrayList<>(frames.size());
         for (WireFrame frame : frames) {
             assertEquals(WireFrame.Kind.DATA, frame.kind());
             assertNull(frame.event(), "AI SDK stream frames must not carry an event: name");
             parsed.add(CODEC.parseObject(frame.data()));
         }
         return parsed;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return assertInstanceOf(Map.class, value);
     }
 
     /** Wraps an {@link AgentEvent} in a live envelope. */

@@ -11,7 +11,6 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -181,7 +180,7 @@ class ToolIntentReplayMatrixTest {
                 2,
                 "call-2",
                 "charge_card",
-                JsonObject.empty(),
+                Map.of(),
                 fingerprint,
                 policy,
                 "exec-2",

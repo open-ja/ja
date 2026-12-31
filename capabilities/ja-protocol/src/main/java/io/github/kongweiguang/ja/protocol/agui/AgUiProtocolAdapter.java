@@ -6,7 +6,7 @@ import io.github.kongweiguang.ja.agent.run.AgentResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.ProtocolErrorPayload;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
@@ -109,7 +109,7 @@ public final class AgUiProtocolAdapter implements ProtocolAdapter {
     @Override
     public String encodeError(Throwable error) {
         ProtocolErrorPayload payload = ProtocolErrorPayload.from(error);
-        JsonObject root = JsonObject.builder()
+        Map<String, Object> root = JsonMaps.builder()
                 .put("type", "RUN_ERROR")
                 .put("message", payload.message())
                 .put("code", payload.errorCode())

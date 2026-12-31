@@ -11,10 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
@@ -34,6 +31,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -44,7 +42,7 @@ import org.junit.jupiter.api.Test;
  */
 class ToolFallbackStrategyTest {
     private final ToolFallbackStrategy strategy = new ToolFallbackStrategy();
-    private final OutputContract<JsonObject> contract =
+    private final OutputContract<Map<String, Object>> contract =
             OutputContracts.json("order.v1.report", schemaWithTitle());
 
     /** Verifies mode, tool capability support, and the reserved synthetic tool name helpers. */
@@ -175,11 +173,11 @@ class ToolFallbackStrategyTest {
     /** Verifies business calls win over mixed batches while a lone submission becomes canonical JSON. */
     @Test
     void extractBusinessCallsCanonicalSubmissionAndViolations() {
-        JsonObject unsorted = JsonObject.builder()
+        Map<String, Object> unsorted = JsonMaps.builder()
                 .put("b", 1)
-                .put("a", JsonObject.builder().put("d", 2).put("c", "x").build())
+                .put("a", JsonMaps.of("d", 2, "c", "x"))
                 .build();
-        ToolCall businessCall = ToolCall.of("c1", "search", JsonObject.empty());
+        ToolCall businessCall = ToolCall.of("c1", "search", Map.of());
         ToolCall submission = ToolCall.of(
                 "c2", ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL, unsorted);
 
@@ -271,9 +269,7 @@ class ToolFallbackStrategyTest {
      */
     @Test
     void canonicalJsonBoundsHugeExponentNumbers() {
-        JsonObject hugeExponent = JsonObject.builder()
-                .put("value", new JsonNumber(new BigDecimal("1e10000000")))
-                .build();
+        Map<String, Object> hugeExponent = JsonMaps.of("value", new BigDecimal("1e10000000"));
         ToolCall submission = ToolCall.of(
                 "c-huge", ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL, hugeExponent);
 
@@ -286,9 +282,7 @@ class ToolFallbackStrategyTest {
         assertTrue(json.content().contains("E+") || json.content().contains("e+"),
                 "expected scientific notation for huge exponent");
 
-        JsonObject hugeNegativeScale = JsonObject.builder()
-                .put("value", new JsonNumber(new BigDecimal("1e-10000000")))
-                .build();
+        Map<String, Object> hugeNegativeScale = JsonMaps.of("value", new BigDecimal("1e-10000000"));
         ToolCall tinySubmission = ToolCall.of(
                 "c-tiny", ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL, hugeNegativeScale);
         OutputCandidate.Json tinyJson = assertInstanceOf(
@@ -298,9 +292,7 @@ class ToolFallbackStrategyTest {
                 "huge negative scale must not expand: " + tinyJson.content());
 
         // Normal numbers within the safe budget still use plain decimal notation.
-        JsonObject normal = JsonObject.builder()
-                .put("value", new JsonNumber(new BigDecimal("123.456")))
-                .build();
+        Map<String, Object> normal = JsonMaps.of("value", new BigDecimal("123.456"));
         ToolCall normalSubmission = ToolCall.of(
                 "c-normal", ToolFallbackStrategy.STRUCTURED_OUTPUT_TOOL, normal);
         OutputCandidate.Json normalJson = assertInstanceOf(
@@ -325,13 +317,11 @@ class ToolFallbackStrategyTest {
     }
 
     /** Returns a minimal closed object schema with one string property. */
-    private static JsonObject schemaWithTitle() {
-        return JsonObject.builder()
+    private static Map<String, Object> schemaWithTitle() {
+        return JsonMaps.builder()
                 .put("type", "object")
-                .put("properties", JsonObject.builder()
-                        .put("title", JsonObject.builder().put("type", "string").build())
-                        .build())
-                .put("required", JsonArray.of(new JsonString("title")))
+                .put("properties", JsonMaps.of("title", JsonMaps.of("type", "string")))
+                .put("required", List.of("title"))
                 .put("additionalProperties", false)
                 .build();
     }

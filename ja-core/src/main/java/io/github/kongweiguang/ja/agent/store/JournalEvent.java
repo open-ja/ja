@@ -4,9 +4,10 @@ package io.github.kongweiguang.ja.agent.store;
 import io.github.kongweiguang.ja.agent.delivery.LiveEventChannel;
 
 import io.github.kongweiguang.ja.agent.run.RunKey;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -28,7 +29,7 @@ public record JournalEvent(
         long cursor,
         String eventType,
         String entryId,
-        JsonObject payload,
+        Map<String, Object> payload,
         Instant createdAt) {
     /** Validates identity, positive cursor, metadata fields, and millisecond timestamp precision. */
     public JournalEvent {
@@ -42,7 +43,7 @@ public record JournalEvent(
         if (entryId != null && entryId.isBlank()) {
             throw new IllegalArgumentException("entryId cannot be blank");
         }
-        payload = Objects.requireNonNull(payload, "payload");
+        payload = JsonMaps.copyObject(Objects.requireNonNull(payload, "payload"));
         createdAt = Objects.requireNonNull(createdAt, "createdAt").truncatedTo(ChronoUnit.MILLIS);
     }
 }

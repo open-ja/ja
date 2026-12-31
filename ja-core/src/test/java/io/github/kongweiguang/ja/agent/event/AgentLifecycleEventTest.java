@@ -25,7 +25,6 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
@@ -37,6 +36,7 @@ import io.github.kongweiguang.ja.ai.stream.EventSubscriber;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -283,7 +283,7 @@ class AgentLifecycleEventTest {
                 "item-1",
                 0,
                 "batch-1:0",
-                new ApprovalRequest("call-1", "refund_order", JsonObject.empty(), "requires approval"),
+                new ApprovalRequest("call-1", "refund_order", Map.of(), "requires approval"),
                 EXPIRES,
                 ItemState.PENDING,
                 null,
@@ -298,7 +298,7 @@ class AgentLifecycleEventTest {
                 "item-1",
                 0,
                 "batch-1:0",
-                new ApprovalRequest("call-1", "refund_order", JsonObject.empty(), "requires approval"),
+                new ApprovalRequest("call-1", "refund_order", Map.of(), "requires approval"),
                 EXPIRES,
                 ItemState.ANSWERED,
                 new ApprovalAnswer(true, "approved"),

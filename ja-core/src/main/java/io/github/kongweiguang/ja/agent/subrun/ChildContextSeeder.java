@@ -15,10 +15,7 @@ import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.SessionStore;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AttachmentContent;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
 import io.github.kongweiguang.ja.ai.model.DocumentContent;
@@ -121,22 +118,22 @@ final class ChildContextSeeder {
     }
 
     /** Replaces attachment blocks with safe text markers so omitted payloads are never loaded. */
-    static JsonValue omitAttachments(JsonValue payload) {
-        if (!(payload instanceof JsonObject object)) {
+    static Object omitAttachments(Object payload) {
+        if (!(payload instanceof Map<?, ?> object)) {
             return payload;
         }
-        JsonValue content = object.get("content");
-        if (!(content instanceof JsonArray array)) {
+        Object content = object.get("content");
+        if (!(content instanceof List<?> array)) {
             return object;
         }
-        List<JsonValue> blocks = new ArrayList<>(array.size());
-        for (JsonValue value : array.values()) {
-            if (value instanceof JsonObject block) {
+        List<Object> blocks = new ArrayList<>(array.size());
+        for (Object value : array) {
+            if (value instanceof Map<?, ?> block) {
                 String type = optionalString(block, "type");
                 if ("attachment".equals(type) || "image".equals(type) || "document".equals(type)) {
                     String mime = optionalString(block, "mimeType");
                     String safeMime = mime == null || mime.isBlank() ? "unknown" : mime.strip();
-                    blocks.add(JsonObject.builder()
+                    blocks.add(JsonMaps.builder()
                             .put("type", "text")
                             .put("text", "[omitted attachment: " + safeMime + "]")
                             .build());
@@ -145,12 +142,13 @@ final class ChildContextSeeder {
             }
             blocks.add(value);
         }
-        JsonObject.Builder builder = JsonObject.builder();
-        for (Map.Entry<String, JsonValue> field : object.fields().entrySet()) {
-            if ("content".equals(field.getKey())) {
-                builder.put("content", JsonArray.of(blocks));
+        JsonMaps.Builder builder = JsonMaps.builder();
+        for (Map.Entry<?, ?> field : object.entrySet()) {
+            String key = String.valueOf(field.getKey());
+            if ("content".equals(key)) {
+                builder.put("content", blocks);
             } else {
-                builder.put(field.getKey(), field.getValue());
+                builder.put(key, field.getValue());
             }
         }
         return builder.build();
@@ -175,7 +173,7 @@ final class ChildContextSeeder {
             if (entry.type() != EntryType.MESSAGE) {
                 continue;
             }
-            JsonValue payload = inheritAttachments ? entry.payload() : omitAttachments(entry.payload());
+            Object payload = inheritAttachments ? entry.payload() : omitAttachments(entry.payload());
             messages.add(MessageCodec.fromJson(payload, inheritAttachments ? resolver : null));
         }
         return ContextProjection.closeToolPairs(messages);
@@ -190,7 +188,7 @@ final class ChildContextSeeder {
         int pendingStart = -1;
         for (int index = 0; index < path.size(); index++) {
             SessionEntry entry = path.get(index);
-            if (entry.type() != EntryType.MESSAGE || !(entry.payload() instanceof JsonObject payload)) {
+            if (entry.type() != EntryType.MESSAGE || !(entry.payload() instanceof Map<?, ?> payload)) {
                 continue;
             }
             String type = optionalString(payload, "type");
@@ -220,14 +218,14 @@ final class ChildContextSeeder {
     }
 
     /** Extracts tool call ids from persisted assistant JSON without decoding attachments. */
-    private static List<String> extractToolCallIds(JsonObject payload) {
-        JsonValue content = payload.get("content");
-        if (!(content instanceof JsonArray array)) {
+    private static List<String> extractToolCallIds(Map<?, ?> payload) {
+        Object content = payload.get("content");
+        if (!(content instanceof List<?> array)) {
             return List.of();
         }
         List<String> ids = new ArrayList<>();
-        for (JsonValue value : array.values()) {
-            if (value instanceof JsonObject block && "tool-call".equals(optionalString(block, "type"))) {
+        for (Object value : array) {
+            if (value instanceof Map<?, ?> block && "tool-call".equals(optionalString(block, "type"))) {
                 String id = optionalString(block, "id");
                 if (id != null) {
                     ids.add(id);
@@ -253,8 +251,8 @@ final class ChildContextSeeder {
     }
 
     /** Reads a string field from JSON when present. */
-    private static String optionalString(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return value instanceof JsonString string ? string.value() : null;
+    private static String optionalString(Map<?, ?> object, String name) {
+        Object value = object.get(name);
+        return value instanceof String string ? string : null;
     }
 }

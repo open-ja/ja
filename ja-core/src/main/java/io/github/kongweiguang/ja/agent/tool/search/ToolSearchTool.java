@@ -10,10 +10,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
@@ -100,7 +97,7 @@ public final class ToolSearchTool implements AgentTool {
     @Override
     public CompletionStage<ToolResult> execute(
             ToolCallContext context,
-            JsonObject arguments,
+            Map<String, Object> arguments,
             CancellationToken cancellation,
             ToolUpdateSink updates) {
         Objects.requireNonNull(context, "context");
@@ -114,8 +111,8 @@ public final class ToolSearchTool implements AgentTool {
         String query;
         Integer limitArg;
         try {
-            query = arguments.getString("query");
-            limitArg = arguments.getInt("limit");
+            query = JsonMaps.getString(arguments, "query");
+            limitArg = JsonMaps.getInt(arguments, "limit");
         } catch (JaException | IllegalArgumentException error) {
             return CompletableFuture.completedFuture(
                     ToolResult.error("Invalid arguments: " + error.getMessage()));
@@ -175,22 +172,22 @@ public final class ToolSearchTool implements AgentTool {
             return CompletableFuture.completedFuture(emptyResult(trimmedQuery));
         }
 
-        List<JsonValue> jsonNames = new ArrayList<>(verifiedMatches.size());
-        JsonObject.Builder summaries = JsonObject.builder();
+        List<String> jsonNames = new ArrayList<>(verifiedMatches.size());
+        JsonMaps.Builder summaries = JsonMaps.builder();
         StringBuilder body = new StringBuilder();
         body.append("Loaded ")
                 .append(verifiedMatches.size())
                 .append(" tool(s). They are available on your next turn:");
         for (ToolSearchMatch match : verifiedMatches) {
-            jsonNames.add(JsonString.of(match.toolName()));
+            jsonNames.add(match.toolName());
             summaries.put(match.toolName(), match.summary());
             body.append("\n- ").append(match.toolName());
             if (!match.summary().isEmpty()) {
                 body.append(": ").append(match.summary());
             }
         }
-        JsonObject details = JsonObject.builder()
-                .put(DETAILS_DISCOVERED_TOOLS_KEY, JsonArray.of(jsonNames))
+        Map<String, Object> details = JsonMaps.builder()
+                .put(DETAILS_DISCOVERED_TOOLS_KEY, List.copyOf(jsonNames))
                 .put(DETAILS_SUMMARIES_KEY, summaries.build())
                 .build();
         return CompletableFuture.completedFuture(
@@ -207,17 +204,17 @@ public final class ToolSearchTool implements AgentTool {
     public static List<String> extractDiscoveredTools(ToolResult result) {
         if (result == null
                 || result.isError()
-                || !(result.details() instanceof JsonObject details)) {
+                || result.details() == null) {
             return List.of();
         }
-        JsonValue raw = details.get(DETAILS_DISCOVERED_TOOLS_KEY);
-        if (!(raw instanceof JsonArray array) || array.size() == 0) {
+        Object raw = result.details().get(DETAILS_DISCOVERED_TOOLS_KEY);
+        if (!(raw instanceof List<?> array) || array.isEmpty()) {
             return List.of();
         }
         LinkedHashSet<String> names = new LinkedHashSet<>();
-        for (JsonValue element : array.values()) {
-            if (element instanceof JsonString string && !string.value().isBlank()) {
-                names.add(string.value());
+        for (Object element : array) {
+            if (element instanceof String string && !string.isBlank()) {
+                names.add(string);
             }
         }
         return names.isEmpty() ? List.of() : List.copyOf(names);
@@ -225,14 +222,14 @@ public final class ToolSearchTool implements AgentTool {
 
     /** Builds the static JSON Schema definition parameterized only by the configured {@code maxLimit}. */
     private static ToolDefinition buildDefinition(int maxLimit) {
-        JsonObject schema = JsonObject.builder()
+        Map<String, Object> schema = JsonMaps.builder()
                 .put("type", "object")
                 .put(
                         "properties",
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put(
                                         "query",
-                                        JsonObject.builder()
+                                        JsonMaps.builder()
                                                 .put("type", "string")
                                                 .put(
                                                         "description",
@@ -240,14 +237,14 @@ public final class ToolSearchTool implements AgentTool {
                                                 .build())
                                 .put(
                                         "limit",
-                                        JsonObject.builder()
+                                        JsonMaps.builder()
                                                 .put("type", "integer")
                                                 .put("minimum", 1)
                                                 .put("maximum", maxLimit)
                                                 .put("description", "Maximum number of tools to return.")
                                                 .build())
                                 .build())
-                .put("required", JsonArray.of(JsonString.of("query")))
+                .put("required", List.of("query"))
                 .put("additionalProperties", false)
                 .build();
         return new ToolDefinition(TOOL_NAME, STATIC_DESCRIPTION, schema);
@@ -255,9 +252,9 @@ public final class ToolSearchTool implements AgentTool {
 
     /** Builds a clean non-error empty discovery result carrying an empty discovered-tools array. */
     private static ToolResult emptyResult(String query) {
-        JsonObject details = JsonObject.builder()
-                .put(DETAILS_DISCOVERED_TOOLS_KEY, JsonArray.of(List.of()))
-                .put(DETAILS_SUMMARIES_KEY, JsonObject.empty())
+        Map<String, Object> details = JsonMaps.builder()
+                .put(DETAILS_DISCOVERED_TOOLS_KEY, List.of())
+                .put(DETAILS_SUMMARIES_KEY, Map.of())
                 .build();
         return ToolResult.of(
                 List.of(TextContent.of("No matching deferred tools found for query: " + query)),

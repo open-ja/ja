@@ -3,12 +3,8 @@ package io.github.kongweiguang.ja.mcp.transport;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.spi.HttpRequestSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpResponseSpec;
 import io.github.kongweiguang.ja.ai.spi.HttpTransport;
@@ -105,8 +101,8 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
 
     /** Sends one JSON-RPC request envelope using the configured endpoint and returns the decoded response. */
     @Override
-    public JsonObject sendRequest(
-            JsonObject request,
+    public Map<String, Object> sendRequest(
+            Map<String, Object> request,
             Map<String, String> headers,
             McpRequestContext context,
             CancellationToken cancellation) {
@@ -137,7 +133,7 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
     /** Sends one JSON-RPC notification envelope without expecting a JSON-RPC result. */
     @Override
     public void sendNotification(
-            JsonObject notification,
+            Map<String, Object> notification,
             Map<String, String> headers,
             McpRequestContext context,
             CancellationToken cancellation) {
@@ -323,16 +319,16 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
     }
 
     /** Finds a correlated response in one event or a JSON-RPC batch event. */
-    private boolean containsMatchingResponse(JsonValue payload, long requestId) {
-        if (payload instanceof JsonArray array) {
-            for (JsonValue item : array.values()) {
+    private boolean containsMatchingResponse(Object payload, long requestId) {
+        if (payload instanceof List<?> array) {
+            for (Object item : array) {
                 if (containsMatchingResponse(item, requestId)) {
                     return true;
                 }
             }
             return false;
         }
-        if (!(payload instanceof JsonObject object)) {
+        if (!(payload instanceof Map<?, ?> object)) {
             return false;
         }
         boolean hasResult = object.containsKey("result");
@@ -340,7 +336,7 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
         if (!hasResult && !hasError) {
             return false;
         }
-        JsonValue id = object.get("id");
+        Object id = object.get("id");
         return (hasError && id == null) || McpResponseDecoder.idMatches(id, requestId);
     }
 
@@ -350,19 +346,19 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
     }
 
     /** Extracts the numeric request id directly from an envelope object, using null only for notifications. */
-    private static Long extractRequestId(JsonObject payload) {
+    private static Long extractRequestId(Map<String, Object> payload) {
         if (!payload.containsKey("id")) {
             return null;
         }
-        JsonValue id = payload.get("id");
+        Object id = payload.get("id");
         try {
-            if (id instanceof JsonNumber number) {
-                return number.value().longValueExact();
+            if (id instanceof Number number) {
+                return JsonMaps.toBigDecimal(number).longValueExact();
             }
-            if (id instanceof JsonString string) {
-                return Long.valueOf(string.value());
+            if (id instanceof String string) {
+                return Long.valueOf(string);
             }
-        } catch (ArithmeticException | NumberFormatException error) {
+        } catch (ArithmeticException | NumberFormatException | JaException error) {
             throw JaException.invalidArgument("MCP request id must be an exact long");
         }
         throw JaException.invalidArgument("MCP request id must be numeric");

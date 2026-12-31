@@ -12,7 +12,6 @@ import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.TurnSnapshot;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.output.OutputContract;
-import io.github.kongweiguang.ja.agent.output.StructuredOutputJson;
 import io.github.kongweiguang.ja.agent.profile.PlannedRequest;
 import io.github.kongweiguang.ja.agent.profile.RunProfile;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
@@ -30,7 +29,7 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.search.ToolSearchCandidate;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.Message;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.Usage;
@@ -147,7 +146,7 @@ final class PrepareTurnPhase {
                 List.of(RunCommitSupport.milestoneDraft(
                         "context.usage_updated",
                         null,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("effectiveInputTokens", planned.estimatedUsage().effectiveInputTokens())
                                 .put("inputLimitTokens", planned.estimatedUsage().inputLimitTokens())
                                 .build())), List.of()));
@@ -345,7 +344,7 @@ final class PrepareTurnPhase {
                 List.of(RunCommitSupport.milestoneDraft(
                         "context.compaction_ended",
                         entryId,
-                        JsonObject.builder()
+                        JsonMaps.builder()
                                 .put("trigger", trigger.name())
                                 .put("status", outcome.status().name())
                                 .put("tokensBefore", outcome.payload().tokensBefore())
@@ -415,7 +414,7 @@ final class PrepareTurnPhase {
         OutputContract<?> contract = segment.handle.outputContract();
         long schemaTokens = contract == null
                 ? 0L
-                : Math.max(1L, StructuredOutputJson.canonical(contract.schema()).length() / 4L);
+                : Math.max(1L, JsonMaps.canonical(contract.schema()).length() / 4L);
         RunProfileSnapshot profile = segment.checkpoint.profile();
         Double effectiveTemperature = profile.temperature() != null
                 ? profile.temperature()

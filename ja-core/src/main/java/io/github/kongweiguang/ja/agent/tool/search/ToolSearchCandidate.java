@@ -5,11 +5,12 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -29,7 +30,7 @@ import java.util.Set;
 public record ToolSearchCandidate(
         String name,
         String description,
-        JsonObject parametersSchema,
+        Map<String, Object> parametersSchema,
         ToolOrigin origin,
         Set<String> tags) {
     /** Validates required identity and freezes all optional metadata defensively. */
@@ -38,7 +39,7 @@ public record ToolSearchCandidate(
             throw JaException.invalidArgument("name cannot be blank");
         }
         description = description == null ? "" : description;
-        parametersSchema = parametersSchema == null ? JsonObject.empty() : parametersSchema;
+        parametersSchema = parametersSchema == null ? Map.of() : JsonMaps.copyObject(parametersSchema);
         origin = origin == null ? ToolOrigin.local() : origin;
         if (tags == null || tags.isEmpty()) {
             tags = Set.of();

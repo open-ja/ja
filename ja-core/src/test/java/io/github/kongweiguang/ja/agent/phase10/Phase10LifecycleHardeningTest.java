@@ -86,9 +86,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ModelApi;
@@ -419,7 +417,7 @@ class Phase10LifecycleHardeningTest {
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text("op-executed")));
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("call-1", "risky_op", JsonObject.empty());
+        provider.enqueueToolCall("call-1", "risky_op", Map.of());
         provider.enqueueText("approval-flow-done");
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
@@ -516,15 +514,15 @@ class Phase10LifecycleHardeningTest {
                 if (turn == 1) {
                     return Phase9TestFixtures.ScriptedProvider.emitAssistant(
                             Phase9TestFixtures.assistantMessage(
-                                    List.of(ToolCall.of("sp-1", "spawn_pair", JsonObject.empty())),
+                                    List.of(ToolCall.of("sp-1", "spawn_pair", Map.of())),
                                     StopReason.TOOL_USE, Usage.ZERO, request.model()),
                             List.of(), null, safeSink);
                 }
                 if (turn == 2) {
-                    JsonObject waitArgs = JsonObject.builder()
-                            .put("childRunIds", JsonArray.of(
-                                    JsonString.of(c1Ref.get().runId()),
-                                    JsonString.of(c2Ref.get().runId())))
+                    Map<String, Object> waitArgs = JsonMaps.builder()
+                            .put("childRunIds", List.of(
+                                    c1Ref.get().runId(),
+                                    c2Ref.get().runId()))
                             .put("requireAll", true)
                             .put("timeoutSeconds", 1)
                             .build();
@@ -705,7 +703,7 @@ class Phase10LifecycleHardeningTest {
                 (ctx, args) -> CompletableFuture.completedFuture(ToolResult.text("ok")));
 
         Phase9TestFixtures.ScriptedProvider provider = new Phase9TestFixtures.ScriptedProvider();
-        provider.enqueueToolCall("c1", "gate_tool", JsonObject.empty());
+        provider.enqueueToolCall("c1", "gate_tool", Map.of());
 
         try (AgentRuntime runtime = Phase9TestFixtures.runtime(provider)
                 .tool(approvalTool)
@@ -1353,13 +1351,13 @@ class Phase10LifecycleHardeningTest {
                 if (turn == 1) {
                     return Phase9TestFixtures.ScriptedProvider.emitAssistant(
                             Phase9TestFixtures.assistantMessage(
-                                    List.of(ToolCall.of("sp-flaky", "spawn_slow", JsonObject.empty())),
+                                    List.of(ToolCall.of("sp-flaky", "spawn_slow", Map.of())),
                                     StopReason.TOOL_USE, Usage.ZERO, request.model()),
                             List.of(), null, safeSink);
                 }
                 if (turn == 2) {
-                    JsonObject waitArgs = JsonObject.builder()
-                            .put("childRunIds", JsonArray.of(JsonString.of(slowChildRef.get().runId())))
+                    Map<String, Object> waitArgs = JsonMaps.builder()
+                            .put("childRunIds", List.of(slowChildRef.get().runId()))
                             .put("requireAll", true)
                             .put("timeoutSeconds", 1)
                             .build();
@@ -1655,7 +1653,7 @@ class Phase10LifecycleHardeningTest {
                     0,
                     "call-0",
                     toolName,
-                    JsonObject.empty(),
+                    Map.of(),
                     toolFingerprint,
                     replayPolicy,
                     "exec-key-" + runId,

@@ -21,7 +21,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.AssistantMessage;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -158,15 +158,15 @@ public final class Phase9TestFixtures {
     }
 
     /** Creates a minimal object schema allowing arbitrary properties unless narrowed by the caller. */
-    public static JsonObject openObjectSchema() {
-        return JsonObject.builder().put("type", "object").build();
+    public static Map<String, Object> openObjectSchema() {
+        return JsonMaps.of("type", "object");
     }
 
     /** Creates a simple custom {@link AgentTool} with explicit flags and callback. */
     public static AgentTool tool(
             String name,
             ToolFlags flags,
-            BiFunction<ToolCallContext, JsonObject, CompletionStage<ToolResult>> handler) {
+            BiFunction<ToolCallContext, Map<String, Object>, CompletionStage<ToolResult>> handler) {
         return new AgentTool() {
             private final ToolDefinition definition =
                     new ToolDefinition(name, "Test tool " + name, openObjectSchema());
@@ -184,7 +184,7 @@ public final class Phase9TestFixtures {
             @Override
             public CompletionStage<ToolResult> execute(
                     ToolCallContext context,
-                    JsonObject arguments,
+                    Map<String, Object> arguments,
                     CancellationToken cancellation,
                     ToolUpdateSink updates) {
                 return handler.apply(context, arguments);
@@ -193,7 +193,7 @@ public final class Phase9TestFixtures {
     }
 
     /** Creates a safe read-only parallel tool returning plain text. */
-    public static AgentTool readOnlyTool(String name, Function<JsonObject, String> handler) {
+    public static AgentTool readOnlyTool(String name, Function<Map<String, Object>, String> handler) {
         ToolFlags flags = ToolFlags.builder()
                 .readOnly(true)
                 .concurrencySafe(true)
@@ -315,7 +315,7 @@ public final class Phase9TestFixtures {
         }
 
         /** Enqueues a single tool call with normal {@code TOOL_USE} stop reason. */
-        public ScriptedProvider enqueueToolCall(String id, String name, JsonObject arguments) {
+        public ScriptedProvider enqueueToolCall(String id, String name, Map<String, Object> arguments) {
             return enqueueToolCalls(StopReason.TOOL_USE, ToolCall.of(id, name, arguments));
         }
 

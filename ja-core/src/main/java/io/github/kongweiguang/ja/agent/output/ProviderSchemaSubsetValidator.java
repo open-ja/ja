@@ -2,11 +2,6 @@
 package io.github.kongweiguang.ja.agent.output;
 
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
-import io.github.kongweiguang.ja.ai.json.JsonValue;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -76,7 +71,7 @@ public final class ProviderSchemaSubsetValidator {
      * @param schema root object schema
      * @return deterministic list of incompatibility descriptions
      */
-    public List<String> validate(JsonObject schema) {
+    public List<String> validate(Map<String, Object> schema) {
         if (schema == null) {
             throw JaException.invalidArgument("schema is required");
         }
@@ -92,15 +87,14 @@ public final class ProviderSchemaSubsetValidator {
      * @param schema root object schema
      * @return {@code true} when native strict schema output can accept the schema
      */
-    public boolean isCompatible(JsonObject schema) {
+    public boolean isCompatible(Map<String, Object> schema) {
         return validate(schema).isEmpty();
     }
 
     /** Requires an object root; nested object rules are handled by the shared node walker. */
-    private static void validateRoot(JsonObject schema, List<String> violations) {
-        JsonValue typeValue = schema.get("type");
-        if (typeValue != null
-                && !(typeValue instanceof JsonString typeName && "object".equals(typeName.value()))) {
+    private static void validateRoot(Map<String, Object> schema, List<String> violations) {
+        Object typeValue = schema.get("type");
+        if (typeValue != null && !"object".equals(typeValue)) {
             violations.add("$.type: root schema type must be object");
         }
         if (!schema.containsKey("properties")) {
@@ -110,8 +104,8 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Recursively checks type declarations, closed objects, arrays, refs, and forbidden keywords. */
     private static void validateSchemaNode(
-            JsonValue value, String path, JsonObject root, List<String> violations) {
-        if (!(value instanceof JsonObject schema)) {
+            Object value, String path, Map<String, Object> root, List<String> violations) {
+        if (!(value instanceof Map<?, ?> schema)) {
             violations.add(path + ": schema must be an object");
             return;
         }
@@ -149,34 +143,34 @@ public final class ProviderSchemaSubsetValidator {
     }
 
     /** Collects and validates declared JSON Schema type names. */
-    private static Set<String> extractTypes(JsonObject schema, String path, List<String> violations) {
+    private static Set<String> extractTypes(Map<?, ?> schema, String path, List<String> violations) {
         Set<String> types = new LinkedHashSet<>();
-        JsonValue typeValue = schema.get("type");
+        Object typeValue = schema.get("type");
         if (typeValue == null) {
             return types;
         }
-        if (typeValue instanceof JsonString stringType) {
-            if (!ALLOWED_TYPES.contains(stringType.value())) {
-                violations.add(path + ".type: unsupported JSON Schema type '" + stringType.value() + "'");
+        if (typeValue instanceof String stringType) {
+            if (!ALLOWED_TYPES.contains(stringType)) {
+                violations.add(path + ".type: unsupported JSON Schema type '" + stringType + "'");
             } else {
-                types.add(stringType.value());
+                types.add(stringType);
             }
             return types;
         }
-        if (typeValue instanceof JsonArray array) {
-            if (array.size() == 0) {
+        if (typeValue instanceof List<?> array) {
+            if (array.isEmpty()) {
                 violations.add(path + ".type: type array must not be empty");
                 return types;
             }
-            for (JsonValue item : array.values()) {
-                if (!(item instanceof JsonString stringType)) {
+            for (Object item : array) {
+                if (!(item instanceof String stringType)) {
                     violations.add(path + ".type: type array entries must be strings");
                     continue;
                 }
-                if (!ALLOWED_TYPES.contains(stringType.value())) {
-                    violations.add(path + ".type: unsupported JSON Schema type '" + stringType.value() + "'");
+                if (!ALLOWED_TYPES.contains(stringType)) {
+                    violations.add(path + ".type: unsupported JSON Schema type '" + stringType + "'");
                 } else {
-                    types.add(stringType.value());
+                    types.add(stringType);
                 }
             }
             return types;
@@ -187,18 +181,18 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Requires closed objects with explicit properties and validates required-name declarations. */
     private static void validateObjectSchema(
-            JsonObject schema, String path, JsonObject root, List<String> violations) {
-        JsonValue additional = schema.get("additionalProperties");
-        if (!(additional instanceof JsonBoolean bool && !bool.value())) {
+            Map<?, ?> schema, String path, Map<String, Object> root, List<String> violations) {
+        Object additional = schema.get("additionalProperties");
+        if (!(additional instanceof Boolean bool && !bool)) {
             violations.add(path + ".additionalProperties: object schema must set additionalProperties to false");
         }
-        JsonValue propertiesValue = schema.get("properties");
-        JsonObject properties = null;
-        if (!(propertiesValue instanceof JsonObject propertiesObject)) {
+        Object propertiesValue = schema.get("properties");
+        Map<?, ?> properties = null;
+        if (!(propertiesValue instanceof Map<?, ?> propertiesObject)) {
             violations.add(path + ".properties: object schema must define properties");
         } else {
             properties = propertiesObject;
-            for (Map.Entry<String, JsonValue> entry : properties.fields().entrySet()) {
+            for (Map.Entry<?, ?> entry : properties.entrySet()) {
                 validateSchemaNode(
                         entry.getValue(),
                         path + ".properties." + entry.getKey(),
@@ -209,16 +203,17 @@ public final class ProviderSchemaSubsetValidator {
         Set<String> declaredRequired = Set.of();
         boolean checkAllRequired = false;
         if (schema.containsKey("required")) {
-            JsonValue requiredValue = schema.get("required");
+            Object requiredValue = schema.get("required");
             declaredRequired = validateRequired(requiredValue, properties, path, violations);
-            checkAllRequired = requiredValue instanceof JsonArray;
-        } else if (properties != null && properties.size() > 0) {
+            checkAllRequired = requiredValue instanceof List<?>;
+        } else if (properties != null && !properties.isEmpty()) {
             checkAllRequired = true;
         }
         // OpenAI strict=true rejects object schemas unless every declared property is required.
-        if (checkAllRequired && properties != null && properties.size() > 0) {
+        if (checkAllRequired && properties != null && !properties.isEmpty()) {
             List<String> missing = new ArrayList<>();
-            for (String propertyName : properties.fields().keySet()) {
+            for (Object rawKey : properties.keySet()) {
+                String propertyName = String.valueOf(rawKey);
                 if (!declaredRequired.contains(propertyName)) {
                     missing.add(propertyName);
                 }
@@ -232,13 +227,13 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Validates that arrays declare exactly one item schema supported by strict providers. */
     private static void validateArraySchema(
-            JsonObject schema, String path, JsonObject root, List<String> violations) {
-        JsonValue items = schema.get("items");
+            Map<?, ?> schema, String path, Map<String, Object> root, List<String> violations) {
+        Object items = schema.get("items");
         if (items == null) {
             violations.add(path + ".items: array schema must define items");
             return;
         }
-        if (!(items instanceof JsonObject)) {
+        if (!(items instanceof Map<?, ?>)) {
             violations.add(path + ".items: items must be a single schema object");
             return;
         }
@@ -247,18 +242,18 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Checks composition arrays recursively without rejecting provider-supported unions upfront. */
     private static void validateComposition(
-            JsonObject schema, String keyword, String path, JsonObject root, List<String> violations) {
+            Map<?, ?> schema, String keyword, String path, Map<String, Object> root, List<String> violations) {
         if (!schema.containsKey(keyword)) {
             return;
         }
-        JsonValue value = schema.get(keyword);
-        if (!(value instanceof JsonArray array) || array.size() == 0) {
+        Object value = schema.get(keyword);
+        if (!(value instanceof List<?> array) || array.isEmpty()) {
             violations.add(path + "." + keyword + ": must be a non-empty array of schema objects");
             return;
         }
         for (int index = 0; index < array.size(); index++) {
-            JsonValue item = array.get(index);
-            if (!(item instanceof JsonObject)) {
+            Object item = array.get(index);
+            if (!(item instanceof Map<?, ?>)) {
                 violations.add(path + "." + keyword + "[" + index + "]: composition entry must be a schema object");
                 continue;
             }
@@ -268,16 +263,16 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Walks definitions so referenced schemas obey the same closed-object strictness. */
     private static void validateDefinitions(
-            JsonObject schema, String keyword, String path, JsonObject root, List<String> violations) {
+            Map<?, ?> schema, String keyword, String path, Map<String, Object> root, List<String> violations) {
         if (!schema.containsKey(keyword)) {
             return;
         }
-        JsonValue value = schema.get(keyword);
-        if (!(value instanceof JsonObject definitions)) {
+        Object value = schema.get(keyword);
+        if (!(value instanceof Map<?, ?> definitions)) {
             violations.add(path + "." + keyword + ": must be an object of schema definitions");
             return;
         }
-        for (Map.Entry<String, JsonValue> entry : definitions.fields().entrySet()) {
+        for (Map.Entry<?, ?> entry : definitions.entrySet()) {
             validateSchemaNode(
                     entry.getValue(),
                     path + "." + keyword + "." + entry.getKey(),
@@ -288,18 +283,17 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Requires required lists to contain unique strings naming declared properties. */
     private static Set<String> validateRequired(
-            JsonValue value, JsonObject properties, String path, List<String> violations) {
-        if (!(value instanceof JsonArray array)) {
+            Object value, Map<?, ?> properties, String path, List<String> violations) {
+        if (!(value instanceof List<?> array)) {
             violations.add(path + ".required: must be an array of property names");
             return Set.of();
         }
         Set<String> seen = new LinkedHashSet<>();
-        for (JsonValue item : array.values()) {
-            if (!(item instanceof JsonString name)) {
+        for (Object item : array) {
+            if (!(item instanceof String property)) {
                 violations.add(path + ".required: entries must be strings");
                 continue;
             }
-            String property = name.value();
             if (property.isBlank()) {
                 violations.add(path + ".required: property names must not be blank");
                 continue;
@@ -317,17 +311,17 @@ public final class ProviderSchemaSubsetValidator {
     }
 
     /** Validates enum declarations are non-empty primitive arrays accepted by strict providers. */
-    private static void validateEnum(JsonObject schema, String path, List<String> violations) {
+    private static void validateEnum(Map<?, ?> schema, String path, List<String> violations) {
         if (!schema.containsKey("enum")) {
             return;
         }
-        JsonValue value = schema.get("enum");
-        if (!(value instanceof JsonArray array) || array.size() == 0) {
+        Object value = schema.get("enum");
+        if (!(value instanceof List<?> array) || array.isEmpty()) {
             violations.add(path + ".enum: enum must be a non-empty array");
             return;
         }
-        for (JsonValue item : array.values()) {
-            if (item instanceof JsonObject || item instanceof JsonArray) {
+        for (Object item : array) {
+            if (item instanceof Map<?, ?> || item instanceof List<?>) {
                 violations.add(path + ".enum: enum entries must be primitive values");
                 return;
             }
@@ -336,12 +330,11 @@ public final class ProviderSchemaSubsetValidator {
 
     /** Accepts only local JSON-pointer references whose targets exist in the same schema document. */
     private static void validateRef(
-            JsonValue refValue, String path, JsonObject root, List<String> violations) {
-        if (!(refValue instanceof JsonString ref)) {
+            Object refValue, String path, Map<String, Object> root, List<String> violations) {
+        if (!(refValue instanceof String target)) {
             violations.add(path + ".$ref: $ref must be a string");
             return;
         }
-        String target = ref.value();
         if (!target.startsWith("#/")) {
             violations.add(path + ".$ref: external or non-local $ref is not supported: " + target);
             return;
@@ -352,16 +345,16 @@ public final class ProviderSchemaSubsetValidator {
     }
 
     /** Resolves a JSON pointer relative to the root schema without loading external resources. */
-    private static boolean pointerExists(JsonObject root, String pointer) {
-        JsonValue current = root;
+    private static boolean pointerExists(Map<String, Object> root, String pointer) {
+        Object current = root;
         for (String rawSegment : pointer.split("/", -1)) {
             String segment = rawSegment.replace("~1", "/").replace("~0", "~");
-            if (current instanceof JsonObject object) {
+            if (current instanceof Map<?, ?> object) {
                 current = object.get(segment);
                 if (current == null) {
                     return false;
                 }
-            } else if (current instanceof JsonArray array) {
+            } else if (current instanceof List<?> array) {
                 try {
                     int index = Integer.parseInt(segment);
                     if (index < 0 || index >= array.size()) {
@@ -375,6 +368,6 @@ public final class ProviderSchemaSubsetValidator {
                 return false;
             }
         }
-        return current instanceof JsonObject;
+        return current instanceof Map<?, ?>;
     }
 }

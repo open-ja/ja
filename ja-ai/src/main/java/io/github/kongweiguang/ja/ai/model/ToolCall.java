@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.ai.model;
 
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -17,7 +18,7 @@ import java.util.Objects;
 public record ToolCall(
         String id,
         String name,
-        JsonObject arguments,
+        Map<String, Object> arguments,
         String argumentsError,
         String thoughtSignature)
         implements ContentBlock {
@@ -39,24 +40,22 @@ public record ToolCall(
         if (name.isBlank()) {
             throw new IllegalArgumentException("Tool call name must not be blank");
         }
-        if (argumentsError != null) {
-            arguments = JsonObject.empty();
-        }
+        arguments = argumentsError != null ? Map.of() : JsonMaps.copyObject(arguments);
     }
 
     /** Creates a tool call without an opaque provider thought signature. */
-    public ToolCall(String id, String name, JsonObject arguments, String argumentsError) {
+    public ToolCall(String id, String name, Map<String, Object> arguments, String argumentsError) {
         this(id, name, arguments, argumentsError, null);
     }
 
     /** Creates a valid tool call without a parse error. */
-    public static ToolCall of(String id, String name, JsonObject arguments) {
+    public static ToolCall of(String id, String name, Map<String, Object> arguments) {
         return new ToolCall(id, name, arguments, null, null);
     }
 
     /** Creates an invalid call whose arguments are guaranteed to be empty and whose error is safe diagnostics. */
     public static ToolCall invalid(String id, String name, String argumentsError) {
-        return new ToolCall(id, name, JsonObject.empty(), argumentsError, null);
+        return new ToolCall(id, name, Map.of(), argumentsError, null);
     }
 
     /** Returns a copy carrying the supplied opaque provider thought signature. */

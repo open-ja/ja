@@ -3,7 +3,7 @@ package io.github.kongweiguang.ja.agent.suspension;
 
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
-import io.github.kongweiguang.ja.ai.json.JsonObject;
+import java.util.Map;
 
 /**
  * Projects raw tool-call arguments into a bounded, secret-safe summary for human approval.
@@ -20,5 +20,5 @@ public interface ApprovalArgumentProjector {
      * @param arguments effective raw arguments after guardrail transforms
      * @return immutable projected argument summary suitable for persistence and display
      */
-    JsonObject project(ToolCallContext context, AgentTool tool, JsonObject arguments);
+    Map<String, Object> project(ToolCallContext context, AgentTool tool, Map<String, Object> arguments);
 }
