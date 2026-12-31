@@ -315,7 +315,8 @@ final class ExecuteToolsPhase {
                     RunTransitionRules.verifyToolStartAllowed(segment.run, original);
                 }
                 try {
-                    synchronized (segment.commitLock) {
+                    segment.commitLock.lock();
+                    try {
                         if (original != null) {
                             RunTransitionRules.verifyToolStartAllowed(segment.run, original);
                         }
@@ -330,6 +331,8 @@ final class ExecuteToolsPhase {
                                 segment.lease.currentFence(), runningIntent.batchId(),
                                 runningIntent.callIndex(), attempt, List.of(), true));
                         confirmedDispatchedCalls.add(runningIntent.callIndex());
+                    } finally {
+                        segment.commitLock.unlock();
                     }
                 } catch (SessionConflictException error) {
                     throw new ToolBatchExecutor.IntentFenceLostException(
@@ -362,12 +365,15 @@ final class ExecuteToolsPhase {
                 }
                 List<JournalEventDraft> drafts = events == null ? List.of() : events;
                 try {
-                    synchronized (segment.commitLock) {
+                    segment.commitLock.lock();
+                    try {
                         return segment.commit(new RunCommit.CommitToolIntentResult(
                                 segment.runKey, segment.run.revision(), segment.session.tipEntryId(),
                                 segment.lease.currentFence(), updatedIntent.batchId(),
                                 updatedIntent.callIndex(), updatedIntent.state(),
                                 updatedIntent.result(), drafts, updatedIntent.projectedResult()));
+                    } finally {
+                        segment.commitLock.unlock();
                     }
                 } catch (SessionConflictException error) {
                     throw new ToolBatchExecutor.IntentFenceLostException(

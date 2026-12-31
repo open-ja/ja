@@ -532,11 +532,14 @@ final class PrepareToolsPhase {
         if (intent.state() != ToolIntentState.PREPARED) {
             return intent;
         }
-        synchronized (segment.commitLock) {
+        segment.commitLock.lock();
+        try {
             segment.commit(new RunCommit.RecordToolIntentRunning(
                     segment.runKey, segment.run.revision(), segment.session.tipEntryId(),
                     segment.lease.currentFence(), intent.batchId(), intent.callIndex(),
                     intent.attempt() + 1, List.of(), chargeToolBudget));
+        } finally {
+            segment.commitLock.unlock();
         }
         if (chargeToolBudget) {
             segment.budgetTracker.settle(null, null, Usage.ZERO, 0, 1);

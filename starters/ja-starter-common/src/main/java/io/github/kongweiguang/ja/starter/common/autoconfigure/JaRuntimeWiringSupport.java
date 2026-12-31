@@ -128,7 +128,7 @@ public final class JaRuntimeWiringSupport {
             CredentialResolver credentialResolver,
             RetryPolicy retryPolicy,
             List<ModelProvider> modelProviders) {
-        JsonCodec codec = new JacksonJsonCodec();
+        JsonCodec codec = JacksonJsonCodec.shared();
         ProviderRegistry registry = ProviderRegistry.createDefault(
                 transport, codec, credentialResolver, retryPolicy);
         modelProviders.forEach(registry::register);

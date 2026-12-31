@@ -6,11 +6,13 @@ import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.solon.properties.JaProperties;
 import io.github.kongweiguang.ja.solon.properties.JaStorageProperties;
+import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
 import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalStorageBundle;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Deque;
+import java.util.Locale;
 import org.noear.solon.core.AppContext;
 
 /**
@@ -41,7 +43,9 @@ public final class JaLocalStoreAutoConfiguration {
             AttachmentBlobStore existingBlobStore,
             Deque<AutoCloseable> ownedCloseables) {
         String configuredDir = resolveLocalDir(storageProperties);
-        LocalStorageBundle bundle = LocalStorageBundle.open(Path.of(configuredDir), clock);
+        JsonlAgentStore.DurabilityMode durabilityMode = resolveDurabilityMode(storageProperties);
+        LocalStorageBundle bundle =
+                LocalStorageBundle.open(Path.of(configuredDir), clock, durabilityMode);
         ownedCloseables.push(bundle);
         context.wrapAndPut(LocalStorageBundle.class, bundle);
         if (existingBlobStore == null && !jaProperties.getBlob().getS3().isEnabled()) {
@@ -72,5 +76,24 @@ public final class JaLocalStoreAutoConfiguration {
         return localDir == null || localDir.isBlank()
                 ? JaStorageProperties.DEFAULT_LOCAL_DIR
                 : localDir;
+    }
+
+    /**
+     * Parses {@code ja.storage.local.durability-mode} case-insensitively, defaulting blank or null
+     * values to {@link JsonlAgentStore.DurabilityMode#STRICT_FSYNC}.
+     */
+    static JsonlAgentStore.DurabilityMode resolveDurabilityMode(JaStorageProperties storageProperties) {
+        String raw = storageProperties.getLocal().getDurabilityMode();
+        if (raw == null || raw.isBlank()) {
+            return JsonlAgentStore.DurabilityMode.STRICT_FSYNC;
+        }
+        String normalized = raw.trim().toUpperCase(Locale.ROOT);
+        return switch (normalized) {
+            case "STRICT_FSYNC" -> JsonlAgentStore.DurabilityMode.STRICT_FSYNC;
+            case "BUFFERED_FLUSH" -> JsonlAgentStore.DurabilityMode.BUFFERED_FLUSH;
+            default -> throw new IllegalArgumentException(
+                    "Invalid ja.storage.local.durability-mode '" + raw
+                            + "'; expected STRICT_FSYNC or BUFFERED_FLUSH");
+        };
     }
 }

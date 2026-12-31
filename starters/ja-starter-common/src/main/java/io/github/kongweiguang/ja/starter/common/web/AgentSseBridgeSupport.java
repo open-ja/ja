@@ -113,8 +113,9 @@ public final class AgentSseBridgeSupport<E> implements AutoCloseable {
                 emitter,
                 sink::detach,
                 () -> {
-                    sink.detach();
-                    adapter.complete(emitter);
+                    if (sink.detach()) {
+                        adapter.complete(emitter);
+                    }
                 },
                 error -> sink.detach());
 

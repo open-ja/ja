@@ -222,6 +222,10 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
             case "model.call_ended" -> {
                 extractModelFromPayload(payload.getObject("model"));
                 accumulateCallUsage(ProtocolJournalSupport.parseUsageObject(payload.getObject("usage")));
+                String replayedStopReason = payload.getString("stopReason");
+                if (!isBlank(replayedStopReason)) {
+                    rawStopReason = replayedStopReason;
+                }
             }
             case "message.end" -> {
                 if (!contentEmittedInTurn) {

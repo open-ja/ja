@@ -34,6 +34,11 @@ public class JaStorageProperties
         if (localProps != null && !localProps.isEmpty()) {
             properties.getLocal().setDir(PropsBindingSupport.readString(
                     localProps, properties.getLocal().getDir(), "dir"));
+            properties.getLocal().setDurabilityMode(PropsBindingSupport.readString(
+                    localProps,
+                    properties.getLocal().getDurabilityMode(),
+                    "durabilityMode",
+                    "durability-mode"));
         }
         Props jdbcProps = storageProps.getProp("jdbc");
         if (jdbcProps != null && !jdbcProps.isEmpty()) {

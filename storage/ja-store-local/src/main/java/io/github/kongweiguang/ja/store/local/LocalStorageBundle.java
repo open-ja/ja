@@ -51,19 +51,46 @@ public final class LocalStorageBundle implements AutoCloseable {
 
     /** Opens a local storage bundle under {@code dataDir} using an explicit {@link Clock}. */
     public static LocalStorageBundle open(Path dataDir, Clock clock) {
-        Objects.requireNonNull(dataDir, "dataDir");
+        return open(
+                dataDir,
+                clock,
+                JsonlAgentStore.DurabilityMode.STRICT_FSYNC,
+                JsonlAgentStore.LockMode.CROSS_PROCESS);
+    }
+
+    /**
+     * Opens a local storage bundle under {@code dataDir} using an explicit {@link Clock} and
+     * {@link JsonlAgentStore.DurabilityMode}, defaulting to {@link JsonlAgentStore.LockMode#CROSS_PROCESS}.
+     */
+    public static LocalStorageBundle open(
+            Path rootDirectory, Clock clock, JsonlAgentStore.DurabilityMode durabilityMode) {
+        return open(rootDirectory, clock, durabilityMode, JsonlAgentStore.LockMode.CROSS_PROCESS);
+    }
+
+    /**
+     * Opens a local storage bundle under {@code rootDirectory} using explicit {@link Clock},
+     * {@link JsonlAgentStore.DurabilityMode}, and {@link JsonlAgentStore.LockMode}.
+     */
+    public static LocalStorageBundle open(
+            Path rootDirectory,
+            Clock clock,
+            JsonlAgentStore.DurabilityMode durabilityMode,
+            JsonlAgentStore.LockMode lockMode) {
+        Objects.requireNonNull(rootDirectory, "rootDirectory");
         Objects.requireNonNull(clock, "clock");
+        Objects.requireNonNull(durabilityMode, "durabilityMode");
+        Objects.requireNonNull(lockMode, "lockMode");
         Path canonicalRoot;
         try {
-            canonicalRoot = LocalAtomicFiles.ensureDirectory(dataDir);
+            canonicalRoot = LocalAtomicFiles.ensureDirectory(rootDirectory);
         } catch (IOException error) {
             throw new SessionStorageException(
-                    "Cannot initialize local storage directory: " + dataDir, error);
+                    "Cannot initialize local storage directory: " + rootDirectory, error);
         }
         Path sessionsDir = canonicalRoot.resolve(SESSIONS_DIR);
         Path blobsDir = canonicalRoot.resolve(BLOBS_DIR);
         Path toolOutputsDir = canonicalRoot.resolve(TOOL_OUTPUTS_DIR);
-        JsonlAgentStore agentStore = new JsonlAgentStore(sessionsDir, clock);
+        JsonlAgentStore agentStore = new JsonlAgentStore(sessionsDir, clock, durabilityMode, lockMode);
         LocalFileAttachmentBlobStore blobStore = new LocalFileAttachmentBlobStore(blobsDir);
         LocalFileToolOutputStore toolOutputStore = new LocalFileToolOutputStore(toolOutputsDir, clock);
         return new LocalStorageBundle(canonicalRoot, agentStore, blobStore, toolOutputStore);

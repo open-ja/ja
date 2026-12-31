@@ -17,8 +17,8 @@ import java.util.regex.Pattern;
  * URL restrictions uniformly across every {@code ja-protocol} request converter.
  *
  * <p>Validates literal IPv4/IPv6 syntax before delegating to {@link InetAddress} so loopback,
- * link-local, RFC1918 private, unspecified, multicast, CGNAT, IPv6 ULA, IPv4-mapped/translated, and
- * NAT64 targets are blocked without accidental DNS lookups.
+ * link-local, RFC1918 private, unspecified, multicast, CGNAT, IPv6 ULA, IPv4-mapped/translated,
+ * NAT64, 6to4, and Teredo targets are blocked without accidental DNS lookups.
  *
  * @author kongweiguang
  */
@@ -203,6 +203,9 @@ public final class ProtocolMediaGuard {
         if (host.startsWith("[") && host.endsWith("]") && host.length() >= 2) {
             host = host.substring(1, host.length() - 1);
         }
+        if (host.startsWith(".") || host.contains("..")) {
+            return true;
+        }
         while (host.endsWith(".")) {
             host = host.substring(0, host.length() - 1);
         }
@@ -232,14 +235,12 @@ public final class ProtocolMediaGuard {
     }
 
     private static boolean isBlockedIpv6Literal(String host) {
-        int zoneIndex = host.indexOf('%');
-        String literal = zoneIndex >= 0 ? host.substring(0, zoneIndex) : host;
-        if (!CANONICAL_IPV6.matcher(literal).matches()) {
+        if (host.indexOf('%') >= 0 || !CANONICAL_IPV6.matcher(host).matches()) {
             return true;
         }
         try {
             // Brackets force InetAddress to treat the input strictly as an IPv6 literal (zero DNS).
-            return isBlockedAddress(InetAddress.getByName("[" + literal + "]"));
+            return isBlockedAddress(InetAddress.getByName("[" + host + "]"));
         } catch (UnknownHostException error) {
             return true;
         }
@@ -267,10 +268,13 @@ public final class ProtocolMediaGuard {
                     || (b0 == 198 && (b1 == 18 || b1 == 19)) || b0 >= 240;
         }
         if (bytes.length == 16) {
-            // fc00::/7 (ULA), ::ffff:0:0/96 (IPv4-translated), 64:ff9b:1::/48 (local NAT64).
+            // fc00::/7 (ULA), ::ffff:0:0/96 (IPv4-translated), 64:ff9b:1::/48 (local NAT64),
+            // 2002::/16 (6to4), 2001:0000::/32 (Teredo).
             if (((bytes[0] & 0xFF) & 0xFE) == 0xFC
                     || matchesPrefix(bytes, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0)
-                    || matchesPrefix(bytes, 0, 0x64, 0xFF, 0x9B, 0, 1)) {
+                    || matchesPrefix(bytes, 0, 0x64, 0xFF, 0x9B, 0, 1)
+                    || matchesPrefix(bytes, 0x20, 0x02)
+                    || matchesPrefix(bytes, 0x20, 0x01, 0, 0)) {
                 return true;
             }
             // IPv4-compatible (::a.b.c.d) and well-known NAT64 (64:ff9b::/96).

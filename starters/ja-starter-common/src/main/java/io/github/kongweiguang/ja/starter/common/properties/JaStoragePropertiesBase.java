@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.starter.common.properties;
 
+import java.util.Locale;
+
 /**
  * Unified storage mode and nested group definitions bound under {@code ja.storage.*}.
  *
@@ -49,7 +51,11 @@ public abstract class JaStoragePropertiesBase {
      * @author kongweiguang
      */
     public static class Local {
+        /** Default JSONL durability mode for {@code LocalStorageBundle}. */
+        public static final String DEFAULT_DURABILITY_MODE = "STRICT_FSYNC";
+
         private String dir = DEFAULT_LOCAL_DIR;
+        private String durabilityMode = DEFAULT_DURABILITY_MODE;
 
         /** Returns the root directory for {@code LocalStorageBundle}. */
         public String getDir() {
@@ -59,6 +65,25 @@ public abstract class JaStoragePropertiesBase {
         /** Sets the root directory for {@code LocalStorageBundle}; blank reverts to default. */
         public void setDir(String dir) {
             this.dir = dir == null || dir.isBlank() ? DEFAULT_LOCAL_DIR : dir;
+        }
+
+        /**
+         * Returns the JSONL durability mode for {@code LocalStorageBundle}: {@code STRICT_FSYNC}
+         * (default, fsyncs every WAL append and atomic rewrite) or {@code BUFFERED_FLUSH} (relies
+         * on the OS page cache while preserving cross-process file locks).
+         */
+        public String getDurabilityMode() {
+            return durabilityMode;
+        }
+
+        /**
+         * Sets the JSONL durability mode for {@code LocalStorageBundle}; {@code null} or blank
+         * reverts to {@code STRICT_FSYNC}, and non-blank values are trimmed and upper-cased.
+         */
+        public void setDurabilityMode(String durabilityMode) {
+            this.durabilityMode = durabilityMode == null || durabilityMode.isBlank()
+                    ? DEFAULT_DURABILITY_MODE
+                    : durabilityMode.trim().toUpperCase(Locale.ROOT);
         }
     }
 

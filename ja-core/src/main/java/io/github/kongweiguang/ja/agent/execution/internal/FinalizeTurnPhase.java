@@ -263,10 +263,13 @@ final class FinalizeTurnPhase {
                 if (refreshed == null || refreshed.state().isTerminal()) {
                     throw conflict;
                 }
-                synchronized (segment.commitLock) {
+                segment.commitLock.lock();
+                try {
                     segment.run = refreshed;
                     deps.runExecutionStore().findCheckpoint(segment.runKey)
                             .ifPresent(cp -> segment.checkpoint = cp);
+                } finally {
+                    segment.commitLock.unlock();
                 }
                 LOGGER.debug(
                         "Retrying turn finalization for run {} after newly arrived durable commands (attempt {})",

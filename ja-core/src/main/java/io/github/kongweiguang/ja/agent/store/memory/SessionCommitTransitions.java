@@ -393,12 +393,13 @@ final class SessionCommitTransitions {
         if (!requested.state().isTerminal()) {
             throw JaException.invalidArgument("FinishRun requires a terminal target run state");
         }
+        // Match JDBC guard ordering so invalid terminal transitions fail before pending-command conflicts.
+        run.state().transitionTo(requested.state());
         if (requested.state() == RunState.COMPLETED && runs.hasPendingSteerOrFollowUp(run.runId())) {
             throw new SessionConflictException(
                     tree.snapshot().sessionId(),
                     RunTransitionRules.PENDING_COMMANDS_CONFLICT_PREFIX + run.runId());
         }
-        run.state().transitionTo(requested.state());
         RunCheckpoint activeCheckpoint = runs.getCheckpoint(run.runId());
         if (activeCheckpoint != null && activeCheckpoint.batchId() != null) {
             RunTransitionRules.verifyNoUnresolvedInFlightIntents(

@@ -44,6 +44,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,7 +53,8 @@ import org.slf4j.LoggerFactory;
  * segment.
  *
  * <p>Extracted from {@code RunEngine.SegmentState} so all six execution phases operate on a single
- * explicit state carrier. Commit cursor updates serialize on {@link #commitLock} so concurrent
+ * explicit state carrier. Commit cursor updates serialize on {@link #commitLock} (a
+ * {@link ReentrantLock} to avoid pinning Java 21 virtual threads during store I/O) so concurrent
  * tool-intent lifecycle callbacks never race on {@code expectedRevision}.
  *
  * @author kongweiguang
@@ -75,7 +77,7 @@ final class RunSegmentContext {
     }
 
     private final RunEngine.Dependencies deps;
-    final Object commitLock = new Object();
+    final ReentrantLock commitLock = new ReentrantLock();
     final RunEngine.RunHandle handle;
     final RunKey runKey;
     final SegmentLease lease;
@@ -451,7 +453,8 @@ final class RunSegmentContext {
     /** Commits a fenced mutation while updating cached segment pointers under {@link #commitLock}. */
     CommitResult commit(RunCommit commit) {
         CommitResult result;
-        synchronized (commitLock) {
+        commitLock.lock();
+        try {
             result = deps.runExecutionStore().commit(commit);
             session = result.session();
             run = result.run();
@@ -461,6 +464,8 @@ final class RunSegmentContext {
             if (executionSegment != null) {
                 executionSegment.markDurableProgressCommitted();
             }
+        } finally {
+            commitLock.unlock();
         }
         if (!result.appendedEvents().isEmpty()) {
             handle.onCommittedEvents(result.appendedEvents());

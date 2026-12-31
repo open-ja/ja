@@ -38,12 +38,10 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Coordinates atomic {@link RunCommit} state transitions across the JDBC sub-DAOs inside a
@@ -471,15 +469,10 @@ public final class JdbcRunCommitExecutor {
         }
         SuspensionBatch consumed = suspensionDao.prepareConsumeReadyBatch(
                 connection, run.key(), c.consumedSuspensionBatchId(), forUpdate);
-        Set<String> intentIds = new HashSet<>();
-        if (c.checkpoint().batchId() != null) {
-            for (ToolIntent intent : intentDao.findBatch(connection, run.key(), c.checkpoint().batchId())) {
-                intentIds.add(intent.intentId());
-            }
-        }
-        // Validate every non-null intentId even when checkpoint.batchId() is null.
+        // Validate every non-null intentId across all batches of the run (even when
+        // checkpoint.batchId() is null) to stay consistent with InMemory/JSONL stores.
         for (SuspensionItem item : c.nextSuspension().items()) {
-            if (item.intentId() != null && !intentIds.contains(item.intentId())) {
+            if (item.intentId() != null && !intentDao.hasIntent(connection, run.key(), item.intentId())) {
                 throw JaException.invalidArgument(
                         "Suspension item '" + item.itemId() + "' references missing intentId '"
                                 + item.intentId() + "'");

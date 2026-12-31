@@ -58,8 +58,8 @@ import java.util.Objects;
  * domain record serialization, applying recursive {@link SensitiveDataSanitizer} redaction and
  * binary/replay-signature omission only on the public SSE wire projection. Hot-path streaming
  * deltas ({@code TextDelta}, {@code ThinkingDelta}, {@code ToolCallDelta}) emit directly through
- * a reusable thread-local {@link StringBuilder} with single-pass RFC 8259 escaping to avoid
- * intermediate {@link JsonObject} trees and generator overhead.
+ * a {@link StringBuilder} when backed by a default-formatted {@link JacksonJsonCodec}, reusing a
+ * bounded thread-local buffer only on platform threads to avoid virtual-thread heap retention.
  *
  * @author kongweiguang
  */
@@ -70,8 +70,7 @@ public final class AgentEventWireCodec {
     private static final String EMPTY_JSON_OBJECT = "{}";
     private static final int MAX_ERROR_MESSAGE_CHARS = 1_024;
     private static final int DEFAULT_DELTA_BUFFER_CHARS = 512;
-    private static final int MAX_RETAINED_DELTA_BUFFER_CHARS = 65_536;
-    private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
+    private static final int MAX_RETAINED_DELTA_BUFFER_CHARS = 8_192;
     private static final ThreadLocal<StringBuilder> DELTA_BUFFER =
             ThreadLocal.withInitial(() -> new StringBuilder(DEFAULT_DELTA_BUFFER_CHARS));
 
@@ -106,7 +105,8 @@ public final class AgentEventWireCodec {
         Objects.requireNonNull(deliveryMode, "deliveryMode");
         if (event instanceof AgentEvent.MessageDelta messageDelta
                 && isFastDelta(messageDelta.delta())
-                && jsonCodec instanceof JacksonJsonCodec) {
+                && jsonCodec instanceof JacksonJsonCodec jacksonCodec
+                && jacksonCodec.usesDefaultFormatting()) {
             return encodeFastMessageDelta(
                     messageDelta, journalCursor, streamEpoch, liveSequence, deliveryMode);
         }
@@ -404,8 +404,12 @@ public final class AgentEventWireCodec {
         }
         String safeDelta = sanitizeText(rawDelta);
         RunKey runKey = event.runKey();
-        StringBuilder sb = DELTA_BUFFER.get();
-        sb.setLength(0);
+        boolean virtual = Thread.currentThread().isVirtual();
+        StringBuilder sb = virtual
+                ? new StringBuilder(DEFAULT_DELTA_BUFFER_CHARS) : DELTA_BUFFER.get();
+        if (!virtual) {
+            sb.setLength(0);
+        }
         try {
             sb.append("{\"event\":\"message.delta\",\"id\":\"")
                     .append(journalCursor)
@@ -440,50 +444,24 @@ public final class AgentEventWireCodec {
             sb.append("}}}");
             return sb.toString();
         } finally {
-            if (sb.capacity() > MAX_RETAINED_DELTA_BUFFER_CHARS) {
-                DELTA_BUFFER.remove();
-            } else {
-                sb.setLength(0);
+            if (!virtual) {
+                if (sb.capacity() > MAX_RETAINED_DELTA_BUFFER_CHARS) {
+                    DELTA_BUFFER.remove();
+                } else {
+                    sb.setLength(0);
+                }
             }
         }
     }
 
-    /** Appends a JSON string literal escaped per RFC 8259 (uppercase hex matching Jackson), or {@code null}. */
+    /** Appends a JSON string literal escaped per RFC 8259 via {@link JacksonJsonCodec}, or {@code null}. */
     private static void appendJsonStringOrNull(StringBuilder sb, String value) {
         if (value == null) {
             sb.append("null");
             return;
         }
         sb.append('"');
-        int len = value.length();
-        int segmentStart = 0;
-        for (int i = 0; i < len; i++) {
-            char c = value.charAt(i);
-            if (c >= 0x20 && c != '"' && c != '\\') {
-                continue;
-            }
-            if (i > segmentStart) {
-                sb.append(value, segmentStart, i);
-            }
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    sb.append("\\u00");
-                    sb.append(HEX_DIGITS[(c >>> 4) & 0x0F]);
-                    sb.append(HEX_DIGITS[c & 0x0F]);
-                }
-            }
-            segmentStart = i + 1;
-        }
-        if (segmentStart < len) {
-            sb.append(value, segmentStart, len);
-        }
+        JacksonJsonCodec.appendEscapedString(sb, value);
         sb.append('"');
     }
 

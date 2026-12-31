@@ -14,6 +14,7 @@ import io.github.kongweiguang.ja.agent.delivery.WireTranslationSession;
 import io.github.kongweiguang.ja.agent.event.AgentEvent;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
@@ -139,6 +140,62 @@ class Wave1AProtocolRegressionTest {
                 policy,
                 host -> new InetAddress[] {InetAddress.getByAddress(new byte[] {93, (byte) 184, (byte) 216, 34})})
                 .toString());
+    }
+
+    /** Verifies empty DNS labels, IPv6 zone IDs, and 6to4/Teredo tunneling prefixes are blocked. */
+    @Test
+    void mediaGuardBlocksEmptyLabelsZoneIdsAndTunnelPrefixes() {
+        ProtocolMediaPolicy policy = new ProtocolMediaPolicy(true, 1024 * 1024);
+        List<String> blockedUrls = List.of(
+                "http://foo..bar/a.png",
+                "http://.example.com/a.png",
+                "http://[2606:2800:220:1::1%25lo]/a.png",
+                "http://[2002:7f00:0001::1]/a.png",
+                "http://[2001:0000::1]/a.png");
+        for (String url : blockedUrls) {
+            assertThrows(
+                    JaException.class,
+                    () -> ProtocolMediaGuard.validateRemoteMediaUrl(
+                            url,
+                            policy,
+                            host -> {
+                                throw new UnknownHostException(host);
+                            }),
+                    "Expected SSRF guard to block " + url);
+        }
+    }
+
+    /** Verifies replayed model.call_ended restores rawStopReason so Anthropic emits stop_sequence. */
+    @Test
+    void replayedModelCallEndedRestoresRawStopReason() {
+        ProtocolAdapter adapter = new AnthropicMessagesProtocolAdapter(CODEC);
+        WireSessionContext context = new WireSessionContext(RUN_KEY, 1L, DeliveryCursor.START);
+        WireTranslationSession session = adapter.streamTranslator(ProtocolStreamOptions.defaults()).open(context);
+
+        JournalEvent callEnded = new JournalEvent(
+                RUN_KEY,
+                1L,
+                "model.call_ended",
+                null,
+                JsonObject.builder().put("stopReason", "stop_sequence").build(),
+                T0);
+        JournalEvent completed = new JournalEvent(
+                RUN_KEY, 2L, "run.completed", null, JsonObject.empty(), T0);
+
+        List<WireFrame> frames = new ArrayList<>();
+        frames.addAll(session.onReplayedJournal(callEnded, 1L));
+        frames.addAll(session.onReplayedJournal(completed, 1L));
+
+        String stopReason = null;
+        for (WireFrame frame : frames) {
+            if ("message_delta".equals(frame.event())) {
+                JsonObject delta = CODEC.parseObject(frame.data()).getObject("delta");
+                if (delta != null) {
+                    stopReason = delta.getString("stop_reason");
+                }
+            }
+        }
+        assertEquals("stop_sequence", stopReason);
     }
 
     private static List<WireFrame> emit(

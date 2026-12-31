@@ -42,6 +42,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -95,6 +96,7 @@ public final class InMemoryAgentStore implements AgentStore {
     private final int[] runStateCounts = new int[RUN_STATES.length];
     private final Map<String, BigDecimal> costByCurrency = new TreeMap<>();
     private final Map<String, Integer> costCountByCurrency = new HashMap<>();
+    private final Map<String, TreeMap<Integer, Integer>> costScaleCountsByCurrency = new HashMap<>();
 
     /** Creates an empty in-memory agent store using the UTC system clock. */
     public InMemoryAgentStore() {
@@ -784,17 +786,24 @@ public final class InMemoryAgentStore implements AgentStore {
         }
     }
 
-    /** Adds one run's estimated cost and increments its currency contributor count. */
+    /** Adds one run's estimated cost and tracks contributor count and active decimal scales. */
     private void addCostLocked(MoneyAmount estimated) {
         if (estimated == null || estimated.amount() == null) {
             return;
         }
         String currency = normalizeCurrency(estimated);
-        costByCurrency.merge(currency, estimated.amount(), BigDecimal::add);
+        BigDecimal amount = estimated.amount();
+        costByCurrency.merge(currency, amount, BigDecimal::add);
         costCountByCurrency.merge(currency, 1, Integer::sum);
+        costScaleCountsByCurrency
+                .computeIfAbsent(currency, ignored -> new TreeMap<>())
+                .merge(amount.scale(), 1, Integer::sum);
     }
 
-    /** Subtracts one run's estimated cost, dropping the currency entry when the last contributor leaves. */
+    /**
+     * Subtracts one run's estimated cost and rescales the remaining sum to the maximum scale of
+     * active contributors so incremental totals match a fresh {@link BigDecimal#add} scan.
+     */
     private void removeCostLocked(MoneyAmount estimated) {
         if (estimated == null || estimated.amount() == null) {
             return;
@@ -804,11 +813,32 @@ public final class InMemoryAgentStore implements AgentStore {
         if (prevCount == null || prevCount <= 1) {
             costCountByCurrency.remove(currency);
             costByCurrency.remove(currency);
-        } else {
-            costCountByCurrency.put(currency, prevCount - 1);
-            BigDecimal prevTotal = costByCurrency.get(currency);
-            costByCurrency.put(currency, prevTotal.subtract(estimated.amount()));
+            costScaleCountsByCurrency.remove(currency);
+            return;
         }
+        BigDecimal amount = estimated.amount();
+        costCountByCurrency.put(currency, prevCount - 1);
+        BigDecimal nextTotal = costByCurrency.get(currency).subtract(amount);
+        TreeMap<Integer, Integer> scaleCounts = costScaleCountsByCurrency.get(currency);
+        if (scaleCounts != null) {
+            int removedScale = amount.scale();
+            Integer scaleCount = scaleCounts.get(removedScale);
+            if (scaleCount != null) {
+                if (scaleCount <= 1) {
+                    scaleCounts.remove(removedScale);
+                } else {
+                    scaleCounts.put(removedScale, scaleCount - 1);
+                }
+            }
+            if (!scaleCounts.isEmpty()) {
+                int maxScale = scaleCounts.lastKey();
+                if (nextTotal.scale() != maxScale) {
+                    // Exact because every remaining addend has scale <= maxScale.
+                    nextTotal = nextTotal.setScale(maxScale, RoundingMode.UNNECESSARY);
+                }
+            }
+        }
+        costByCurrency.put(currency, nextTotal);
     }
 
     private static String normalizeCurrency(MoneyAmount estimated) {

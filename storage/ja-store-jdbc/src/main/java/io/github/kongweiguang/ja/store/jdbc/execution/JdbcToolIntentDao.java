@@ -68,6 +68,11 @@ public final class JdbcToolIntentDao {
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
                     + "AND run_id = ? AND batch_id = ? LIMIT 1";
 
+    private static final String EXISTS_INTENT =
+            "SELECT 1 FROM ja_tool_intent "
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
+                    + "AND run_id = ? AND batch_id = ? AND call_index = ? LIMIT 1";
+
     private static final String EXISTS_OUTCOME_UNKNOWN_FOR_SESSION =
             "SELECT 1 FROM ja_tool_intent "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? "
@@ -179,6 +184,43 @@ public final class JdbcToolIntentDao {
         Objects.requireNonNull(batchId, "batchId");
         return JdbcValues.exists(
                 connection, EXISTS_BATCH, s -> JdbcValues.bindBatchKey(s, 1, runKey, batchId));
+    }
+
+    /**
+     * Returns {@code true} when an intent matching {@code intentId} ({@code batchId:callIndex})
+     * exists in any batch of {@code runKey}.
+     *
+     * <p>Parses from the last colon and verifies canonical round-trip formatting so batch IDs
+     * containing colons resolve cleanly while non-canonical indices (such as {@code "+1"} or
+     * {@code "01"}) return {@code false}, matching {@code ToolIntent#intentId()} equality.
+     */
+    public boolean hasIntent(Connection connection, RunKey runKey, String intentId)
+            throws SQLException {
+        Objects.requireNonNull(runKey, "runKey");
+        if (intentId == null) {
+            return false;
+        }
+        int separator = intentId.lastIndexOf(':');
+        if (separator <= 0 || separator == intentId.length() - 1) {
+            return false;
+        }
+        String batchId = intentId.substring(0, separator);
+        int callIndex;
+        try {
+            callIndex = Integer.parseInt(intentId.substring(separator + 1));
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+        if (callIndex < 0 || !(batchId + ":" + callIndex).equals(intentId)) {
+            return false;
+        }
+        return JdbcValues.exists(
+                connection,
+                EXISTS_INTENT,
+                s -> {
+                    JdbcValues.bindBatchKey(s, 1, runKey, batchId);
+                    s.setInt(6, callIndex);
+                });
     }
 
     /** Returns {@code true} when any intent in {@code sessionKey} remains {@code OUTCOME_UNKNOWN}. */

@@ -111,6 +111,8 @@ public final class JsonlAgentStore implements AgentStore {
     private static final String ATTACHMENT_SUFFIX = ".attachments";
     private static final String ATTACHMENT_FILE_SUFFIX = ".bin";
     private static final long MAX_ATTACHMENT_READ_BYTES = 25L * 1024L * 1024L;
+    private static final long RACY_MTIME_WINDOW_MS = 50L;
+    private static final int MAX_TAIL_CHECK_BYTES = 64 * 1024;
     private static final Logger LOGGER = LoggerFactory.getLogger(JsonlAgentStore.class);
     private static final ReentrantLock CHILD_ADMISSION_LOCK = new ReentrantLock();
     private static final Comparator<SessionSnapshot> SESSION_ORDER = Comparator
@@ -131,6 +133,8 @@ public final class JsonlAgentStore implements AgentStore {
     private final Clock clock;
     private final boolean useAtomicRewrite;
     private final DurabilityMode durabilityMode;
+    private final LockMode lockMode;
+    private final PostAppendSyncer postAppendSyncer;
     private final ConcurrentHashMap<Path, CachedLog> logCache = new ConcurrentHashMap<>();
 
     /**
@@ -147,6 +151,23 @@ public final class JsonlAgentStore implements AgentStore {
         BUFFERED_FLUSH
     }
 
+    /**
+     * Controls whether locking and cache validation coordinate across OS processes or stay within
+     * one owning JVM process.
+     *
+     * <p>{@link #CROSS_PROCESS} uses OS {@link java.nio.channels.FileLock} stripes and validates
+     * cached logs against file attributes and a racy-mtime tail check on reads.
+     * {@link #IN_PROCESS} acquires only the JVM 64-stripe {@link ReentrantLock} pool and treats
+     * {@code logCache} as authoritative within the process, removing per-call lock-file and stat
+     * syscalls for single-process deployments.
+     */
+    public enum LockMode {
+        /** Serializes across threads and OS processes and revalidates cached file attributes. */
+        CROSS_PROCESS,
+        /** Serializes only inside the current JVM and trusts the in-memory log cache on hits. */
+        IN_PROCESS
+    }
+
     /** Creates a store rooted at the supplied path string, creating the directory if absent. */
     public JsonlAgentStore(String directory) {
         this(Path.of(directory));
@@ -154,7 +175,14 @@ public final class JsonlAgentStore implements AgentStore {
 
     /** Creates a store rooted at the supplied directory, creating it if absent. */
     public JsonlAgentStore(Path directory) {
-        this(directory, LocalAtomicFiles::forceDirectoryBestEffort, Clock.systemUTC(), false, DurabilityMode.STRICT_FSYNC);
+        this(
+                directory,
+                LocalAtomicFiles::forceDirectoryBestEffort,
+                Clock.systemUTC(),
+                false,
+                DurabilityMode.STRICT_FSYNC,
+                LockMode.CROSS_PROCESS,
+                null);
     }
 
     /**
@@ -162,18 +190,49 @@ public final class JsonlAgentStore implements AgentStore {
      * expiry checks so it stays aligned with the owning {@code AgentRuntime} clock.
      */
     public JsonlAgentStore(Path directory, Clock clock) {
-        this(directory, LocalAtomicFiles::forceDirectoryBestEffort, clock, false, DurabilityMode.STRICT_FSYNC);
+        this(
+                directory,
+                LocalAtomicFiles::forceDirectoryBestEffort,
+                clock,
+                false,
+                DurabilityMode.STRICT_FSYNC,
+                LockMode.CROSS_PROCESS,
+                null);
     }
 
     /**
      * Creates a store rooted at {@code directory} with an explicit {@code clock} and
-     * {@link DurabilityMode}.
+     * {@link DurabilityMode}, defaulting to {@link LockMode#CROSS_PROCESS}.
      *
      * @param directory session storage directory
      * @param clock clock for timestamps and lease expiry checks
      * @param durabilityMode fsync durability mode for WAL appends and atomic rewrites
      */
     public JsonlAgentStore(Path directory, Clock clock, DurabilityMode durabilityMode) {
+        this(directory, clock, durabilityMode, LockMode.CROSS_PROCESS);
+    }
+
+    /**
+     * Creates a store rooted at {@code directory} with explicit {@code clock},
+     * {@link DurabilityMode}, and {@link LockMode}.
+     *
+     * @param directory session storage directory
+     * @param clock clock for timestamps and lease expiry checks
+     * @param durabilityMode fsync durability mode for WAL appends and atomic rewrites
+     * @param lockMode locking and cache validation scope
+     */
+    public JsonlAgentStore(
+            Path directory, Clock clock, DurabilityMode durabilityMode, LockMode lockMode) {
+        this(directory, clock, durabilityMode, lockMode, null);
+    }
+
+    /** Creates a store with an injectable post-append durability hook for fault testing. */
+    JsonlAgentStore(
+            Path directory,
+            Clock clock,
+            DurabilityMode durabilityMode,
+            LockMode lockMode,
+            PostAppendSyncer postAppendSyncer) {
         this(
                 directory,
                 Objects.requireNonNull(durabilityMode, "durabilityMode") == DurabilityMode.BUFFERED_FLUSH
@@ -181,17 +240,33 @@ public final class JsonlAgentStore implements AgentStore {
                         : LocalAtomicFiles::forceDirectoryBestEffort,
                 clock,
                 false,
-                durabilityMode);
+                durabilityMode,
+                lockMode,
+                postAppendSyncer);
     }
 
     /** Creates a store with an injectable directory syncer for durability fault testing. */
     JsonlAgentStore(Path directory, DirectorySyncer directorySyncer) {
-        this(directory, directorySyncer, Clock.systemUTC(), true, DurabilityMode.STRICT_FSYNC);
+        this(
+                directory,
+                directorySyncer,
+                Clock.systemUTC(),
+                true,
+                DurabilityMode.STRICT_FSYNC,
+                LockMode.CROSS_PROCESS,
+                null);
     }
 
     /** Creates a store with injectable directory syncer and clock for deterministic testing. */
     JsonlAgentStore(Path directory, DirectorySyncer directorySyncer, Clock clock) {
-        this(directory, directorySyncer, clock, true, DurabilityMode.STRICT_FSYNC);
+        this(
+                directory,
+                directorySyncer,
+                clock,
+                true,
+                DurabilityMode.STRICT_FSYNC,
+                LockMode.CROSS_PROCESS,
+                null);
     }
 
     private JsonlAgentStore(
@@ -199,12 +274,16 @@ public final class JsonlAgentStore implements AgentStore {
             DirectorySyncer directorySyncer,
             Clock clock,
             boolean useAtomicRewrite,
-            DurabilityMode durabilityMode) {
+            DurabilityMode durabilityMode,
+            LockMode lockMode,
+            PostAppendSyncer postAppendSyncer) {
         Objects.requireNonNull(directory, "directory");
         this.directorySyncer = Objects.requireNonNull(directorySyncer, "directorySyncer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.useAtomicRewrite = useAtomicRewrite;
         this.durabilityMode = Objects.requireNonNull(durabilityMode, "durabilityMode");
+        this.lockMode = Objects.requireNonNull(lockMode, "lockMode");
+        this.postAppendSyncer = postAppendSyncer;
         try {
             this.directory = LocalAtomicFiles.ensureDirectory(directory);
             this.locksDirectory = LocalAtomicFiles.ensureDirectory(
@@ -226,6 +305,13 @@ public final class JsonlAgentStore implements AgentStore {
     interface DirectorySyncer {
         /** Forces directory metadata to stable storage. */
         void force(Path directory) throws IOException;
+    }
+
+    /** Post-append durability hook isolated for fault-injection testing. */
+    @FunctionalInterface
+    interface PostAppendSyncer {
+        /** Invoked after all bytes of an appended JSONL line have been written to {@code channel}. */
+        void afterFullLineWrite(Path path, FileChannel channel) throws IOException;
     }
 
     /** Creates and atomically persists a version-zero session header. */
@@ -267,7 +353,7 @@ public final class JsonlAgentStore implements AgentStore {
     public SessionSnapshot branch(SessionKey key, long expectedVersion, String targetEntryId) {
         Path path = fileFor(key);
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, key);
+            Log log = readLogForMutation(path, key);
             SessionSnapshot before = log.state().snapshot();
             SessionSnapshot after = log.state().branch(expectedVersion, targetEntryId);
             if (!before.equals(after)) {
@@ -283,7 +369,7 @@ public final class JsonlAgentStore implements AgentStore {
             SessionKey key, long expectedVersion, String title, Map<String, String> metadata) {
         Path path = fileFor(key);
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, key);
+            Log log = readLogForMutation(path, key);
             SessionSnapshot after = log.state().updateMetadata(expectedVersion, title, metadata);
             appendOrRewrite(path, log, SessionStoreJson.snapshotLine(after));
             return after;
@@ -398,7 +484,7 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(command, "command");
         Path path = fileFor(command.sessionKey());
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, command.sessionKey());
+            Log log = readLogForMutation(path, command.sessionKey());
             SessionState.StartDelta delta = log.state().start(command);
             if (delta.result().idempotentReplay()) {
                 return delta.result();
@@ -425,11 +511,10 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(runKey, "runKey");
         Path path = fileFor(runKey.sessionKey());
         return withLock(path, () -> {
-            Log log = readLog(path);
+            Log log = readOptionalLogForMutation(path, runKey.sessionKey());
             if (log.state() == null) {
                 return Optional.empty();
             }
-            verifyHeaderKey(log.state(), runKey.sessionKey(), path);
             Optional<StoredRun> claimed = log.state().claim(runKey, ownerId, now, leaseUntil);
             if (claimed.isEmpty()) {
                 return Optional.empty();
@@ -448,11 +533,10 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(runKey, "runKey");
         Path path = fileFor(runKey.sessionKey());
         return withLock(path, () -> {
-            Log log = readLog(path);
+            Log log = readOptionalLogForMutation(path, runKey.sessionKey());
             if (log.state() == null) {
                 return RenewResult.fenceLost();
             }
-            verifyHeaderKey(log.state(), runKey.sessionKey(), path);
             SessionState.RenewOutcome outcome = log.state().renew(runKey, fence, newLeaseUntil);
             if (!outcome.result().isOwned()) {
                 return RenewResult.fenceLost();
@@ -471,7 +555,7 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(request, "request");
         Path path = fileFor(request.runKey().sessionKey());
         return withChildAdmissionLock(() -> withLock(path, () -> {
-            Log log = readRequiredLog(path, request.runKey().sessionKey());
+            Log log = readLogForMutation(path, request.runKey().sessionKey());
             SessionState.CancelDelta delta = log.state().requestCancel(request);
             if (delta.persisted()) {
                 String line = SessionStoreJson.runCancelLine(
@@ -550,7 +634,7 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(commit, "commit");
         Path path = fileFor(commit.runKey().sessionKey());
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, commit.runKey().sessionKey());
+            Log log = readLogForMutation(path, commit.runKey().sessionKey());
             SessionState.CommitDelta delta = log.state().commit(commit);
             if (delta.result().idempotentReplay()) {
                 return delta.result();
@@ -738,7 +822,7 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(runKey, "runKey");
         Path path = fileFor(runKey.sessionKey());
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, runKey.sessionKey());
+            Log log = readLogForMutation(path, runKey.sessionKey());
             SuspensionSubmitResult result = log.state().submit(runKey, batchId, submission, now);
             if (!result.idempotentReplay()) {
                 appendOrRewrite(path, log, SessionStoreJson.suspensionSubmitLine(result.batch()));
@@ -755,11 +839,10 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(now, "now");
         Path path = fileFor(runKey.sessionKey());
         return withLock(path, () -> {
-            Log log = readLog(path);
+            Log log = readOptionalLogForMutation(path, runKey.sessionKey());
             if (log.state() == null) {
                 return Optional.empty();
             }
-            verifyHeaderKey(log.state(), runKey.sessionKey(), path);
             Optional<SuspensionBatch> cancelled = log.state().cancelOpen(runKey, actor, reason, now);
             if (cancelled.isPresent()) {
                 appendOrRewrite(path, log, SessionStoreJson.suspensionCancelLine(cancelled.get()));
@@ -794,7 +877,7 @@ public final class JsonlAgentStore implements AgentStore {
         Objects.requireNonNull(command, "command");
         Path path = fileFor(command.runKey().sessionKey());
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, command.runKey().sessionKey());
+            Log log = readLogForMutation(path, command.runKey().sessionKey());
             RunCommandAck ack = log.state().enqueueCommand(command);
             if (!ack.duplicate()) {
                 appendOrRewrite(path, log, SessionStoreJson.runCommandLine(ack.command()));
@@ -831,7 +914,7 @@ public final class JsonlAgentStore implements AgentStore {
         }
         Path path = fileFor(runKey.sessionKey());
         withLock(path, () -> {
-            Log log = readRequiredLog(path, runKey.sessionKey());
+            Log log = readLogForMutation(path, runKey.sessionKey());
             List<RunCommand> updated = log.state().markCommandsConsumed(runKey, fence, commandIds, now);
             if (!updated.isEmpty()) {
                 List<String> updatedIds = updated.stream().map(RunCommand::commandId).toList();
@@ -895,7 +978,7 @@ public final class JsonlAgentStore implements AgentStore {
     public SessionSnapshot archive(SessionKey key, Instant now) {
         Path path = fileFor(key);
         return withLock(path, () -> {
-            Log log = readRequiredLog(path, key);
+            Log log = readLogForMutation(path, key);
             SessionSnapshot before = log.state().snapshot();
             SessionSnapshot after = log.state().archive(now);
             if (!before.equals(after)) {
@@ -1124,8 +1207,9 @@ public final class JsonlAgentStore implements AgentStore {
 
     /**
      * Replays all non-blank log lines into a {@link SessionState}, reusing the in-memory cache
-     * whenever the file's {@code (fileSize, lastModifiedTime)} still matches the last verified
-     * read or write under this store instance.
+     * whenever authoritative in {@link LockMode#IN_PROCESS} or whenever {@code (fileSize,
+     * lastModifiedTime, fileKey)} (plus a tail-bytes check within the racy-mtime window) still
+     * matches in {@link LockMode#CROSS_PROCESS}.
      *
      * <p>A trailing line failing JSON syntax parsing after a valid header is treated as a
      * truncated crash tail and marked {@code requiresRewrite} so the next mutation heals the
@@ -1133,6 +1217,12 @@ public final class JsonlAgentStore implements AgentStore {
      * transitions always fail fast with {@link SessionStorageException}.
      */
     private Log readLog(Path path) {
+        if (lockMode == LockMode.IN_PROCESS) {
+            CachedLog hit = logCache.get(path);
+            if (hit != null) {
+                return new Log(hit.state, hit.lines, hit.requiresRewrite);
+            }
+        }
         BasicFileAttributes attrs;
         try {
             attrs = Files.readAttributes(path, BasicFileAttributes.class);
@@ -1146,7 +1236,10 @@ public final class JsonlAgentStore implements AgentStore {
         CachedLog hit = logCache.get(path);
         if (hit != null
                 && hit.fileSize == attrs.size()
-                && hit.lastModifiedTime.equals(attrs.lastModifiedTime())) {
+                && hit.lastModifiedTime.equals(attrs.lastModifiedTime())
+                && Objects.equals(hit.fileKey, attrs.fileKey())
+                && (!isRacyMtime(attrs.lastModifiedTime())
+                        || tailMatches(path, attrs.size(), hit.tail))) {
             return new Log(hit.state, hit.lines, hit.requiresRewrite);
         }
         try {
@@ -1176,7 +1269,14 @@ public final class JsonlAgentStore implements AgentStore {
             if (state != null) {
                 logCache.put(
                         path,
-                        new CachedLog(state, validLines, attrs.size(), attrs.lastModifiedTime(), requiresRewrite));
+                        new CachedLog(
+                                state,
+                                validLines,
+                                attrs.size(),
+                                attrs.lastModifiedTime(),
+                                attrs.fileKey(),
+                                tailOf(raw),
+                                requiresRewrite));
             } else {
                 logCache.remove(path);
             }
@@ -1191,6 +1291,54 @@ public final class JsonlAgentStore implements AgentStore {
             }
             throw new SessionStorageException("Cannot replay session file: " + path, error);
         }
+    }
+
+    /** Returns whether {@code lastModifiedTime} falls inside the NTFS coarse-timestamp window. */
+    private static boolean isRacyMtime(FileTime lastModifiedTime) {
+        return Math.abs(System.currentTimeMillis() - lastModifiedTime.toMillis())
+                < RACY_MTIME_WINDOW_MS;
+    }
+
+    /** Captures the trailing non-blank line bytes (including line terminators) for racy-mtime checks. */
+    private static TailSnapshot tailOf(byte[] raw) {
+        int end = raw.length;
+        while (end > 0 && (raw[end - 1] == '\n' || raw[end - 1] == '\r')) {
+            end--;
+        }
+        int start = end;
+        while (start > 0 && raw[start - 1] != '\n' && raw[start - 1] != '\r') {
+            start--;
+        }
+        int length = raw.length - start;
+        if (length == 0 || length > MAX_TAIL_CHECK_BYTES) {
+            return TailSnapshot.UNKNOWN;
+        }
+        return new TailSnapshot(new String(raw, start, length, StandardCharsets.UTF_8), length);
+    }
+
+    /** Reads and compares only the tail line bytes when a cached file hits the racy-mtime window. */
+    private static boolean tailMatches(Path path, long fileSize, TailSnapshot expected) {
+        if (expected == null || expected.text() == null || expected.byteLength() <= 0) {
+            return false;
+        }
+        if (fileSize < expected.byteLength()) {
+            return false;
+        }
+        long offset = fileSize - expected.byteLength();
+        ByteBuffer buffer = ByteBuffer.allocate(expected.byteLength());
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+            channel.position(offset);
+            while (buffer.hasRemaining()) {
+                int read = channel.read(buffer);
+                if (read < 0) {
+                    return false;
+                }
+            }
+        } catch (IOException error) {
+            return false;
+        }
+        String actual = new String(buffer.array(), StandardCharsets.UTF_8);
+        return expected.text().equals(actual);
     }
 
     private static List<String> readNonBlankLines(String text) {
@@ -1378,6 +1526,30 @@ public final class JsonlAgentStore implements AgentStore {
             throw new SessionNotFoundException(key.sessionId());
         }
         verifyHeaderKey(log.state(), key, path);
+        return log;
+    }
+
+    /**
+     * Loads a required session log and evicts its cache entry before in-place state mutation so
+     * any subsequent validation, persistence, or fatal error can never expose phantom state.
+     */
+    private Log readLogForMutation(Path path, SessionKey key) {
+        Log log = readRequiredLog(path, key);
+        logCache.remove(path);
+        return log;
+    }
+
+    /**
+     * Loads an optional session log and evicts its cache entry before in-place state mutation so
+     * any subsequent validation, persistence, or fatal error can never expose phantom state.
+     */
+    private Log readOptionalLogForMutation(Path path, SessionKey key) {
+        Log log = readLog(path);
+        if (log.state() == null) {
+            return log;
+        }
+        verifyHeaderKey(log.state(), key, path);
+        logCache.remove(path);
         return log;
     }
 
@@ -1607,56 +1779,123 @@ public final class JsonlAgentStore implements AgentStore {
 
     private void appendLine(Path path, String line, SessionState state, List<String> lines) {
         byte[] bytes = (line + '\n').getBytes(StandardCharsets.UTF_8);
+        boolean fullLineWritten = false;
+        long preSize = -1L;
+        long postSize = -1L;
         try {
             try (FileChannel channel = FileChannel.open(
                     path,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE,
                     StandardOpenOption.APPEND)) {
+                preSize = channel.size();
                 ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                while (buffer.hasRemaining()) {
-                    channel.write(buffer);
+                try {
+                    while (buffer.hasRemaining()) {
+                        channel.write(buffer);
+                    }
+                    fullLineWritten = true;
+                } catch (IOException writeError) {
+                    truncateBestEffort(channel, preSize, path);
+                    throw writeError;
                 }
                 if (durabilityMode == DurabilityMode.STRICT_FSYNC) {
                     channel.force(false);
                 }
+                if (postAppendSyncer != null) {
+                    postAppendSyncer.afterFullLineWrite(path, channel);
+                }
+                postSize = preSize + bytes.length;
+            }
+            TailSnapshot tail = tailOf(bytes);
+            if (lockMode == LockMode.IN_PROCESS) {
+                lines.add(line);
+                logCache.put(
+                        path,
+                        new CachedLog(state, lines, postSize, null, null, tail, false));
+                return;
             }
             BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
             lines.add(line);
             logCache.put(
                     path,
-                    new CachedLog(state, lines, attrs.size(), attrs.lastModifiedTime(), false));
+                    new CachedLog(
+                            state,
+                            lines,
+                            attrs.size(),
+                            attrs.lastModifiedTime(),
+                            attrs.fileKey(),
+                            tail,
+                            false));
         } catch (IOException error) {
             logCache.remove(path);
-            throw new SessionStorageException("Cannot append session file: " + path, error);
+            IOException wrapped = fullLineWritten
+                    ? new LocalAtomicFiles.PostRenameDurabilityException(path, error)
+                    : error;
+            throw new SessionStorageException("Cannot append session file: " + path, wrapped);
         } catch (RuntimeException error) {
             logCache.remove(path);
             throw error;
         }
     }
 
+    /** Truncates a partially written append back to {@code preSize} so no torn JSONL tail remains. */
+    private static void truncateBestEffort(FileChannel channel, long preSize, Path path) {
+        if (preSize < 0L) {
+            return;
+        }
+        try {
+            channel.truncate(preSize);
+        } catch (IOException truncateError) {
+            LOGGER.warn(
+                    "Failed to truncate partial JSONL append in {} back to {} bytes",
+                    path,
+                    preSize,
+                    truncateError);
+        }
+    }
+
     private void writeLog(Path path, SessionState state, List<String> lines) {
-        cleanupOrphanedLogTemps(path);
         cleanupAttachmentTemps(attachmentDirectory(path));
         Path temporary = null;
+        boolean renamed = false;
         try {
+            byte[] encoded = encodeLines(lines);
             temporary = Files.createTempFile(directory, requiredFileName(path), ".tmp");
-            writeBytes(temporary, encodeLines(lines));
+            writeBytes(temporary, encoded);
             moveAtomically(temporary, path);
+            renamed = true;
             if (state != null) {
-                BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
                 List<String> cachedLines = lines instanceof ArrayList<String> mutable
                         ? mutable
                         : new ArrayList<>(lines);
-                logCache.put(
-                        path,
-                        new CachedLog(state, cachedLines, attrs.size(), attrs.lastModifiedTime(), false));
+                TailSnapshot tail = tailOf(encoded);
+                if (lockMode == LockMode.IN_PROCESS) {
+                    logCache.put(
+                            path,
+                            new CachedLog(state, cachedLines, encoded.length, null, null, tail, false));
+                } else {
+                    BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                    logCache.put(
+                            path,
+                            new CachedLog(
+                                    state,
+                                    cachedLines,
+                                    attrs.size(),
+                                    attrs.lastModifiedTime(),
+                                    attrs.fileKey(),
+                                    tail,
+                                    false));
+                }
             } else {
                 logCache.remove(path);
             }
         } catch (IOException error) {
             logCache.remove(path);
-            throw new SessionStorageException("Cannot write session file: " + path, error);
+            IOException wrapped = renamed && !(error instanceof LocalAtomicFiles.PostRenameDurabilityException)
+                    ? new LocalAtomicFiles.PostRenameDurabilityException(path, error)
+                    : error;
+            throw new SessionStorageException("Cannot write session file: " + path, wrapped);
         } catch (RuntimeException error) {
             logCache.remove(path);
             throw error;
@@ -1718,19 +1957,31 @@ public final class JsonlAgentStore implements AgentStore {
     }
 
     private <T> T withLock(Path path, Supplier<T> action) {
+        String lockKey = requiredFileName(path);
+        if (lockMode == LockMode.IN_PROCESS) {
+            return LocalAtomicFiles.withStripeLock(lockKey, action);
+        }
         return LocalAtomicFiles.withStripeFileLock(
                 locksDirectory,
-                requiredFileName(path),
+                lockKey,
                 error -> new SessionStorageException("Cannot lock session file: " + path, error),
                 action);
     }
 
     /**
      * Serializes cross-session child admission, cancel, and retention checks under a dedicated
-     * lock file disjoint from the session stripe pool so nested {@code child-admission -> stripe}
+     * lock disjoint from the session stripe pool so nested {@code child-admission -> stripe}
      * acquisition can never trigger {@code OverlappingFileLockException}.
      */
     private <T> T withChildAdmissionLock(Supplier<T> action) {
+        if (lockMode == LockMode.IN_PROCESS) {
+            CHILD_ADMISSION_LOCK.lock();
+            try {
+                return action.get();
+            } finally {
+                CHILD_ADMISSION_LOCK.unlock();
+            }
+        }
         Path lockPath = locksDirectory.resolve(CHILD_ADMISSION_LOCK_FILE);
         return LocalAtomicFiles.withFileLock(
                 CHILD_ADMISSION_LOCK,
@@ -1754,11 +2005,17 @@ public final class JsonlAgentStore implements AgentStore {
         }
     }
 
+    private record TailSnapshot(String text, int byteLength) {
+        private static final TailSnapshot UNKNOWN = new TailSnapshot(null, 0);
+    }
+
     private record CachedLog(
             SessionState state,
             List<String> lines,
             long fileSize,
             FileTime lastModifiedTime,
+            Object fileKey,
+            TailSnapshot tail,
             boolean requiresRewrite) {
     }
 

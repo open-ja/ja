@@ -28,19 +28,23 @@ public final class JacksonJsonCodec implements JsonCodec {
     private static final int STRICT_MAX_NESTING_DEPTH = 64;
     private static final int STRICT_MAX_NUMBER_LENGTH = 256;
     private static final int STRICT_MAX_STRING_LENGTH = 16_777_216;
-    private static final int DEFAULT_WRITER_BUFFER_CHARS = 256;
-    private static final int MAX_RETAINED_WRITER_BUFFER_CHARS = 65_536;
+    private static final int DEFAULT_BUFFER_CHARS = 256;
+    private static final int MAX_RETAINED_BUFFER_CHARS = 8_192;
+    private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
+    private static final ThreadLocal<StringBuilder> DIRECT_BUFFER =
+            ThreadLocal.withInitial(() -> new StringBuilder(DEFAULT_BUFFER_CHARS));
     private static final ThreadLocal<StringBuilderWriter> WRITER_BUFFER =
-            ThreadLocal.withInitial(() -> new StringBuilderWriter(DEFAULT_WRITER_BUFFER_CHARS));
+            ThreadLocal.withInitial(() -> new StringBuilderWriter(DEFAULT_BUFFER_CHARS));
     private static final JsonArray EMPTY_ARRAY = new JsonArray(List.of());
     private static final JacksonJsonCodec SHARED = new JacksonJsonCodec();
 
     private final ObjectMapper objectMapper;
     private final ObjectMapper strictObjectMapper;
+    private final boolean defaultFormatting;
 
     /** Creates an immutable-after-construction mapper with Java time support and exact decimals. */
     public JacksonJsonCodec() {
-        this(defaultMapper());
+        this(defaultMapper(), true);
     }
 
     /**
@@ -49,10 +53,15 @@ public final class JacksonJsonCodec implements JsonCodec {
      * @param objectMapper fully configured Jackson 2 mapper
      */
     public JacksonJsonCodec(ObjectMapper objectMapper) {
+        this(objectMapper, false);
+    }
+
+    private JacksonJsonCodec(ObjectMapper objectMapper, boolean defaultFormatting) {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper")
                 .copy()
                 .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         this.strictObjectMapper = strictObjectMapper(this.objectMapper);
+        this.defaultFormatting = defaultFormatting;
     }
 
     /** Returns the shared thread-safe default codec instance. */
@@ -60,25 +69,106 @@ public final class JacksonJsonCodec implements JsonCodec {
         return SHARED;
     }
 
-    /** Serializes any domain JSON value directly through a streaming generator with no JsonNode tree. */
+    /**
+     * Returns whether this codec uses default compact RFC 8259 formatting and may bypass
+     * {@link JsonGenerator} for direct {@link StringBuilder} emission.
+     */
+    public boolean usesDefaultFormatting() {
+        return defaultFormatting;
+    }
+
+    /**
+     * Appends the RFC 8259 JSON-escaped body of {@code value} (without surrounding quotes) using
+     * uppercase hex escapes to match Jackson's default output.
+     *
+     * @param target destination buffer
+     * @param value non-null string whose characters are escaped and appended
+     */
+    public static void appendEscapedString(StringBuilder target, String value) {
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(value, "value");
+        int len = value.length();
+        int segmentStart = 0;
+        for (int i = 0; i < len; i++) {
+            char c = value.charAt(i);
+            if (c >= 0x20 && c != '"' && c != '\\') {
+                continue;
+            }
+            if (i > segmentStart) {
+                target.append(value, segmentStart, i);
+            }
+            switch (c) {
+                case '"' -> target.append("\\\"");
+                case '\\' -> target.append("\\\\");
+                case '\b' -> target.append("\\b");
+                case '\f' -> target.append("\\f");
+                case '\n' -> target.append("\\n");
+                case '\r' -> target.append("\\r");
+                case '\t' -> target.append("\\t");
+                default -> {
+                    target.append("\\u00");
+                    target.append(HEX_DIGITS[(c >>> 4) & 0x0F]);
+                    target.append(HEX_DIGITS[c & 0x0F]);
+                }
+            }
+            segmentStart = i + 1;
+        }
+        if (segmentStart < len) {
+            target.append(value, segmentStart, len);
+        }
+    }
+
+    /**
+     * Serializes any domain JSON value directly into a {@link StringBuilder} under default
+     * formatting, or through Jackson's streaming generator for custom mappers so features like
+     * {@code INDENT_OUTPUT} and {@code CharacterEscapes} remain intact.
+     *
+     * <p>Thread-local buffers are reused only on platform threads and capped at 8 KiB to prevent
+     * idle virtual threads from retaining heap buffers.
+     */
     @Override
     public String toJson(JsonValue value) {
         Objects.requireNonNull(value, "value");
-        StringBuilderWriter writer = WRITER_BUFFER.get();
+        boolean virtual = Thread.currentThread().isVirtual();
+        if (defaultFormatting) {
+            StringBuilder buffer = virtual ? new StringBuilder(DEFAULT_BUFFER_CHARS) : DIRECT_BUFFER.get();
+            if (!virtual) {
+                buffer.setLength(0);
+            }
+            try {
+                appendValue(buffer, value);
+                return buffer.toString();
+            } finally {
+                if (!virtual) {
+                    if (buffer.capacity() > MAX_RETAINED_BUFFER_CHARS) {
+                        DIRECT_BUFFER.remove();
+                    } else {
+                        buffer.setLength(0);
+                    }
+                }
+            }
+        }
+        StringBuilderWriter writer = virtual
+                ? new StringBuilderWriter(DEFAULT_BUFFER_CHARS) : WRITER_BUFFER.get();
         StringBuilder buffer = writer.buffer;
-        buffer.setLength(0);
+        if (!virtual) {
+            buffer.setLength(0);
+        }
         try {
-            try (JsonGenerator generator = objectMapper.getFactory().createGenerator(writer)) {
+            try (JsonGenerator generator = objectMapper.createGenerator(writer)) {
+                objectMapper.getSerializationConfig().initialize(generator);
                 writeValue(generator, value);
             } catch (IOException error) {
                 throw JaException.internalError("Failed to serialize JSON value", error);
             }
             return buffer.toString();
         } finally {
-            if (buffer.capacity() > MAX_RETAINED_WRITER_BUFFER_CHARS) {
-                WRITER_BUFFER.remove();
-            } else {
-                buffer.setLength(0);
+            if (!virtual) {
+                if (buffer.capacity() > MAX_RETAINED_BUFFER_CHARS) {
+                    WRITER_BUFFER.remove();
+                } else {
+                    buffer.setLength(0);
+                }
             }
         }
     }
@@ -206,6 +296,47 @@ public final class JacksonJsonCodec implements JsonCodec {
             return jacksonError.getOriginalMessage();
         }
         return error.getMessage();
+    }
+
+    /** Directly emits compact RFC 8259 JSON without {@link JsonGenerator} or recycler overhead. */
+    private static void appendValue(StringBuilder target, JsonValue value) {
+        switch (value) {
+            case JsonNull ignored -> target.append("null");
+            case JsonBoolean bool -> target.append(bool.value() ? "true" : "false");
+            case JsonNumber number -> target.append(number.value().toString());
+            case JsonString string -> {
+                target.append('"');
+                appendEscapedString(target, string.value());
+                target.append('"');
+            }
+            case JsonArray array -> {
+                target.append('[');
+                List<JsonValue> values = array.values();
+                for (int index = 0, size = values.size(); index < size; index++) {
+                    if (index > 0) {
+                        target.append(',');
+                    }
+                    appendValue(target, values.get(index));
+                }
+                target.append(']');
+            }
+            case JsonObject object -> {
+                target.append('{');
+                boolean first = true;
+                for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
+                    if (first) {
+                        first = false;
+                    } else {
+                        target.append(',');
+                    }
+                    target.append('"');
+                    appendEscapedString(target, entry.getKey());
+                    target.append("\":");
+                    appendValue(target, entry.getValue());
+                }
+                target.append('}');
+            }
+        }
     }
 
     /** Streams domain values directly to Jackson's generator without creating intermediate nodes. */

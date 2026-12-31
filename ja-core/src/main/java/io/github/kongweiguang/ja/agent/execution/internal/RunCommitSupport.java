@@ -204,7 +204,8 @@ final class RunCommitSupport {
             ToolResult projectedResult,
             List<JournalEventDraft> events) {
         intent.state().transitionTo(targetState);
-        synchronized (segment.commitLock) {
+        segment.commitLock.lock();
+        try {
             return segment.commit(new RunCommit.CommitToolIntentResult(
                     segment.runKey,
                     segment.run.revision(),
@@ -216,6 +217,8 @@ final class RunCommitSupport {
                     result,
                     events,
                     projectedResult));
+        } finally {
+            segment.commitLock.unlock();
         }
     }
 

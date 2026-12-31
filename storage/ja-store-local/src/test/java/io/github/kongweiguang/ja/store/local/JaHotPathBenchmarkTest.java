@@ -102,6 +102,11 @@ final class JaHotPathBenchmarkTest {
         record(report, "JsonlAgentStore [BUFFERED_FLUSH] (50 commits + 50 renews + 50 reads + 20-session list)", 151,
                 () -> benchJsonlAgentStoreSessionLifecycle(
                         tempDir.resolve("jsonl-buffered"), JsonlAgentStore.DurabilityMode.BUFFERED_FLUSH));
+        record(report, "JsonlAgentStore [BUFFERED_FLUSH + IN_PROCESS] (50 commits + 50 renews + 50 reads + 20-session list)", 151,
+                () -> benchJsonlAgentStoreSessionLifecycle(
+                        tempDir.resolve("jsonl-buffered-inproc"),
+                        JsonlAgentStore.DurabilityMode.BUFFERED_FLUSH,
+                        JsonlAgentStore.LockMode.IN_PROCESS));
 
         System.out.println(report);
     }
@@ -169,15 +174,27 @@ final class JaHotPathBenchmarkTest {
     }
 
     private long benchJsonlAgentStoreSessionLifecycle(Path root) {
-        return benchJsonlAgentStoreSessionLifecycle(root, JsonlAgentStore.DurabilityMode.STRICT_FSYNC);
+        return benchJsonlAgentStoreSessionLifecycle(
+                root,
+                JsonlAgentStore.DurabilityMode.STRICT_FSYNC,
+                JsonlAgentStore.LockMode.CROSS_PROCESS);
     }
 
     private long benchJsonlAgentStoreSessionLifecycle(
             Path root, JsonlAgentStore.DurabilityMode durabilityMode) {
+        return benchJsonlAgentStoreSessionLifecycle(
+                root, durabilityMode, JsonlAgentStore.LockMode.CROSS_PROCESS);
+    }
+
+    private long benchJsonlAgentStoreSessionLifecycle(
+            Path root,
+            JsonlAgentStore.DurabilityMode durabilityMode,
+            JsonlAgentStore.LockMode lockMode) {
         Clock clock = Clock.fixed(T0, ZoneOffset.UTC);
         JsonlAgentStore store = durabilityMode == JsonlAgentStore.DurabilityMode.STRICT_FSYNC
+                && lockMode == JsonlAgentStore.LockMode.CROSS_PROCESS
                 ? new JsonlAgentStore(root, clock)
-                : new JsonlAgentStore(root, clock, durabilityMode);
+                : new JsonlAgentStore(root, clock, durabilityMode, lockMode);
         for (int s = 0; s < 19; s++) {
             SessionKey sk = new SessionKey("t1", "u1", "bg-" + s);
             store.create(sk, "bg-" + s, Map.of());

@@ -51,7 +51,7 @@ public final class JaProtocolSupport {
             ProtocolMediaPolicy mediaPolicy,
             List<ProtocolAdapter> customAdapters) {
         ProtocolAdapterRegistry.Builder builder =
-                ProtocolAdapters.defaults(new JacksonJsonCodec(), mediaPolicy).toBuilder();
+                ProtocolAdapters.defaults(JacksonJsonCodec.shared(), mediaPolicy).toBuilder();
         customAdapters.forEach(builder::register);
         return builder.build();
     }
