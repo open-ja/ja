@@ -41,7 +41,7 @@ import java.util.function.Function;
 import javax.sql.DataSource;
 
 /**
- * ACID 4-table JDBC {@link SessionWalRepository} backing {@link JdbcAgentStore}.
+ * ACID 5-table JDBC {@link SessionWalRepository} backing {@link JdbcAgentStore}.
  *
  * <p>Serializes per-session mutations via {@code SELECT next_seq FROM ja_session_index ... FOR UPDATE},
  * replays ordered {@code ja_session_wal} rows via {@link SessionStoreJson#replayLines}, and reuses

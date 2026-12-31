@@ -77,15 +77,18 @@ public record ImageContent(String base64Data, String mimeType, String url) imple
     /**
      * Creates an external URL image content block with an optional MIME hint.
      *
-     * <p>Validating {@code url} before calling the compact constructor guarantees null or blank
-     * URLs consistently fail with {@code INVALID_ATTACHMENT} rather than taking the inline branch.
+     * <p>Rejecting {@code null} here prevents entering the inline branch while letting the compact
+     * constructor perform {@link ImageUrlValidator#validate(String)} exactly once.
      *
      * @param url remote HTTP/HTTPS image URL
      * @param mimeType optional image MIME type hint
      * @return URL-referenced image block
      */
     public static ImageContent url(String url, String mimeType) {
-        return new ImageContent(null, mimeType, ImageUrlValidator.validate(url));
+        if (url == null) {
+            throw JaException.invalidAttachment("Image URL must not be blank");
+        }
+        return new ImageContent(null, mimeType, url);
     }
 
     /** Images always negotiate through the IMAGE modality regardless of their concrete MIME type. */

@@ -1,6 +1,6 @@
 ---
 name: ja-agent
-description: Expert Java 21 developer skill for the Ja backend AI Agent runtime framework (`io.github.kongweiguang:ja-*`, v0.3.6). Use when building, reviewing, or debugging Java 21 agents with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, Deferred Tool Search (`tool_search`, `ToolSearchOptions`, `Bm25ToolSearchStrategy`), `TurnContext.latestUserText()`, `WireEventTranslator`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `AgentMiddleware`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract` structured output, multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 5-table ACID WAL v2 JDBC, MCP, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolSseBridge`), `SKILL.md`, Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-starter-common`, `ja-spring-boot-starter`, or `ja-solon-starter`.
+description: Expert Java 21 developer skill for the Ja backend AI Agent runtime framework (`io.github.kongweiguang:ja-*`, v0.3.6). Use when building, reviewing, or debugging Java 21 agents with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, Deferred Tool Search (`tool_search`, `ToolSearchOptions`, `Bm25ToolSearchStrategy`), `TurnContext.latestUserText()`, `WireEventTranslator`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `AgentMiddleware`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract` structured output, multimodal attachments, sub-runs, WAL v2 durable commands (`ja_session_wal` / `ja_session_index`), `LocalStorageBundle`, 5-table ACID WAL v2 JDBC, MCP, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolSseBridge`), `SKILL.md`, Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-starter-common`, `ja-spring-boot-starter`, or `ja-solon-starter`.
 license: Apache-2.0
 metadata:
   framework: Ja
@@ -65,7 +65,7 @@ Use this skill whenever writing, refactoring, or reviewing code built on **Ja** 
 | Overriding 2-arg `ModelProvider.stream(req, cancel)` | Override 3-arg **`stream(req, cancel, ModelEventSink)`** |
 | `JdbcSkillSchema.ddlScript(JdbcDialect)` | `JdbcAgentSchema.ddlScript(JdbcDialect)` vs **`JdbcSkillSchema.ddlScript(Dialect)`** |
 | `ja-blob-s3` / `JaS3BlobAutoConfiguration` / `JaBlobProperties` / `JaS3BlobProperties` / `ja.agent.blob.s3.*` | **Removed.** JDBC mode stores attachments inline in `ja_session_attachment.payload_bytes` and tool outputs in `ja_tool_output` (`JdbcToolOutputStore`). Supply a custom `AttachmentBlobStore` bean (e.g. OSS/MinIO/S3) if external blob storage is needed. |
-| `ja_run.first_entry_id` legacy migration / `reconcileOpenChildWaits()` startup scan | **Removed.** Self-contained 5-table ACID WAL v2 JDBC schema; async `RunRecoveryScanner` handles recovery |
+| `ja_session` / `ja_run` / `ja_run_command` / `ja_run.first_entry_id` legacy schema / `reconcileOpenChildWaits()` startup scan | **Removed.** Self-contained 5-table ACID WAL v2 JDBC schema (`ja_session_wal` / `ja_session_index`); async `RunRecoveryScanner` handles recovery |
 | Wiring only `.middleware(obs)` for live gauges | Wire **both** `.middleware(obs)` **and** `.operationalMetrics(obs.metrics())` |
 | Keyless Ollama/vLLM leaving `credentialId` null | Call **`.withoutCredential()`** in Java or set **`ja.agent.model.anonymous: true`** in YAML |
 | `ja.agent.redis.enabled=true` without `ja-redis` | **Fails fast at startup**; add `io.github.kongweiguang:ja-redis` to classpath |
@@ -87,7 +87,7 @@ Group ID for all modules: `io.github.kongweiguang`. Reactor: **18 Maven projects
 | Sandbox | `ja-sandbox-core` | `io.github.kongweiguang.ja.sandbox` | `SandboxProvider`, `SandboxExtension`, `LocalSandboxProvider`, `ManagedSandboxProvider` (`destroyOnClose`), atomic `SandboxStateStore` |
 | Sandbox | `ja-sandbox-docker` | `io.github.kongweiguang.ja.sandbox.docker` | Docker CLI `DockerSandboxProvider`, `DockerSandboxBackend`, `DockerSecurityPolicy` |
 | Sandbox | `ja-sandbox-k8s` | `io.github.kongweiguang.ja.sandbox.k8s` | Fabric8 `6.13.4` `KubernetesSandboxProvider`, `KubernetesSandboxBackend` |
-| Capabilities | `ja-skills` | `io.github.kongweiguang.ja.skills` | `SkillsExtension`, `SkillCatalog`, `SkillScope`, `FileSystemSkillSource`, `ClasspathSkillSource` |
+| Capabilities | `ja-skills` | `io.github.kongweiguang.ja.skills` | `SkillsExtension`, `SkillCatalog`, `SkillScope`, `FileSystemSkillSource`, `ClasspathSkillSource`, optional built-in JDBC skill support (`io.github.kongweiguang.ja.skills.jdbc.*`) |
 | Capabilities | `ja-mcp` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP & stdio `McpExtension`, `McpServerConfig.withDeferTools(...)`, `McpEndpointPolicy`, `DispatchState`, `StdioMcpClient` |
 | Capabilities | `ja-protocol` | `io.github.kongweiguang.ja.protocol` | Zero-framework `ProtocolAdapter`, `ProtocolAdapters`, `ProtocolAdapterRegistry`, `ProtocolMediaPolicy` (OpenAI Chat, Anthropic Messages, Gemini, AG-UI 1.0, Vercel AI SDK v1) |
 | Capabilities | `ja-observability` | `io.github.kongweiguang.ja.observability` | `JaObservability` (37 Micrometer metrics + 7 `Observation` spans + optional `OtelExecutionTraceBridge`) |
@@ -156,7 +156,7 @@ ja:
       pii-redaction-enabled: true
     tool-output:
       offload:
-        enabled: false
+        enabled: false # gates auto-wiring of InMemory / LocalFile / JdbcToolOutputStore and offloading
     tool-search:
       enabled: false
       default-limit: 8

@@ -10,8 +10,11 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ReadToolOutputTool;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
+import io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
 import io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore;
 import java.nio.file.Path;
@@ -22,19 +25,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Verifies optional JDBC store auto-configuration, {@link JdbcToolOutputStore} registration,
- * inline attachment defaults, tri-state {@code autoRecovery}, fail-fast missing
+ * Verifies optional JDBC store auto-configuration, opt-in {@link JdbcToolOutputStore}
+ * registration, inline attachment defaults, tri-state {@code autoRecovery}, fail-fast missing
  * {@link DataSource} handling, and custom bean precedence ({@code OPS-03, OPS-05}).
  *
  * @author kongweiguang
  */
+@ExtendWith(OutputCaptureExtension.class)
 class JaJdbcStoreAutoConfigurationTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
@@ -53,7 +60,7 @@ class JaJdbcStoreAutoConfigurationTest {
                 });
     }
 
-    /** Installs schema when opted in, registers JdbcAgentStore + JdbcToolOutputStore without local blobs or in-memory fallback. */
+    /** Installs schema when opted in and leaves ToolOutputStore unregistered while offload is disabled. */
     @Test
     void installsSchemaCreatesJdbcStoreAndDefaultsAutoRecoveryTrue(@TempDir Path tempDir) {
         contextRunner
@@ -66,14 +73,38 @@ class JaJdbcStoreAutoConfigurationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(AgentStore.class);
                     assertThat(context.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
-                    assertThat(context).hasSingleBean(ToolOutputStore.class);
-                    assertThat(context.getBean(ToolOutputStore.class))
-                            .isInstanceOf(JdbcToolOutputStore.class);
+                    assertThat(context).doesNotHaveBean(ToolOutputStore.class);
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore()).isNull();
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
                     assertThat(context).doesNotHaveBean(AttachmentBlobStore.class);
                     assertThat(tempDir.resolve("data").resolve("blobs")).doesNotExist();
                     JaProperties props = context.getBean(JaProperties.class);
                     assertThat(props.getAutoRecovery()).isNull();
-                    assertThat(context.getBean(AgentRuntime.class).autoRecovery()).isTrue();
+                    assertThat(runtime.autoRecovery()).isTrue();
+                });
+    }
+
+    /** Registers JdbcToolOutputStore, OffloadingToolOutputProjector, and read_tool_output when opted in. */
+    @Test
+    void offloadEnabledRegistersJdbcToolOutputStoreAndReadTool(@TempDir Path tempDir) {
+        contextRunner
+                .withUserConfiguration(H2DataSourceConfiguration.class)
+                .withPropertyValues(
+                        "ja.storage.mode=jdbc",
+                        "ja.storage.jdbc.auto-install-schema=true",
+                        "ja.agent.tool-output.offload.enabled=true",
+                        "ja.storage.local.dir=" + tempDir.resolve("data"))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(ToolOutputStore.class);
+                    assertThat(context.getBean(ToolOutputStore.class))
+                            .isInstanceOf(JdbcToolOutputStore.class);
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore()).isInstanceOf(JdbcToolOutputStore.class);
+                    assertThat(runtime.toolOutputProjector())
+                            .isInstanceOf(OffloadingToolOutputProjector.class);
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
                 });
     }
 
@@ -119,7 +150,7 @@ class JaJdbcStoreAutoConfigurationTest {
                 });
     }
 
-    /** Host-defined ToolOutputStore overrides JdbcToolOutputStore and custom AttachmentBlobStore is accepted. */
+    /** Host-defined ToolOutputStore activates offloading and wins precedence alongside custom AttachmentBlobStore. */
     @Test
     void customToolOutputStoreAndBlobStoreTakePrecedence(@TempDir Path tempDir) {
         contextRunner
@@ -136,10 +167,51 @@ class JaJdbcStoreAutoConfigurationTest {
                     assertThat(context).hasSingleBean(ToolOutputStore.class);
                     assertThat(context.getBean(ToolOutputStore.class))
                             .isSameAs(context.getBean("customToolOutputStore"));
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore())
+                            .isSameAs(context.getBean("customToolOutputStore"));
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
                     assertThat(context).hasSingleBean(AttachmentBlobStore.class);
                     assertThat(context.getBean(AttachmentBlobStore.class))
                             .isSameAs(context.getBean("customBlobStore"));
                     assertThat(tempDir.resolve("data").resolve("blobs")).doesNotExist();
+                });
+    }
+
+    /** Custom host JdbcAgentStore bean suppresses unused InMemoryAttachmentBlobStore and its warning. */
+    @Test
+    void customJdbcAgentStoreSuppressesInMemoryBlobStoreAndWarning(CapturedOutput output) {
+        contextRunner
+                .withUserConfiguration(
+                        H2DataSourceConfiguration.class,
+                        CustomJdbcAgentStoreConfiguration.class)
+                .withPropertyValues("ja.storage.mode=jdbc")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(AgentStore.class))
+                            .isInstanceOf(JdbcAgentStore.class);
+                    assertThat(context).doesNotHaveBean(AttachmentBlobStore.class);
+                    assertThat(output.getAll())
+                            .doesNotContain("ephemeral InMemoryAttachmentBlobStore");
+                });
+    }
+
+    /** Non-JDBC host bean colliding on name {@code jdbcAgentStore} never triggers JdbcToolOutputStore. */
+    @Test
+    void nonJdbcBeanNamedJdbcAgentStoreDoesNotRegisterJdbcToolOutputStore() {
+        contextRunner
+                .withUserConfiguration(
+                        H2DataSourceConfiguration.class,
+                        CollidingBeanNameConfiguration.class)
+                .withPropertyValues(
+                        "ja.storage.mode=jdbc",
+                        "ja.agent.tool-output.offload.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean("jdbcAgentStore"))
+                            .isInstanceOf(InMemoryAgentStore.class);
+                    assertThat(context.getBean(ToolOutputStore.class))
+                            .isInstanceOf(InMemoryToolOutputStore.class);
                 });
     }
 
@@ -152,6 +224,23 @@ class JaJdbcStoreAutoConfigurationTest {
             ds.setUser("sa");
             ds.setPassword("");
             return ds;
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class CustomJdbcAgentStoreConfiguration {
+        @Bean
+        JdbcAgentStore customJdbcAgentStore(DataSource dataSource) {
+            JdbcAgentSchema.install(dataSource);
+            return new JdbcAgentStore(dataSource);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class CollidingBeanNameConfiguration {
+        @Bean
+        AgentStore jdbcAgentStore() {
+            return new InMemoryAgentStore();
         }
     }
 

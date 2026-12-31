@@ -4,7 +4,7 @@ description: >
   Builds, reviews, and debugs Java 21 backend AI agents using the Ja framework (`io.github.kongweiguang:ja-*`, v0.3.6).
   Use when working with `Ja`, `AgentRuntime`, `AgentSession`, `AgentRun`, `@JaTool`, Deferred Tool Search (`ToolSearchOptions`, `Bm25ToolSearchStrategy`), `TurnContext.latestUserText()`, `WireEventTranslator`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`,
   `AgentMiddleware`, `ToolOrigin`, `RunState.PAUSED`, `EXTERNAL_CALL` and HITL `SuspensionBatch`, `OutputContract`,
-  multimodal attachments, sub-runs, `ja_run_command`, `LocalStorageBundle`, 5-table ACID WAL v2 JDBC, MCP, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolSseBridge`), `SKILL.md`,
+  multimodal attachments, sub-runs, WAL v2 durable commands (`ja_session_wal` / `ja_session_index`), `LocalStorageBundle`, 5-table ACID WAL v2 JDBC, MCP, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `ProtocolSseBridge`), `SKILL.md`,
   Local/Docker/Kubernetes Sandboxes, Micrometer/OTel observability, `ja-redis`, `ja-starter-common`, `ja-spring-boot-starter`, or `ja-solon-starter`.
 license: Apache-2.0
 compatibility: Requires Java 21+ with the -parameters compiler flag. Works with Claude Code, Codex, Cursor, Antigravity, Windsurf, and Cline.
@@ -59,7 +59,7 @@ Follow these rules whenever generating, refactoring, or reviewing Java 21 code b
 | `.sessionStore(store)` | **`.store(store)`** on `AgentRuntime.Builder` |
 | `session.prompt(text, operationKey)` | **`session.start(RunRequest.builder().text(text).operationKey(opKey).build())`** |
 | `StructuredAgentRun<T>` / `.structuredResult()` | **`AgentRun<T>`** / **`.result()`** (`CompletionStage<AgentResult<T>>`) |
-| `agent.approval.*` / `pendingApprovals()` / `session.resume(...)` | **`agent.suspension.*`** / **`session.openSuspension(runId)`** / **`session.submitSuspension(...)`** (note `session.resume(runId, ...)` resumes a `PAUSED` run via `ja_run_command`!) |
+| `agent.approval.*` / `pendingApprovals()` / `session.resume(...)` | **`agent.suspension.*`** / **`session.openSuspension(runId)`** / **`session.submitSuspension(...)`** (note `session.resume(runId, ...)` resumes a `PAUSED` run via 5-table ACID WAL v2 `ja_session_wal` / `ja_session_index`!) |
 | `GuardrailDecision.Deny(reason, terminate)` / `.Ask(reason)` | **`Allow()`** / **`Deny(reason)`** / **`Transform(args)`** / **`AskApproval(reason, summary)`** / **`AskInput(title, desc, schema)`** |
 | `sseBridge.bridge(run, 0, timeout)` / legacy numeric-cursor 4-arg `bridge(...)` | **`sseBridge.bridge(runKey, lastEventId, timeout)`** (3 args; nullable `String`) or 4-arg **`bridge(runKey, lastEventId, timeout, WireEventTranslator)`** for custom wire protocols |
 | `new FileSystemSkillSource(Path.of("skills"))` | **`new FileSystemSkillSource("fs", Path.of("skills"))`** |
@@ -71,7 +71,7 @@ Follow these rules whenever generating, refactoring, or reviewing Java 21 code b
 | Overriding 2-arg `ModelProvider.stream(req, cancel)` | Override 3-arg **`stream(req, cancel, ModelEventSink)`** |
 | `JdbcSkillSchema.ddlScript(JdbcDialect)` | `JdbcAgentSchema.ddlScript(JdbcDialect)` vs **`JdbcSkillSchema.ddlScript(Dialect)`** |
 | `ja-blob-s3` / `JaS3BlobAutoConfiguration` / `JaBlobProperties` / `JaS3BlobProperties` / `ja.agent.blob.s3.*` | **Removed.** JDBC mode stores attachments inline in `ja_session_attachment.payload_bytes` and tool outputs in `ja_tool_output` (`JdbcToolOutputStore`). Supply a custom `AttachmentBlobStore` bean (e.g. OSS/MinIO/S3) if external blob storage is needed. |
-| `ja_run.first_entry_id` legacy migration / `reconcileOpenChildWaits()` startup scan | **Removed.** Self-contained 5-table ACID WAL v2 JDBC schema; async `RunRecoveryScanner` |
+| `ja_session` / `ja_run` / `ja_run_command` / `ja_run.first_entry_id` legacy schema / `reconcileOpenChildWaits()` startup scan | **Removed.** Self-contained 5-table ACID WAL v2 JDBC schema (`ja_session_wal` / `ja_session_index`); async `RunRecoveryScanner` |
 | Wiring only `.middleware(obs)` for live gauges | Wire **both** `.middleware(obs)` **and** `.operationalMetrics(obs.metrics())` |
 | Keyless local Ollama/vLLM leaving `credentialId` null | Call **`.withoutCredential()`** in Java or set **`ja.agent.model.anonymous: true`** in YAML |
 | `ja.agent.redis.enabled=true` without `ja-redis` | **Fails fast at startup**; add `io.github.kongweiguang:ja-redis` |
@@ -91,7 +91,7 @@ Group ID: `io.github.kongweiguang`. Reactor: **18 Maven projects / 17 child modu
 | Sandbox | `ja-sandbox-core` | `io.github.kongweiguang.ja.sandbox` | `SandboxProvider`, `SandboxExtension`, `LocalSandboxProvider`, `ManagedSandboxProvider` (`destroyOnClose`), atomic `SandboxStateStore` |
 | Sandbox | `ja-sandbox-docker` | `io.github.kongweiguang.ja.sandbox.docker` | Docker CLI `DockerSandboxProvider`, `DockerSandboxBackend`, `DockerSecurityPolicy` |
 | Sandbox | `ja-sandbox-k8s` | `io.github.kongweiguang.ja.sandbox.k8s` | Fabric8 `6.13.4` `KubernetesSandboxProvider`, `KubernetesSandboxBackend` |
-| Capabilities | `ja-skills` | `io.github.kongweiguang.ja.skills` | Lazy `SKILL.md` catalog (`SkillsExtension`, `SkillScope`, `scoped(...)`) |
+| Capabilities | `ja-skills` | `io.github.kongweiguang.ja.skills` | Lazy `SKILL.md` catalog (`SkillsExtension`, `SkillScope`, `scoped(...)`, optional built-in JDBC skill support in `io.github.kongweiguang.ja.skills.jdbc.*`) |
 | Capabilities | `ja-mcp` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP / stdio MCP (`McpExtension`, `McpServerConfig.withDeferTools(...)`, `McpEndpointPolicy`, `DispatchState`, `StdioMcpClient`) |
 | Capabilities | `ja-protocol` | `io.github.kongweiguang.ja.protocol` | Zero-framework `ProtocolAdapter`, `ProtocolAdapters`, `ProtocolMediaPolicy` (OpenAI Chat, Anthropic, Gemini, AG-UI 1.0, Vercel AI SDK v1) |
 | Capabilities | `ja-observability` | `io.github.kongweiguang.ja.observability` | `JaObservability` (37 Micrometer metrics + 7 `Observation` spans + optional `OtelExecutionTraceBridge`) |
@@ -114,7 +114,7 @@ AgentRuntime  (1 per app · shared · drainable: RUNNING -> DRAINING -> CLOSING 
 | When you need... | Read this file |
 | --- | --- |
 | `-parameters` setup, `@JaTool` object params (`Record` vs POJO), Deferred Tool Search (`tool_search` / `Bm25ToolSearchStrategy`), `TurnContext.latestUserText()`, `ToolOrigin`, `InputGuardrail`/`OutputGuardrail`/`ToolGuardrail`, `OffloadingToolOutputProjector`/`BlobToolOutputStore`/`ReadToolOutputTool`, `OutputContracts`, `ModelRef`, `AccessScope`, `Tree Session`, multimodal, sub-runs | [`references/core-recipes.md`](references/core-recipes.md) |
-| Unified `SuspensionBatch` (`APPROVAL`, `USER_INPUT`, `CHILD_WAIT`, `EXTERNAL_CALL`), `RunState.PAUSED`, `ja_run_command` (`STEER`/`FOLLOW_UP`/`PAUSE`/`RESUME`), `CancelResult`, `RenewResult`, `RunRecoveryScanner`, `SegmentLease`, `C0409`, `drain()` | [`references/hitl-and-durability.md`](references/hitl-and-durability.md) |
+| Unified `SuspensionBatch` (`APPROVAL`, `USER_INPUT`, `CHILD_WAIT`, `EXTERNAL_CALL`), `RunState.PAUSED`, WAL v2 durable commands (`ja_session_wal` / `ja_session_index`: `STEER`/`FOLLOW_UP`/`PAUSE`/`RESUME`), `CancelResult`, `RenewResult`, `RunRecoveryScanner`, `SegmentLease`, `C0409`, `drain()` | [`references/hitl-and-durability.md`](references/hitl-and-durability.md) |
 | Spring Boot 3.5 / Solon 4.1 YAML (`ja.storage.*`, `ja.agent.tool-search.*`, `ja.agent.protocol.*`, `ja.agent.context.contributor-timeout`, `ja.agent.redis.*`, `ja.agent.guardrail.*`, `ja.agent.tool-output.offload.*`), split `POST /runs` + `GET /runs/{runId}/events` controllers, `ProtocolSseBridge`, `Last-Event-ID`, `JaHealthIndicator`, `JaSolonPlugin` | [`references/starters-and-sse.md`](references/starters-and-sse.md) |
 | `LocalStorageBundle`, 5-table ACID WAL v2 JDBC, `JdbcToolOutputStore`, custom `AttachmentBlobStore` SPI, `SKILL.md` spec, `McpExtension`, `ja-protocol` (`ProtocolAdapter`, `ProtocolAdapters`, `WireEventTranslator`, `ProtocolMediaPolicy`), `LocalSandboxProvider`/`DockerSandboxProvider`/`KubernetesSandboxProvider`, `JaObservability`, `ja-redis`, `ja-testkit` | [`references/extensions-and-testing.md`](references/extensions-and-testing.md) |
 | Complete `JaErrorCode` (`A0100`..`C0409`) HTTP status, retryability, and recovery table | [`references/error-codes.md`](references/error-codes.md) |

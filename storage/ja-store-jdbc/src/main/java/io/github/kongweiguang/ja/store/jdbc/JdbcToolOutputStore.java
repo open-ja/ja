@@ -6,10 +6,8 @@ import io.github.kongweiguang.ja.agent.session.SessionStorageException;
 import io.github.kongweiguang.ja.agent.tool.StoredToolOutputRef;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
-import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -50,7 +48,7 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
                     + "content, size_bytes, total_lines, created_at"
                     + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     private static final String SELECT_TOOL_OUTPUT =
-            "SELECT content, size_bytes, total_lines FROM ja_tool_output "
+            "SELECT size_bytes, total_lines, content FROM ja_tool_output "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND output_id = ?";
     private static final String DELETE_BY_SESSION =
             "DELETE FROM ja_tool_output WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
@@ -90,7 +88,7 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
         requireMaxLength(toolName, "toolName", MAX_TOOL_NAME_LENGTH);
 
         String outputId = "out-" + UUID.randomUUID();
-        long sizeBytes = content.getBytes(StandardCharsets.UTF_8).length;
+        long sizeBytes = utf8Length(content);
         int totalLines = countLines(content);
         Instant createdAt = JdbcTransactions.nowMillis(clock);
 
@@ -186,26 +184,31 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
     private static ToolOutputSlice readPageSlice(
             ResultSet rows, String outputId, int startLine, long endLineLimit) throws SQLException {
         long totalBytes = rows.getLong("size_bytes");
+        int storedTotalLines = rows.getInt("total_lines");
+        // Short-circuit before opening the CLOB stream when the requested page starts past EOF.
+        if (storedTotalLines == 0 || startLine > storedTotalLines) {
+            return new ToolOutputSlice(outputId, "", 0, 0, storedTotalLines, totalBytes, false, 0);
+        }
         List<String> sliceLines = new ArrayList<>();
-        int[] totalLines = new int[1];
+        int[] observedLines = new int[1];
         streamContentColumn(rows, "read", (lineNumber, line) -> {
-            totalLines[0] = lineNumber;
+            observedLines[0] = lineNumber;
             if (lineNumber >= startLine && lineNumber <= endLineLimit) {
                 sliceLines.add(line);
             }
+            return lineNumber < endLineLimit;
         });
-        int lineCount = totalLines[0];
-        if (lineCount == 0 || startLine > lineCount) {
-            return new ToolOutputSlice(outputId, "", 0, 0, lineCount, totalBytes, false, 0);
+        if (sliceLines.isEmpty()) {
+            return new ToolOutputSlice(outputId, "", 0, 0, observedLines[0], totalBytes, false, 0);
         }
         int endLine = startLine + sliceLines.size() - 1;
-        boolean truncated = endLine < lineCount;
+        boolean truncated = endLine < storedTotalLines;
         return new ToolOutputSlice(
                 outputId,
                 String.join("\n", sliceLines),
                 startLine,
                 endLine,
-                lineCount,
+                storedTotalLines,
                 totalBytes,
                 truncated,
                 0);
@@ -220,7 +223,7 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
         streamContentColumn(rows, "search", (lineNumber, line) -> {
             counters[0] = lineNumber;
             if (!line.toLowerCase(Locale.ROOT).contains(needle)) {
-                return;
+                return true;
             }
             counters[1]++;
             if (matched.size() < maxMatches) {
@@ -230,6 +233,7 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
                 counters[3] = lineNumber;
                 matched.add(lineNumber + ": " + line);
             }
+            return true;
         });
         int lineCount = counters[0];
         int totalMatches = counters[1];
@@ -248,19 +252,18 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
     }
 
     /**
-     * Streams the {@code content} CLOB/TEXT column while keeping the JDBC stream closed cleanly
-     * and redacting IO failure details so user output text never leaks into exception messages.
+     * Streams the {@code content} CLOB/TEXT column directly without an extra buffer layer while
+     * keeping the JDBC stream closed cleanly and redacting IO failure details so user output text
+     * never leaks into exception messages.
      */
-    private static void streamContentColumn(ResultSet rows, String action, LineConsumer consumer)
+    private static void streamContentColumn(ResultSet rows, String action, LinePredicate predicate)
             throws SQLException {
         try (Reader raw = rows.getCharacterStream("content")) {
             if (raw == null) {
                 // content is NOT NULL; guard legacy drivers that return null for empty CLOBs.
                 return;
             }
-            try (BufferedReader reader = new BufferedReader(raw)) {
-                streamLines(reader, consumer);
-            }
+            streamLines(raw, predicate);
         } catch (IOException error) {
             throw new SessionStorageException(
                     "JDBC tool output store failed to " + action + " output stream", null);
@@ -269,9 +272,10 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
 
     /**
      * Streams lines matching {@code text.split("\\R", -1)} semantics, handling CRLF pairs split
-     * across read-buffer boundaries and emitting a final empty line after trailing breaks.
+     * across read-buffer boundaries, emitting a final empty line after trailing breaks, and
+     * stopping early as soon as {@code predicate} returns {@code false}.
      */
-    private static void streamLines(BufferedReader reader, LineConsumer consumer) throws IOException {
+    private static void streamLines(Reader reader, LinePredicate predicate) throws IOException {
         char[] buffer = new char[IO_BUFFER_SIZE];
         StringBuilder current = new StringBuilder();
         boolean sawAnyChar = false;
@@ -291,7 +295,9 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
                 sawAnyChar = true;
                 if (isLineBreak(ch)) {
                     lineNumber++;
-                    consumer.accept(lineNumber, current.toString());
+                    if (!predicate.accept(lineNumber, current.toString())) {
+                        return;
+                    }
                     current.setLength(0);
                     endedWithBreak = true;
                     pendingLf = ch == '\r';
@@ -303,8 +309,36 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
         }
         if (sawAnyChar) {
             lineNumber++;
-            consumer.accept(lineNumber, endedWithBreak ? "" : current.toString());
+            predicate.accept(lineNumber, endedWithBreak ? "" : current.toString());
         }
+    }
+
+    /**
+     * Computes exact UTF-8 byte length without allocating an encoded copy, matching
+     * {@code text.getBytes(StandardCharsets.UTF_8).length} for valid surrogate pairs and
+     * single-byte replacement of unpaired surrogates.
+     */
+    private static long utf8Length(String text) {
+        long bytes = 0L;
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char ch = text.charAt(i);
+            if (ch < 0x80) {
+                bytes += 1L;
+            } else if (ch < 0x800) {
+                bytes += 2L;
+            } else if (Character.isHighSurrogate(ch)
+                    && i + 1 < length
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4L;
+                i++;
+            } else if (Character.isSurrogate(ch)) {
+                bytes += 1L;
+            } else {
+                bytes += 3L;
+            }
+        }
+        return bytes;
     }
 
     /** Counts lines matching {@code text.split("\\R", -1).length} without allocating a line list. */
@@ -354,7 +388,8 @@ public final class JdbcToolOutputStore implements ToolOutputStore {
     }
 
     @FunctionalInterface
-    private interface LineConsumer {
-        void accept(int lineNumber, String line);
+    private interface LinePredicate {
+        /** Returns {@code true} to keep streaming or {@code false} to stop early. */
+        boolean accept(int lineNumber, String line);
     }
 }

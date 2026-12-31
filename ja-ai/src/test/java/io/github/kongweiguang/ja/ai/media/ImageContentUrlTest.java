@@ -25,14 +25,18 @@ import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
 import io.github.kongweiguang.ja.ai.model.CompletionRequest;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
+import io.github.kongweiguang.ja.ai.model.ModelApi;
 import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
+import io.github.kongweiguang.ja.ai.model.StopReason;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ToolResultMessage;
+import io.github.kongweiguang.ja.ai.model.Usage;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import io.github.kongweiguang.ja.ai.provider.AnthropicMessagesProvider;
 import io.github.kongweiguang.ja.ai.provider.OpenAiCompletionsProvider;
 import io.github.kongweiguang.ja.ai.provider.OpenAiResponsesProvider;
+import io.github.kongweiguang.ja.ai.provider.ProviderRequestSupport;
 import io.github.kongweiguang.ja.ai.provider.google.GoogleGeminiProvider;
 import io.github.kongweiguang.ja.ai.spi.ModelProvider;
 import io.github.kongweiguang.ja.ai.spi.RetryPolicy;
@@ -41,6 +45,8 @@ import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.EventStream;
 import io.github.kongweiguang.ja.ai.support.ProviderTestSupport.Collector;
 import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -147,7 +153,12 @@ class ImageContentUrlTest {
         "http://127.0.0.1/a.png",
         "http://10.0.0.1/a.png",
         "http://172.16.0.1/a.png",
+        "http://192.0.0.1/a.png",
+        "http://192.0.2.1/a.png",
         "http://192.168.1.1/a.png",
+        "http://198.18.0.1/a.png",
+        "http://198.51.100.1/a.png",
+        "http://203.0.113.1/a.png",
         "http://169.254.169.254/latest/meta-data/",
         "http://100.64.0.1/a.png",
         "http://0.0.0.0/a.png",
@@ -155,12 +166,28 @@ class ImageContentUrlTest {
         "http://240.0.0.1/a.png",
         "http://[::]/a.png",
         "http://[::1]/a.png",
+        "http://[::127.0.0.1]/a.png",
+        "http://[::7f00:1]/a.png",
+        "http://[::169.254.169.254]/a.png",
+        "http://[::10.0.0.1]/a.png",
+        "http://[64:ff9b::127.0.0.1]/a.png",
+        "http://[64:ff9b::169.254.169.254]/a.png",
+        "http://[64:ff9b:1::10.0.0.1]/a.png",
+        "http://[::ffff:0:127.0.0.1]/a.png",
+        "http://[2002:7f00:0001::]/a.png",
+        "http://[2001:0::]/a.png",
+        "http://[fec0::1]/a.png",
+        "http://[100::1]/a.png",
+        "http://[2001:db8::1]/a.png",
+        "http://[2001:2::1]/a.png",
         "http://[fe80::1]/a.png",
         "http://[fe80::1%25eth0]/a.png",
         "http://[fc00::1]/a.png",
         "http://[ff02::1]/a.png",
         "http://[::ffff:127.0.0.1]/a.png",
         "http://[::ffff:7f00:1]/a.png",
+        "https://cdn.example.com:0/a.png",
+        "https://cdn.example.com:99999/a.png",
         "http://2130706433/a.png",
         "http://0x7f000001/a.png",
         "http://127.1/a.png",
@@ -171,6 +198,23 @@ class ImageContentUrlTest {
     void rejectsSsrfAndUnsafeUrls(String unsafeUrl) {
         JaException error = assertThrows(JaException.class, () -> ImageUrlValidator.validate(unsafeUrl));
         assertEquals(JaErrorCode.INVALID_ATTACHMENT, error.errorCode());
+    }
+
+    /** Verifies valid ports pass and uppercase schemes normalize without altering case-sensitive parts. */
+    @Test
+    void validatesPortsAndNormalizesSchemeCaseOnly() {
+        assertEquals(
+                "https://cdn.example.com:443/a.png",
+                ImageUrlValidator.validate("https://cdn.example.com:443/a.png"));
+        assertEquals(
+                "https://cdn.example.com:8443/a.png",
+                ImageUrlValidator.validate("https://cdn.example.com:8443/a.png"));
+        assertEquals(
+                "https://cdn.example.com/Path?Sig=AbC",
+                ImageUrlValidator.validate("HTTPS://cdn.example.com/Path?Sig=AbC"));
+        assertEquals(
+                "http://cdn.example.com/Path?Sig=AbC",
+                ImageUrlValidator.validate("HTTP://cdn.example.com/Path?Sig=AbC"));
     }
 
     /** Verifies oversized URLs exceeding MAX_URL_LENGTH are rejected. */
@@ -200,6 +244,12 @@ class ImageContentUrlTest {
                 ImageUrlValidator.redactForLog("https://user:pw@cdn.example.com/a.png?tok=xyz")
                         .contains("pw"));
         assertFalse(ImageUrlValidator.redactForLog(":::not a url?tok=secret").contains("secret"));
+        assertEquals(
+                "<invalid-url>",
+                ImageUrlValidator.redactForLog("data:image/png;base64,SECRET?x=1"));
+        assertEquals(
+                "<invalid-url>",
+                ImageUrlValidator.redactForLog("https://evil.com/a\nFakeLog: ok?x=1"));
     }
 
     /** Verifies AttachmentPolicy enforces count budgets, modality checks, and inline-only decoding map. */
@@ -244,6 +294,30 @@ class ImageContentUrlTest {
         JaException tooMany = assertThrows(
                 JaException.class, () -> onePerMessage.validate(List.of(mixed), full));
         assertEquals(JaErrorCode.ATTACHMENT_TOO_LARGE, tooMany.errorCode());
+
+        ModelCapabilities noImageMimeCaps = new ModelCapabilities(
+                true,
+                true,
+                true,
+                true,
+                Set.of(MediaModality.TEXT, MediaModality.IMAGE),
+                Set.of("application/pdf"),
+                AttachmentLimits.defaults());
+        UserMessage untypedMessage = new UserMessage(List.of(ImageContent.url(VALID_URL)));
+        JaException policyNoImageMime = assertThrows(
+                JaException.class,
+                () -> policy.validate(List.of(untypedMessage), noImageMimeCaps));
+        assertEquals(JaErrorCode.UNSUPPORTED_MEDIA, policyNoImageMime.errorCode());
+
+        CompletionRequest untypedRequest = CompletionRequest.builder()
+                .model(completions(server).withCapabilities(noImageMimeCaps))
+                .addMessage(untypedMessage)
+                .build();
+        JaException supportNoImageMime = assertThrows(
+                JaException.class,
+                () -> ProviderRequestSupport.validateRequestConstraints(
+                        untypedRequest, noImageMimeCaps, "OpenAI"));
+        assertEquals(JaErrorCode.UNSUPPORTED_MEDIA, supportNoImageMime.errorCode());
     }
 
     /** Verifies OpenAI Chat Completions emits remote image URLs directly without data-URL wrapping. */
@@ -321,6 +395,45 @@ class ImageContentUrlTest {
                 .withCapabilities(fullCapabilities());
         JaException geminiError = assertFailure(gemini, urlImageRequest(geminiModel));
         assertEquals(JaErrorCode.UNSUPPORTED_MEDIA, geminiError.errorCode());
+        assertEquals(0, server.getRequestCount());
+
+        ModelCapabilities zeroPerMessageCaps = new ModelCapabilities(
+                true,
+                true,
+                true,
+                true,
+                Set.of(MediaModality.TEXT, MediaModality.IMAGE),
+                AttachmentLimits.defaults().allowedMimeTypes(),
+                new AttachmentLimits(
+                        AttachmentLimits.DEFAULT_MAX_FILE_BYTES,
+                        AttachmentLimits.DEFAULT_MAX_REQUEST_BYTES,
+                        0,
+                        0,
+                        AttachmentLimits.defaults().allowedMimeTypes()));
+        ModelRef tightGemini = ModelRef.gemini("gemini-2.5-flash", URI.create(server.url("/").toString()))
+                .withCapabilities(zeroPerMessageCaps);
+        JaException geminiPrecedenceError = assertFailure(gemini, urlImageRequest(tightGemini));
+        assertEquals(JaErrorCode.UNSUPPORTED_MEDIA, geminiPrecedenceError.errorCode());
+        assertEquals(0, server.getRequestCount());
+
+        AssistantMessage assistantWithUrl = new AssistantMessage(
+                List.of(ImageContent.url(VALID_URL)),
+                ModelApi.GOOGLE_GEMINI,
+                "google",
+                "gemini-2.5-flash",
+                null,
+                new Usage(0L, 0L, 0L, 0L, 0L, 0L),
+                StopReason.STOP,
+                null,
+                Instant.now(),
+                Duration.ZERO);
+        CompletionRequest assistantUrlRequest = CompletionRequest.builder()
+                .model(geminiModel)
+                .addMessage(assistantWithUrl)
+                .addMessage(UserMessage.text("Continue"))
+                .build();
+        JaException geminiAssistantError = assertFailure(gemini, assistantUrlRequest);
+        assertEquals(JaErrorCode.UNSUPPORTED_MEDIA, geminiAssistantError.errorCode());
         assertEquals(0, server.getRequestCount());
 
         OpenAiCompletionsProvider completionsProvider =

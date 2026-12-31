@@ -47,9 +47,9 @@ long remainMs = Math.max(1L, Duration.between(Instant.now(), deadline).toMillis(
 AgentResult<String> result = resultFuture.get(remainMs, TimeUnit.MILLISECONDS);
 ```
 
-## 3. Unified Durable Active-Run Commands (`ja_run_command`)
+## 3. Unified Durable Active-Run Commands (5-table ACID WAL v2: `ja_session_wal` / `ja_session_index`)
 
-Active-run control commands (`RunCommandKind`: `STEER`, `FOLLOW_UP`, `PAUSE`, `RESUME`) persist durably in `ja_run_command`:
+Active-run control commands (`RunCommandKind`: `STEER`, `FOLLOW_UP`, `PAUSE`, `RESUME`) persist durably in the 5-table ACID WAL v2 schema (`ja_session_wal` / `ja_session_index`):
 - **Pre-run queues** drain into `initialCheckpoint.queues()` at run start.
 - **`enqueueCommand`** validates run state transactionally and rejects invalid `STEER`/`FOLLOW_UP` with zero orphan rows.
 - **`AdvancePhase`** consumes processed command IDs atomically.
@@ -61,11 +61,11 @@ RunCommandAck pauseAck = session.pause(runId, "operator-alice", "manual inspecti
 RunCommandAck resumeAck = session.resume(runId, "operator-alice", "resume after check");
 ```
 
-Note: `session.resume(runId, ...)` resumes a `PAUSED` run via `ja_run_command`, whereas `session.submitSuspension(...)` answers an `OPEN` `SuspensionBatch` (`APPROVAL`, `USER_INPUT`, `EXTERNAL_CALL`).
+Note: `session.resume(runId, ...)` resumes a `PAUSED` run via WAL v2 durable commands (`ja_session_wal` / `ja_session_index`), whereas `session.submitSuspension(...)` answers an `OPEN` `SuspensionBatch` (`APPROVAL`, `USER_INPUT`, `EXTERNAL_CALL`).
 
 ## 4. Distributed Recovery & Shared Lease Heartbeats
 
-- **`RunRecoveryScanner`**: adds startup jitter, unshuffled keyset cursor pagination + per-page shuffle, refreshes `clock.instant()` per `claim`, and uses `FOR UPDATE SKIP LOCKED` on both `ja_session` and `ja_run` on PostgreSQL and MySQL (no synchronous startup session scan on `AgentRuntime` boot).
+- **`RunRecoveryScanner`**: adds startup jitter, unshuffled keyset cursor pagination + per-page shuffle, refreshes `clock.instant()` per `claim`, and uses `FOR UPDATE SKIP LOCKED` on `ja_session_index` / `ja_session_wal` (5-table ACID WAL v2) on PostgreSQL and MySQL (no synchronous startup session scan on `AgentRuntime` boot).
 - **`SegmentLease`**: uses a shared timer scheduler dispatching virtual-thread renewals with a single-flight guard (`renewInFlight`). On `LeaseStatus.CANCEL_REQUESTED`, renewal continues until cleanup commits; on `LeaseStatus.FENCE_LOST`, execution stops.
 
 ## 5. Durable Cancellation, `C0409` & `B0400`

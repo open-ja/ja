@@ -215,9 +215,11 @@ public final class AttachmentPolicy {
                                             + capabilities.allowedMimeTypes());
                         }
                     } else if (effectiveLimits.allowedMimeTypes().stream()
-                            .noneMatch(BasicAttachmentValidator::isImageMimeType)) {
+                            .noneMatch(mime -> BasicAttachmentValidator.isImageMimeType(mime)
+                                    && capabilities.supportsMimeType(mime))) {
                         throw JaException.unsupportedMedia(
-                                "No image MIME types are allowed by attachment policy for URL image");
+                                "No image MIME types are allowed by model capabilities or"
+                                        + " attachment policy for URL image");
                     }
                     messageCount = incrementCount(messageCount);
                     if (messageCount > effectiveLimits.maxAttachmentsPerMessage()) {

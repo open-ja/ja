@@ -14,16 +14,19 @@ import java.time.Clock;
 import java.util.Locale;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.ConfigurationCondition;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.core.type.MethodMetadata;
 
 /**
  * Optional Spring Boot auto-configuration wiring {@link JdbcAgentStore} and
@@ -85,8 +88,9 @@ public class JaJdbcStoreAutoConfiguration {
     }
 
     /**
-     * Registers {@link JdbcToolOutputStore} backed by the same {@link DataSource} unless a host
-     * supplies a custom {@link ToolOutputStore} bean.
+     * Registers {@link JdbcToolOutputStore} backed by the same {@link DataSource} when
+     * {@code ja.agent.tool-output.offload.enabled=true} and no custom {@link ToolOutputStore} bean
+     * is supplied.
      *
      * <p>Resolves {@code agentStoreProvider} first so {@link JdbcAgentSchema#install} or
      * {@link JdbcAgentSchema#verify} finishes before any caller queries {@code ja_tool_output};
@@ -94,6 +98,10 @@ public class JaJdbcStoreAutoConfiguration {
      */
     @Bean
     @ConditionalOnMissingBean(ToolOutputStore.class)
+    @ConditionalOnProperty(
+            prefix = "ja.agent.tool-output.offload",
+            name = "enabled",
+            havingValue = "true")
     @Conditional(JdbcToolOutputCondition.class)
     public ToolOutputStore jdbcToolOutputStore(
             ObjectProvider<DataSource> dataSourceProvider,
@@ -110,8 +118,25 @@ public class JaJdbcStoreAutoConfiguration {
     }
 
     /**
-     * Avoids registering {@link JdbcToolOutputStore} when no {@link DataSource} bean is present
-     * or when a host already declared a custom {@link AgentStore} bean.
+     * Verifies that the {@code jdbcAgentStore} bean definition belongs to this auto-configuration
+     * so a host bean colliding on the same name never tricks companion bean registration.
+     */
+    static boolean isAutoConfiguredJdbcAgentStore(ConfigurableListableBeanFactory beanFactory) {
+        if (beanFactory == null || !beanFactory.containsBeanDefinition("jdbcAgentStore")) {
+            return false;
+        }
+        BeanDefinition definition = beanFactory.getBeanDefinition("jdbcAgentStore");
+        String declaringClass = JaJdbcStoreAutoConfiguration.class.getName();
+        if (declaringClass.equals(definition.getFactoryBeanName())) {
+            return true;
+        }
+        return definition.getSource() instanceof MethodMetadata method
+                && declaringClass.equals(method.getDeclaringClassName());
+    }
+
+    /**
+     * Avoids registering {@link JdbcToolOutputStore} unless a {@link DataSource} bean is present
+     * and the sole {@link AgentStore} bean is the auto-configured {@code jdbcAgentStore}.
      *
      * @author kongweiguang
      */
@@ -134,12 +159,9 @@ public class JaJdbcStoreAutoConfiguration {
             }
             String[] storeBeans = beanFactory
                     .getBeanNamesForType(AgentStore.class, true, false);
-            for (String beanName : storeBeans) {
-                if (!"jdbcAgentStore".equals(beanName)) {
-                    return false;
-                }
-            }
-            return true;
+            return storeBeans.length == 1
+                    && "jdbcAgentStore".equals(storeBeans[0])
+                    && isAutoConfiguredJdbcAgentStore(beanFactory);
         }
     }
 

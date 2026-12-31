@@ -100,6 +100,8 @@ public final class JaAutoConfiguration {
             "io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore";
     private static final String JDBC_SCHEMA_CLASS =
             "io.github.kongweiguang.ja.store.jdbc.JdbcAgentSchema";
+    private static final String JDBC_TOOL_OUTPUT_STORE_CLASS =
+            "io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore";
     private static final String LOCAL_BUNDLE_CLASS =
             "io.github.kongweiguang.ja.store.local.LocalStorageBundle";
 
@@ -178,7 +180,12 @@ public final class JaAutoConfiguration {
 
         if (agentStore == null) {
             agentStore = resolveDefaultAgentStore(
-                    context, storageProperties, effectiveClock, blobStore, ownedCloseables);
+                    context,
+                    storageProperties,
+                    effectiveClock,
+                    blobStore,
+                    ownedCloseables,
+                    properties.getToolOutput().getOffload().isEnabled());
             context.wrapAndPut(AgentStore.class, agentStore);
             blobStore = context.getBean(AttachmentBlobStore.class);
         }
@@ -254,7 +261,8 @@ public final class JaAutoConfiguration {
             JaStorageProperties storageProperties,
             Clock clock,
             AttachmentBlobStore existingBlobStore,
-            Deque<AutoCloseable> ownedCloseables) {
+            Deque<AutoCloseable> ownedCloseables,
+            boolean registerToolOutputStore) {
         ClassLoader loader = context.getClassLoader();
         JaStorageProperties.Mode mode = storageProperties.getMode();
 
@@ -265,7 +273,7 @@ public final class JaAutoConfiguration {
                                 + "the classpath (or a custom AgentStore bean)");
             }
             return JaJdbcStoreAutoConfiguration.create(
-                    context, storageProperties, clock, existingBlobStore);
+                    context, storageProperties, clock, existingBlobStore, registerToolOutputStore);
         }
 
         if (mode == JaStorageProperties.Mode.LOCAL) {
@@ -275,17 +283,31 @@ public final class JaAutoConfiguration {
                                 + "the classpath (or a custom AgentStore bean)");
             }
             return JaLocalStoreAutoConfiguration.registerBundle(
-                    context, storageProperties, clock, existingBlobStore, ownedCloseables);
+                    context,
+                    storageProperties,
+                    clock,
+                    existingBlobStore,
+                    ownedCloseables,
+                    registerToolOutputStore);
         }
 
         if (mode == JaStorageProperties.Mode.AUTO) {
             if (isJdbcAvailable(loader) && hasDataSourceBean(context, loader)) {
                 return JaJdbcStoreAutoConfiguration.create(
-                        context, storageProperties, clock, existingBlobStore);
+                        context,
+                        storageProperties,
+                        clock,
+                        existingBlobStore,
+                        registerToolOutputStore);
             }
             if (ClassUtil.loadClass(loader, LOCAL_BUNDLE_CLASS) != null) {
                 return JaLocalStoreAutoConfiguration.registerBundle(
-                        context, storageProperties, clock, existingBlobStore, ownedCloseables);
+                        context,
+                        storageProperties,
+                        clock,
+                        existingBlobStore,
+                        ownedCloseables,
+                        registerToolOutputStore);
             }
         }
 
@@ -301,7 +323,8 @@ public final class JaAutoConfiguration {
     private static boolean isJdbcAvailable(ClassLoader loader) {
         return ClassUtil.loadClass(loader, JDBC_DATA_SOURCE_CLASS) != null
                 && ClassUtil.loadClass(loader, JDBC_STORE_CLASS) != null
-                && ClassUtil.loadClass(loader, JDBC_SCHEMA_CLASS) != null;
+                && ClassUtil.loadClass(loader, JDBC_SCHEMA_CLASS) != null
+                && ClassUtil.loadClass(loader, JDBC_TOOL_OUTPUT_STORE_CLASS) != null;
     }
 
     private static boolean hasDataSourceBean(AppContext context, ClassLoader loader) {

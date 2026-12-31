@@ -36,9 +36,13 @@ ja:
       max-output-guard-retries: 2
     tool-output:
       offload:
-        enabled: false # uses JdbcToolOutputStore (JDBC), LocalFileToolOutputStore (local), or optional BlobToolOutputStore over a custom AttachmentBlobStore bean
+        enabled: false # gates auto-wiring of JdbcToolOutputStore (JDBC), LocalFileToolOutputStore (local), InMemoryToolOutputStore, or optional BlobToolOutputStore over a custom AttachmentBlobStore bean
         max-bytes: 65536
         max-lines: 2000
+        preview-lines: 20
+        preview-bytes: 2048
+        max-entries: 256
+        max-total-bytes: 33554432
     tool-search:
       enabled: false # enables deferred tool discovery (tool_search + Bm25ToolSearchStrategy)
       default-limit: 8

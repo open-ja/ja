@@ -33,12 +33,12 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore;
-import io.github.kongweiguang.ja.store.jdbc.JdbcToolOutputStore;
 import io.github.kongweiguang.ja.agent.subrun.InitialContextSeed;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.BlobToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
 import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ReadToolOutputTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
@@ -78,7 +78,7 @@ import org.noear.solon.core.Props;
  */
 class JaSolonStorageAndGuardrailAutoConfigurationTest {
 
-    /** Verifies {@code ja.storage.mode=local} opens {@link LocalStorageBundle} with all three subdirectories. */
+    /** Verifies {@code ja.storage.mode=local} opens {@link LocalStorageBundle} and defers ToolOutputStore while offload is disabled. */
     @Test
     void storageModeLocalOpensBundleAndCreatesSubdirectories(@TempDir Path tempDir) {
         Path dataDir = tempDir.resolve("local-data");
@@ -94,15 +94,38 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JsonlAgentStore.class);
             assertThat(ctx.getBean(AttachmentBlobStore.class))
                     .isInstanceOf(LocalFileAttachmentBlobStore.class);
-            assertThat(ctx.getBean(ToolOutputStore.class))
-                    .isInstanceOf(LocalFileToolOutputStore.class);
+            assertThat(ctx.getBean(ToolOutputStore.class)).isNull();
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isNull();
+            assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
             assertThat(dataDir.resolve("sessions")).isDirectory();
             assertThat(dataDir.resolve("blobs")).isDirectory();
             assertThat(dataDir.resolve("tool-outputs")).isDirectory();
         });
     }
 
-    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle without creating local blob files. */
+    /** Verifies {@code ja.storage.mode=local} exposes {@link LocalFileToolOutputStore} and read_tool_output when opted in. */
+    @Test
+    void storageModeLocalWithOffloadEnabledWiresLocalToolOutputStore(@TempDir Path tempDir) {
+        Path dataDir = tempDir.resolve("local-offload");
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "local");
+        props.setProperty("ja.storage.local.dir", dataDir.toString());
+        props.setProperty("ja.agent.tool-output.offload.enabled", "true");
+
+        withContext(props, ctx -> {
+        }, ctx -> {
+            assertThat(ctx.getBean(ToolOutputStore.class))
+                    .isInstanceOf(LocalFileToolOutputStore.class);
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isInstanceOf(LocalFileToolOutputStore.class);
+            assertThat(runtime.toolOutputProjector())
+                    .isInstanceOf(OffloadingToolOutputProjector.class);
+            assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
+        });
+    }
+
+    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle without creating local blob files or forcing offload. */
     @Test
     void storageModeAutoPrefersJdbcOverLocalWhenDataSourcePresent(@TempDir Path tempDir) {
         Path localDir = tempDir.resolve("jdbc-local-data");
@@ -112,7 +135,10 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
 
         withContext(props, ctx -> ctx.wrapAndPut(DataSource.class, newH2DataSource()), ctx -> {
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
-            assertThat(ctx.getBean(ToolOutputStore.class)).isInstanceOf(JdbcToolOutputStore.class);
+            assertThat(ctx.getBean(ToolOutputStore.class)).isNull();
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isNull();
+            assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
             assertThat(ctx.getBean(AttachmentBlobStore.class)).isNull();
             assertThat(ctx.getBean(LocalStorageBundle.class)).isNull();
             assertThat(localDir.resolve("blobs")).doesNotExist();
@@ -381,7 +407,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
         });
     }
 
-    /** Verifies JDBC mode stores attachments inline and registers JdbcToolOutputStore with no blob bean. */
+    /** Verifies JDBC mode stores attachments inline, defers ToolOutputStore when offload is disabled, and has no blob bean. */
     @Test
     void jdbcInlineAttachmentRoundTripsWithoutBlobStoreBean() {
         Props props = new Props();
@@ -390,7 +416,7 @@ class JaSolonStorageAndGuardrailAutoConfigurationTest {
 
         withContext(props, ctx -> ctx.wrapAndPut(DataSource.class, newH2DataSource()), ctx -> {
             assertThat(ctx.getBean(AttachmentBlobStore.class)).isNull();
-            assertThat(ctx.getBean(ToolOutputStore.class)).isInstanceOf(JdbcToolOutputStore.class);
+            assertThat(ctx.getBean(ToolOutputStore.class)).isNull();
             AgentStore store = ctx.getBean(AgentStore.class);
             assertThat(store).isInstanceOf(JdbcAgentStore.class);
 

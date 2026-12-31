@@ -82,8 +82,17 @@ public final class ImageUrlValidator {
         if (host == null || host.isBlank()) {
             throw JaException.invalidAttachment("Image URL must specify a valid host");
         }
+        int port = uri.getPort();
+        if (port != -1 && (port < 1 || port > 65535)) {
+            throw JaException.invalidAttachment("Image URL port must be between 1 and 65535");
+        }
         validateHost(host);
-        return trimmed;
+        // Normalize only the scheme prefix so case-sensitive presigned paths and queries stay intact.
+        String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+        if (trimmed.startsWith(normalizedScheme + "://")) {
+            return trimmed;
+        }
+        return normalizedScheme + trimmed.substring(scheme.length());
     }
 
     /**
@@ -106,7 +115,7 @@ public final class ImageUrlValidator {
             String scheme = uri.getScheme();
             String host = uri.getHost();
             if (scheme == null || host == null) {
-                return redactMalformed(trimmed);
+                return "<invalid-url>";
             }
             StringBuilder out = new StringBuilder();
             out.append(scheme).append("://").append(host);
@@ -122,7 +131,7 @@ public final class ImageUrlValidator {
             }
             return out.toString();
         } catch (IllegalArgumentException error) {
-            return redactMalformed(trimmed);
+            return "<invalid-url>";
         }
     }
 
@@ -267,8 +276,23 @@ public final class ImageUrlValidator {
         if (b0 == 172 && b1 >= 16 && b1 <= 31) {
             return true; // 172.16.0.0/12 (RFC 1918)
         }
+        if (b0 == 192 && b1 == 0 && b2 == 0) {
+            return true; // 192.0.0.0/24 (IETF protocol assignments)
+        }
+        if (b0 == 192 && b1 == 0 && b2 == 2) {
+            return true; // 192.0.2.0/24 (TEST-NET-1)
+        }
         if (b0 == 192 && b1 == 168) {
             return true; // 192.168.0.0/16 (RFC 1918)
+        }
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) {
+            return true; // 198.18.0.0/15 (benchmarking)
+        }
+        if (b0 == 198 && b1 == 51 && b2 == 100) {
+            return true; // 198.51.100.0/24 (TEST-NET-2)
+        }
+        if (b0 == 203 && b1 == 0 && b2 == 113) {
+            return true; // 203.0.113.0/24 (TEST-NET-3)
         }
         if (b0 >= 224 && b0 <= 239) {
             return true; // 224.0.0.0/4 (multicast)
@@ -278,21 +302,65 @@ public final class ImageUrlValidator {
 
     /** Returns whether a 16-byte IPv6 address falls inside any SSRF-blocked range. */
     private static boolean isBlockedIpv6(byte[] bytes) {
-        boolean allZeroPrefix = true;
-        for (int index = 0; index < 15; index++) {
-            if (bytes[index] != 0) {
-                allZeroPrefix = false;
-                break;
-            }
+        // ::/96 covers ::, ::1, and all deprecated RFC 4291 IPv4-compatible addresses.
+        if (isZeroRange(bytes, 0, 12)) {
+            return true;
         }
-        // :: (unspecified) or ::1 (loopback)
-        if (allZeroPrefix && (bytes[15] == 0 || bytes[15] == 1)) {
+        // ::ffff:0:0/96 (IPv4-mapped IPv6)
+        if (isZeroRange(bytes, 0, 10)
+                && (bytes[10] & 0xFF) == 0xFF
+                && (bytes[11] & 0xFF) == 0xFF) {
+            return isBlockedIpv4(
+                    bytes[12] & 0xFF, bytes[13] & 0xFF, bytes[14] & 0xFF, bytes[15] & 0xFF);
+        }
+        // ::ffff:0:0:0/96 (IPv4-translated RFC 2765)
+        if (isZeroRange(bytes, 0, 8)
+                && (bytes[8] & 0xFF) == 0xFF
+                && (bytes[9] & 0xFF) == 0xFF
+                && bytes[10] == 0
+                && bytes[11] == 0) {
             return true;
         }
         int b0 = bytes[0] & 0xFF;
         int b1 = bytes[1] & 0xFF;
+        int b2 = bytes[2] & 0xFF;
+        int b3 = bytes[3] & 0xFF;
+        int b4 = bytes[4] & 0xFF;
+        int b5 = bytes[5] & 0xFF;
+        // 64:ff9b::/96 (NAT64 well-known RFC 6052)
+        if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && isZeroRange(bytes, 4, 12)) {
+            return true;
+        }
+        // 64:ff9b:1::/48 (NAT64 local-use RFC 8215)
+        if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && b4 == 0x00 && b5 == 0x01) {
+            return true;
+        }
+        // 100::/64 (discard RFC 6666)
+        if (b0 == 0x01 && b1 == 0x00 && isZeroRange(bytes, 2, 8)) {
+            return true;
+        }
+        // 2001:0000::/32 (Teredo RFC 4380)
+        if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) {
+            return true;
+        }
+        // 2001:2::/48 (benchmarking RFC 5180)
+        if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) {
+            return true;
+        }
+        // 2001:db8::/32 (documentation RFC 3849)
+        if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) {
+            return true;
+        }
+        // 2002::/16 (6to4 RFC 3056)
+        if (b0 == 0x20 && b1 == 0x02) {
+            return true;
+        }
         // fe80::/10 (link-local)
         if (b0 == 0xFE && (b1 & 0xC0) == 0x80) {
+            return true;
+        }
+        // fec0::/10 (deprecated site-local RFC 3879)
+        if (b0 == 0xFE && (b1 & 0xC0) == 0xC0) {
             return true;
         }
         // fc00::/7 (unique local)
@@ -300,22 +368,17 @@ public final class ImageUrlValidator {
             return true;
         }
         // ff00::/8 (multicast)
-        if (b0 == 0xFF) {
-            return true;
-        }
-        // ::ffff:0:0/96 (IPv4-mapped IPv6)
-        boolean isIpv4Mapped = true;
-        for (int index = 0; index < 10; index++) {
+        return b0 == 0xFF;
+    }
+
+    /** Returns true when every byte in {@code [from, toExclusive)} is zero. */
+    private static boolean isZeroRange(byte[] bytes, int from, int toExclusive) {
+        for (int index = from; index < toExclusive; index++) {
             if (bytes[index] != 0) {
-                isIpv4Mapped = false;
-                break;
+                return false;
             }
         }
-        if (isIpv4Mapped && (bytes[10] & 0xFF) == 0xFF && (bytes[11] & 0xFF) == 0xFF) {
-            return isBlockedIpv4(
-                    bytes[12] & 0xFF, bytes[13] & 0xFF, bytes[14] & 0xFF, bytes[15] & 0xFF);
-        }
-        return false;
+        return true;
     }
 
     /**
@@ -432,26 +495,5 @@ public final class ImageUrlValidator {
             values[index] = value;
         }
         return new int[] {(values[0] << 8) | values[1], (values[2] << 8) | values[3]};
-    }
-
-    /** Safely redacts unparseable URLs without exposing credentials, query tokens, or fragments. */
-    private static String redactMalformed(String raw) {
-        if (raw.indexOf('@') >= 0) {
-            return "<invalid-url>";
-        }
-        int queryIndex = raw.indexOf('?');
-        int fragmentIndex = raw.indexOf('#');
-        int cut = -1;
-        if (queryIndex >= 0 && fragmentIndex >= 0) {
-            cut = Math.min(queryIndex, fragmentIndex);
-        } else if (queryIndex >= 0) {
-            cut = queryIndex;
-        } else if (fragmentIndex >= 0) {
-            cut = fragmentIndex;
-        }
-        if (cut >= 0) {
-            return raw.substring(0, cut) + "?<redacted>";
-        }
-        return "<invalid-url>";
     }
 }

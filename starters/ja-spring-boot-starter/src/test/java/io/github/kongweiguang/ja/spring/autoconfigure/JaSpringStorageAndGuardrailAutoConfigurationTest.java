@@ -86,7 +86,7 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                     JaLocalStoreAutoConfiguration.class,
                     JaAutoConfiguration.class));
 
-    /** Verifies {@code ja.storage.mode=local} opens {@link LocalStorageBundle} with all three subdirectories. */
+    /** Verifies {@code ja.storage.mode=local} opens {@link LocalStorageBundle} and defers ToolOutputStore while offload is disabled. */
     @Test
     void storageModeLocalOpensBundleAndCreatesSubdirectories(@TempDir Path tempDir) {
         Path dataDir = tempDir.resolve("local-data");
@@ -100,8 +100,10 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                     assertThat(context.getBean(AgentStore.class)).isInstanceOf(JsonlAgentStore.class);
                     assertThat(context.getBean(AttachmentBlobStore.class))
                             .isInstanceOf(LocalFileAttachmentBlobStore.class);
-                    assertThat(context.getBean(ToolOutputStore.class))
-                            .isInstanceOf(LocalFileToolOutputStore.class);
+                    assertThat(context).doesNotHaveBean(ToolOutputStore.class);
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore()).isNull();
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
                     assertThat(dataDir.resolve("sessions")).isDirectory();
                     assertThat(dataDir.resolve("blobs")).isDirectory();
                     assertThat(dataDir.resolve("tool-outputs")).isDirectory();
@@ -110,7 +112,30 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 });
     }
 
-    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle without creating local blob files. */
+    /** Verifies {@code ja.storage.mode=local} exposes {@link LocalFileToolOutputStore} and read_tool_output when opted in. */
+    @Test
+    void storageModeLocalWithOffloadEnabledWiresLocalToolOutputStore(@TempDir Path tempDir) {
+        Path dataDir = tempDir.resolve("local-offload");
+        contextRunner
+                .withPropertyValues(
+                        "ja.storage.mode=local",
+                        "ja.storage.local.dir=" + dataDir,
+                        "ja.agent.tool-output.offload.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(ToolOutputStore.class);
+                    assertThat(context.getBean(ToolOutputStore.class))
+                            .isInstanceOf(LocalFileToolOutputStore.class);
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore())
+                            .isInstanceOf(LocalFileToolOutputStore.class);
+                    assertThat(runtime.toolOutputProjector())
+                            .isInstanceOf(OffloadingToolOutputProjector.class);
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
+                });
+    }
+
+    /** Verifies {@code ja.storage.mode=auto} prefers JDBC over local bundle without creating local blob files or forcing offload. */
     @Test
     void storageModeAutoPrefersJdbcOverLocalWhenDataSourcePresent(@TempDir Path tempDir) {
         Path localDir = tempDir.resolve("jdbc-local-data");
@@ -122,8 +147,10 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
-                    assertThat(context.getBean(ToolOutputStore.class))
-                            .isInstanceOf(JdbcToolOutputStore.class);
+                    assertThat(context).doesNotHaveBean(ToolOutputStore.class);
+                    AgentRuntime runtime = context.getBean(AgentRuntime.class);
+                    assertThat(runtime.toolOutputStore()).isNull();
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
                     assertThat(context).doesNotHaveBean(AttachmentBlobStore.class);
                     assertThat(context).doesNotHaveBean(LocalStorageBundle.class);
                     assertThat(localDir.resolve("blobs")).doesNotExist();
@@ -367,6 +394,7 @@ class JaSpringStorageAndGuardrailAutoConfigurationTest {
                     assertThat(runtime.toolOutputStore()).isInstanceOf(JdbcToolOutputStore.class);
                     assertThat(runtime.toolOutputProjector())
                             .isInstanceOf(OffloadingToolOutputProjector.class);
+                    assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
                     assertThat(context).doesNotHaveBean(AttachmentBlobStore.class);
                     assertThat(tempDir.resolve("jdbc-blob-data").resolve("blobs")).doesNotExist();
                 });

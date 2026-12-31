@@ -89,9 +89,9 @@ flowchart TB
 
 - **纯 Java 21，零厂商 SDK 锁定**：基于 JDK 21 虚拟线程、Record、Sealed Interface、OkHttp `4.12.0`、Jackson `2.19.4` 与 NetworkNT JSON Schema `1.5.9`；Maven Enforcer 显式禁止混入厂商 AI SDK 与 Jackson 3。
 - **主流流式协议原生适配**：内置四种线协议 **OpenAI Chat Completions**（`openai-completions`）、**OpenAI Responses**（`openai-responses`）、**Anthropic Messages**（`anthropic-messages`）与 **Google Gemini**（`google-gemini`）以及本地 `mock` 协议，具备流式工具身份强校验。厂商与网关传入 `baseUrl` 复用对应协议工厂即可。
-- **统一持久化运行命令、HITL 与 `EXTERNAL_CALL`**：活动运行控制命令（`STEER`、`FOLLOW_UP`、`PAUSE`、`RESUME`）经 `ja_run_command` 事务持久化与原子消费；`RunState.PAUSED` 与 `SuspensionKind.EXTERNAL_CALL`（`ToolExecutionTarget.EXTERNAL`）安全释放执行租约以支持人工暂停和客户端远程工具委派。
+- **统一持久化运行命令、HITL 与 `EXTERNAL_CALL`**：活动运行控制命令（`STEER`、`FOLLOW_UP`、`PAUSE`、`RESUME`）经 5 表 ACID WAL v2（`ja_session_wal` / `ja_session_index`）事务持久化与原子消费；`RunState.PAUSED` 与 `SuspensionKind.EXTERNAL_CALL`（`ToolExecutionTarget.EXTERNAL`）安全释放执行租约以支持人工暂停和客户端远程工具委派。
 - **默认拒绝权限与内置内容守卫**：三态 `AccessScope`（`ALL` / `NONE` / `ONLY`）将空白名单归一化为 `NONE`；内置 `PromptInjectionGuardrail`、`PiiRedactionGuardrail` 与 `ContentLengthGuardrail` 与 `ToolGuardrail` 协同生效。
-- **自包含 5 表 ACID WAL v2 存储与灵活工具输出卸载**：`ja-store-jdbc` 采用自包含 5 表结构（`ja_schema_meta`、`ja_session_index`、`ja_session_wal`、`ja_session_attachment`、`ja_tool_output`），附件默认以 ACID 内联 `payload_bytes` 入库（JDBC 模式下不创建隐藏的本地 `blobs/` 目录），超长工具输出通过 `JdbcToolOutputStore` 持久化到 `ja_tool_output`（支持独立使用，并在 `delete`/`purge`/`purgeArchivedSessionsBefore` 时原子清理）。需要外部对象存储（OSS/MinIO/S3）的宿主仍可显式注入自定义 `AttachmentBlobStore` Bean 并搭配 `BlobToolOutputStore`。
+- **自包含 5 表 ACID WAL v2 存储与灵活工具输出卸载**：`ja-store-jdbc` 采用自包含 5 表结构（`ja_schema_meta`、`ja_session_index`、`ja_session_wal`、`ja_session_attachment`、`ja_tool_output`），附件默认以 ACID 内联 `payload_bytes` 入库（JDBC 模式下不创建隐藏的本地 `blobs/` 目录），超长工具输出通过 `JdbcToolOutputStore` 持久化到 `ja_tool_output`（Starter 中开启 `ja.agent.tool-output.offload.enabled=true` 后自动装配，默认 `false`；支持独立使用，并在 `delete`/`purge`/`purgeArchivedSessionsBefore` 时原子清理）。需要外部对象存储（OSS/MinIO/S3）的宿主仍可显式注入自定义 `AttachmentBlobStore` Bean 并搭配 `BlobToolOutputStore`。
 - **多模态 `ImageContent`（内联 Base64 与 HTTP(S) URL）**：`ImageContent` 同时支持内联 Base64（`new ImageContent(base64, mime)` / `ImageContent.base64(...)`）与外部 HTTP(S) URL（`ImageContent.url(url)` / `ImageContent.url(url, mime)`）。URL 图片绕过 `AttachmentBlobStore`，经 `ImageUrlValidator` 做无 DNS 阻塞的语法校验（拦截非 HTTP(S) 协议、userinfo 与私网/回环/元数据 IP），并在日志与 SSE 中脱敏查询串；支持 OpenAI Chat Completions、OpenAI Responses 与 Anthropic Messages，Google Gemini 在发包前以 `UNSUPPORTED_MEDIA`（`A0415`）快速失败。最佳实践：常规/大型业务文件（Excel、日志、长文档、代码）存入工作区或业务 OSS，仅在上下文传递路径/ID 由工具按需读取；`ImageContent.url(...)` / 内联附件仅用于直接视觉/短文档多模态输入。
 - **延迟工具搜索与可插拔多协议转接器**：支持 `@JaTool(deferred = true, tags = ...)` 与 `McpServerConfig.withDeferTools(true)` 按需通过纯 JDK 字段加权 BM25 `tool_search` 加载工具，具备 Prompt Cache 稳定前缀保护、`AccessScope` 交集校验与零 DDL `RunCheckpoint.discoveredTools` 断点恢复；搭配 `ja-core` `WireEventTranslator` 与零 Web 框架依赖的 `capabilities/ja-protocol`，原生对外输出 OpenAI Chat Completions、Anthropic Messages、Google Gemini、AG-UI 1.0 与 Vercel AI SDK v1 协议流。
 - **可选 Redis 集群协同**：`ja-redis` 提供 `RedisLiveEventChannel`（`JedisPubSubBridge` 断连对账与 PING 看门狗）与 `RedisExecutionAdmission`（基于 Redis 服务端 `TIME` 的 Lua + `EVALSHA` 分布式信号量，本地计数 O(1)）。
@@ -109,7 +109,7 @@ flowchart TB
 | 沙箱 | `sandbox/ja-sandbox-core` | `io.github.kongweiguang:ja-sandbox-core:0.3.6` | `io.github.kongweiguang.ja.sandbox` | 纯 JDK `SandboxProvider`、`SandboxExtension`、`LocalSandboxProvider`（`SANDBOXED` / `ROOTED`）、`ManagedSandboxProvider`（支持 `destroyOnClose(boolean)`）与原子 `SandboxStateStore`（`putIfAbsent` / `deleteIfMatches`）。 |
 | 沙箱 | `sandbox/ja-sandbox-docker` | `io.github.kongweiguang:ja-sandbox-docker:0.3.6` | `io.github.kongweiguang.ja.sandbox.docker` | CLI 驱动 `DockerSandboxProvider` 与 `DockerSandboxBackend`，含 `DockerSecurityPolicy`（`--cap-drop=ALL`、`no-new-privileges`、`--pids-limit=256`、默认 `network=none`）、容器复用与 `OUTCOME_UNKNOWN` 映射。 |
 | 沙箱 | `sandbox/ja-sandbox-k8s` | `io.github.kongweiguang:ja-sandbox-k8s:0.3.6` | `io.github.kongweiguang.ja.sandbox.k8s` | 基于 Fabric8 `6.13.4` 的 `KubernetesSandboxProvider` 与 `KubernetesSandboxBackend`，提供无 `docker.sock` 暴露的隔离 Pod 沙箱。 |
-| 能力 | `capabilities/ja-skills` | `io.github.kongweiguang:ja-skills:0.3.6` | `io.github.kongweiguang.ja.skills` | 可插拔 `SKILL.md` 源（文件系统 / Classpath / 内存），支持 `SkillScope`、`SkillsExtension.scoped(...)`、`onSnapshotChanged`、懒加载目录注入与 `read_skill`。 |
+| 能力 | `capabilities/ja-skills` | `io.github.kongweiguang:ja-skills:0.3.6` | `io.github.kongweiguang.ja.skills` | 可插拔 `SKILL.md` 源（文件系统 / Classpath / 内存，并内置可选 JDBC 技能库 `io.github.kongweiguang.ja.skills.jdbc.*`），支持 `SkillScope`、`SkillsExtension.scoped(...)`、`onSnapshotChanged`、懒加载目录注入与 `read_skill`。 |
 | 能力 | `capabilities/ja-mcp` | `io.github.kongweiguang:ja-mcp:0.3.6` | `io.github.kongweiguang.ja.mcp` | Streamable HTTP 与 stdio MCP 客户端与 `McpExtension`，支持懒发现、`McpServerConfig.http`/`builder`（`deferTools` / `trustReadOnlyAnnotations`）、`McpToolAnnotations`、`DispatchState` / `OUTCOME_UNKNOWN`、SSRF `McpEndpointPolicy`、引用计数会话与 `tools/list_changed` 刷新。 |
 | 能力 | `capabilities/ja-protocol` | `io.github.kongweiguang:ja-protocol:0.3.6` | `io.github.kongweiguang.ja.protocol` | 零 Web 框架依赖的可插拔多协议转接器（`ProtocolAdapter`、`ProtocolAdapters`、`ProtocolMediaPolicy`、统一 `requestConverter()`），覆盖 OpenAI Chat Completions、Anthropic Messages、Google Gemini、AG-UI 1.0 与 Vercel AI SDK UI Message Stream v1。 |
 | 能力 | `capabilities/ja-observability` | `io.github.kongweiguang:ja-observability:0.3.6` | `io.github.kongweiguang.ja.observability` | 低基数 Micrometer 指标（**37 项**指标名）、**7 项** `Observation` 跨度与可选 OpenTelemetry `OtelExecutionTraceBridge`。 |
@@ -405,7 +405,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 
-// 经 ja_run_command 持久化的跨节点安全暂停与恢复：
+// 经 5 表 ACID WAL v2（ja_session_wal / ja_session_index）持久化的跨节点安全暂停与恢复：
 var pauseAck = session.pause(runId, "operator-alice", "manual inspection");
 var resumeAck = session.resume(runId, "operator-alice", "continue");
 
@@ -486,7 +486,7 @@ npx skills add open-ja/ja
 ## 运行时与并发不变量
 
 1. **单 Session 串行、跨 Session 并行**：核心无 `ThreadLocal` 隐式状态，上下文在 JDK 21 虚拟线程间显式传递。
-2. **统一 `RunEngine` 与持久化控制命令**：`STEER`、`FOLLOW_UP`、`PAUSE`、`RESUME` 持久化至 `ja_run_command`；启动前队列排入 `initialCheckpoint.queues()`，`enqueueCommand` 事务校验避免孤儿行，`FinishRun(COMPLETED)` 保护新到达的待处理命令。
+2. **统一 `RunEngine` 与持久化控制命令**：`STEER`、`FOLLOW_UP`、`PAUSE`、`RESUME` 持久化至 5 表 ACID WAL v2（`ja_session_wal` / `ja_session_index`）；启动前队列排入 `initialCheckpoint.queues()`，`enqueueCommand` 事务校验避免孤儿行，`FinishRun(COMPLETED)` 保护新到达的待处理命令。
 3. **默认拒绝权限**：三态 `AccessScope`（`ALL` / `NONE` / `ONLY`），空白名单归一化为 `NONE`。
 4. **持久化工具批与原序落盘**：执行前原子提交 `RunCommit.PrepareToolBatch`；`StopReason.LENGTH` 绝不执行截断调用。
 5. **分布式恢复与共享租约心跳**：`RunRecoveryScanner` 采用启动抖动、未洗牌游标分页 + 页内打乱，并在 PostgreSQL / MySQL 启用 `FOR UPDATE SKIP LOCKED`；`SegmentLease` 通过共享调度器向虚拟线程派发续租并做单飞保护。

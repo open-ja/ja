@@ -115,22 +115,28 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
         return ProviderRequestSupport.effectiveCapabilities(model);
     }
 
-    /** Rejects unsupported structured-output, attachment, and remote URL image requests before credentials or HTTP traffic. */
+    /** Rejects remote URL images, unsupported structured output, and invalid attachments before credentials or HTTP traffic. */
     @Override
     protected void validateRequest(CompletionRequest request) {
+        ProviderRequestSupport.validateAnonymousRoute(request);
+        // Reject remote URL images before count/size budgets so Gemini always reports UNSUPPORTED_MEDIA.
+        rejectUrlImages(request);
         ProviderRequestSupport.validateRequestConstraints(
                 request, capabilities(request.model()), "Gemini");
-        rejectUrlImages(request);
     }
 
-    /** Fails fast on remote image URLs because Gemini only accepts inline base64 image payloads here. */
+    /** Fails fast on remote image URLs across every message variant because Gemini requires inline base64 data. */
     private static void rejectUrlImages(CompletionRequest request) {
         for (Message message : request.messages()) {
-            if (message instanceof UserMessage user) {
-                for (ContentBlock block : user.content()) {
-                    if (block instanceof ImageContent image && image.isUrl()) {
-                        throw JaException.unsupportedMedia(UNSUPPORTED_URL_IMAGE_MESSAGE);
-                    }
+            List<ContentBlock> blocks = switch (message) {
+                case SystemMessage ignored -> List.of();
+                case UserMessage user -> user.content();
+                case AssistantMessage assistant -> assistant.content();
+                case ToolResultMessage result -> result.content();
+            };
+            for (ContentBlock block : blocks) {
+                if (block instanceof ImageContent image && image.isUrl()) {
+                    throw JaException.unsupportedMedia(UNSUPPORTED_URL_IMAGE_MESSAGE);
                 }
             }
         }

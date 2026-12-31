@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.ai.provider;
 
 import io.github.kongweiguang.ja.ai.http.ContextOverflowClassifier;
 import io.github.kongweiguang.ja.ai.media.AttachmentPolicy;
+import io.github.kongweiguang.ja.ai.media.BasicAttachmentValidator;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JsonArray;
@@ -167,7 +168,9 @@ public final class ProviderRequestSupport {
             }
             if (attachment instanceof ImageContent image && image.isUrl()) {
                 boolean mimeUnsupported = image.mimeType() != null
-                        && !capabilities.supportsMimeType(image.mimeType());
+                        ? !capabilities.supportsMimeType(image.mimeType())
+                        : capabilities.allowedMimeTypes().stream()
+                                .noneMatch(BasicAttachmentValidator::isImageMimeType);
                 if (!capabilities.supportsModality(MediaModality.IMAGE) || mimeUnsupported) {
                     throw JaException.unsupportedMedia(
                             "Model " + request.model().model()

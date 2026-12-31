@@ -50,7 +50,7 @@ import javax.sql.DataSource;
 
 /**
  * Clean-slate Ja 1.0 JDBC {@link AgentStore} delegating all state-machine transitions to
- * {@link StateMachineAgentStore} over the 4-table ACID WAL repository
+ * {@link StateMachineAgentStore} over the 5-table ACID WAL repository
  * ({@link JdbcSessionWalRepository}).
  *
  * <p>Preserves all public constructors used by Spring Boot and Solon auto-configurations.

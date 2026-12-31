@@ -19,6 +19,7 @@ import io.github.kongweiguang.ja.agent.profile.RunFingerprints;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
 import io.github.kongweiguang.ja.agent.session.attachment.InMemoryAttachmentBlobStore;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
@@ -35,11 +36,14 @@ import io.github.kongweiguang.ja.ai.json.JsonNull;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.model.ImageContent;
+import io.github.kongweiguang.ja.ai.model.MediaModality;
 import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -226,5 +230,46 @@ class ImageContentUrlCoreTest {
         assertEquals(2, blobSlice.startLine());
         assertEquals(3, blobSlice.endLine());
         assertFalse(blobSlice.truncated());
+    }
+
+    /** Verifies BlobToolOutputStore refuses non-output identifiers such as attachment IDs. */
+    @Test
+    void blobToolOutputStoreRejectsAttachmentIdProbeOnSharedBlobStore() throws Exception {
+        SessionKey sessionKey = new SessionKey("t1", "u1", "s-shared-blob");
+        InMemoryAttachmentBlobStore shared = new InMemoryAttachmentBlobStore();
+        byte[] secret = "top-secret attachment content".getBytes(StandardCharsets.UTF_8);
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(secret));
+        shared.put(
+                sessionKey,
+                new AttachmentRef(
+                        "att-123", MediaModality.TEXT_DOCUMENT, "text/plain", "secret.txt", secret.length, sha256),
+                secret);
+
+        BlobToolOutputStore blobStore = new BlobToolOutputStore(shared);
+        assertTrue(blobStore.readLines(sessionKey, "att-123", 1, 10).isEmpty());
+        assertTrue(blobStore.search(sessionKey, "att-123", "secret", 10).isEmpty());
+    }
+
+    /** Verifies InMemoryToolOutputStore avoids long overflow when maxTotalBytes is Long.MAX_VALUE. */
+    @Test
+    void inMemoryToolOutputStoreHandlesMaxLongByteBudgetWithoutOverflow() {
+        SessionKey sessionKey = new SessionKey("t1", "u1", "s-max-budget");
+        InMemoryToolOutputStore store = new InMemoryToolOutputStore(8, Long.MAX_VALUE);
+
+        String first = "alpha\nbeta";
+        String second = "gamma\ndelta";
+        StoredToolOutputRef firstRef = store.save(sessionKey, "run-1", "c-1", "tool", first);
+        StoredToolOutputRef secondRef = store.save(sessionKey, "run-1", "c-2", "tool", second);
+
+        long expectedBytes = first.getBytes(StandardCharsets.UTF_8).length
+                + second.getBytes(StandardCharsets.UTF_8).length;
+        assertEquals(2, store.size());
+        assertEquals(expectedBytes, store.totalBytes());
+        assertEquals(
+                first,
+                store.readLines(sessionKey, firstRef.outputId(), 1, 10).orElseThrow().content());
+        assertEquals(
+                second,
+                store.readLines(sessionKey, secondRef.outputId(), 1, 10).orElseThrow().content());
     }
 }

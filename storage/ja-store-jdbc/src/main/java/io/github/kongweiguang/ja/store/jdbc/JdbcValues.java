@@ -17,7 +17,7 @@ import java.util.Optional;
 
 /**
  * Shared portable JDBC parameter binding, query execution, and large-object reading helpers used
- * by the 4-table WAL repository and schema verifier.
+ * by the 5-table WAL repository and schema verifier.
  *
  * @author kongweiguang
  */

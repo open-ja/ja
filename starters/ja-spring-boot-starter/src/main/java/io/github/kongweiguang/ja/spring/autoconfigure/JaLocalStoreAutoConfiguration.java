@@ -6,7 +6,6 @@ import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
-import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalStorageBundle;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -16,6 +15,7 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
@@ -72,16 +72,18 @@ public class JaLocalStoreAutoConfiguration {
         return bundle.attachmentBlobStore();
     }
 
-    /** Exposes the bundle's filesystem {@link ToolOutputStore}; closed via {@link LocalStorageBundle}. */
+    /**
+     * Exposes the bundle's filesystem {@link ToolOutputStore} only when tool-output offloading is
+     * opted in; closed via {@link LocalStorageBundle}.
+     */
     @Bean(destroyMethod = "")
     @ConditionalOnMissingBean(ToolOutputStore.class)
+    @ConditionalOnProperty(
+            prefix = "ja.agent.tool-output.offload",
+            name = "enabled",
+            havingValue = "true")
     public ToolOutputStore localToolOutputStore(LocalStorageBundle bundle) {
         return bundle.toolOutputStore();
-    }
-
-    /** Opens a standalone {@link LocalFileAttachmentBlobStore} rooted at {@code blobsDir}. */
-    static AttachmentBlobStore openLocalBlobStore(Path blobsDir) {
-        return new LocalFileAttachmentBlobStore(blobsDir);
     }
 
     /** Resolves local bundle root directory, defaulting to {@link JaStorageProperties#DEFAULT_LOCAL_DIR}. */

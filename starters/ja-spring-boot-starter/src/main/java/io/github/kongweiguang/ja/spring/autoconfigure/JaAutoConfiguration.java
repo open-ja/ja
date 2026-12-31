@@ -537,10 +537,12 @@ public class JaAutoConfiguration {
     /**
      * Skips registering an unused {@link InMemoryAttachmentBlobStore} (and emitting its
      * restart-loss warning) when {@code JaJdbcStoreAutoConfiguration} registered
-     * {@code jdbcAgentStore}, which stores attachments inline unless a custom bean is supplied.
+     * {@code jdbcAgentStore} or the host supplied a custom {@code JdbcAgentStore} bean, both of
+     * which store attachments inline unless a custom blob store bean is supplied.
      *
-     * <p>Matches strictly by bean definition metadata string so {@code JaAutoConfiguration}
-     * never links against {@code ja-store-jdbc} when optional JDBC classes are absent.
+     * <p>Matches strictly by bean definition metadata string and guarded class lookup so
+     * {@code JaAutoConfiguration} never links against {@code ja-store-jdbc} when optional JDBC
+     * classes are absent.
      *
      * @author kongweiguang
      */
@@ -556,15 +558,32 @@ public class JaAutoConfiguration {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             ConfigurableListableBeanFactory beanFactory = context.getBeanFactory();
-            if (beanFactory == null || !beanFactory.containsBeanDefinition("jdbcAgentStore")) {
+            if (beanFactory == null) {
                 return true;
             }
-            BeanDefinition definition = beanFactory.getBeanDefinition("jdbcAgentStore");
-            if (JDBC_AUTO_CONFIG.equals(definition.getFactoryBeanName())) {
-                return false;
+            if (beanFactory.containsBeanDefinition("jdbcAgentStore")) {
+                BeanDefinition definition = beanFactory.getBeanDefinition("jdbcAgentStore");
+                if (JDBC_AUTO_CONFIG.equals(definition.getFactoryBeanName())) {
+                    return false;
+                }
+                if (definition.getSource() instanceof MethodMetadata method
+                        && JDBC_AUTO_CONFIG.equals(method.getDeclaringClassName())) {
+                    return false;
+                }
             }
-            return !(definition.getSource() instanceof MethodMetadata method
-                    && JDBC_AUTO_CONFIG.equals(method.getDeclaringClassName()));
+            ClassLoader loader = context.getClassLoader();
+            if (ClassUtils.isPresent(JaRuntimeWiringSupport.JDBC_STORE_CLASS, loader)) {
+                try {
+                    Class<?> jdbcStoreClass =
+                            ClassUtils.forName(JaRuntimeWiringSupport.JDBC_STORE_CLASS, loader);
+                    if (beanFactory.getBeanNamesForType(jdbcStoreClass, true, false).length > 0) {
+                        return false;
+                    }
+                } catch (ClassNotFoundException | LinkageError ignored) {
+                    // Optional JDBC store cannot be linked; leave default blob store eligible.
+                }
+            }
+            return true;
         }
     }
 }

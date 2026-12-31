@@ -87,7 +87,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Exercises the clean-slate 12-table Ja 1.0 JDBC store against real PostgreSQL 16 and MySQL 8.4
+ * Exercises the clean-slate 5-table Ja 1.0 JDBC store against real PostgreSQL 16 and MySQL 8.4
  * instances configured through Maven properties or environment variables (DB03, DB04).
  *
  * <p>Requires explicit {@code -Dja.jdbc.it.allowReset=true} on disposable test databases. Each test
@@ -132,7 +132,7 @@ class ExternalJdbcDatabaseIT {
         store = new JdbcAgentStore(dataSource, blobStore);
     }
 
-    /** 1. Confirms idempotent 12-table schema installation and metadata verification. */
+    /** 1. Confirms idempotent 5-table schema installation and metadata verification. */
     @Test
     void schemaInstallAndVerifyIsIdempotentAndMatchesExpectedDialect() {
         if (expectedDialect != null) {

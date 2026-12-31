@@ -11,6 +11,8 @@ import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.tool.InMemoryToolOutputStore;
+import io.github.kongweiguang.ja.agent.tool.OffloadingToolOutputProjector;
+import io.github.kongweiguang.ja.agent.tool.ReadToolOutputTool;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.solon.JaSolonPlugin;
 import io.github.kongweiguang.ja.starter.common.properties.JaProperties;
@@ -55,7 +57,7 @@ class JaJdbcStoreAutoConfigurationTest {
         }
     }
 
-    /** Installs schema when opted in, registers JdbcAgentStore + JdbcToolOutputStore without local blobs or in-memory fallback. */
+    /** Installs schema when opted in and leaves ToolOutputStore unregistered while offload is disabled. */
     @Test
     void installsSchemaCreatesJdbcStoreAndDefaultsAutoRecoveryTrue(@TempDir Path tempDir) {
         Path localDir = tempDir.resolve("data");
@@ -70,12 +72,42 @@ class JaJdbcStoreAutoConfigurationTest {
         ctx.start();
         try {
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
-            assertThat(ctx.getBean(ToolOutputStore.class)).isInstanceOf(JdbcToolOutputStore.class);
+            assertThat(ctx.getBean(ToolOutputStore.class)).isNull();
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isNull();
+            assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isEmpty();
             assertThat(ctx.getBean(AttachmentBlobStore.class)).isNull();
             assertThat(localDir.resolve("blobs")).doesNotExist();
             JaProperties bound = ctx.getBean(JaProperties.class);
             assertThat(bound.getAutoRecovery()).isNull();
-            assertThat(ctx.getBean(AgentRuntime.class).autoRecovery()).isTrue();
+            assertThat(runtime.autoRecovery()).isTrue();
+        } finally {
+            ctx.stop();
+            plugin.stop();
+        }
+    }
+
+    /** Registers JdbcToolOutputStore, OffloadingToolOutputProjector, and read_tool_output when opted in. */
+    @Test
+    void offloadEnabledRegistersJdbcToolOutputStoreAndReadTool(@TempDir Path tempDir) {
+        Path localDir = tempDir.resolve("data");
+        Props props = new Props();
+        props.setProperty("ja.storage.mode", "jdbc");
+        props.setProperty("ja.storage.jdbc.auto-install-schema", "true");
+        props.setProperty("ja.agent.tool-output.offload.enabled", "true");
+        props.setProperty("ja.storage.local.dir", localDir.toString());
+        AppContext ctx = new AppContext(props);
+        JaSolonPlugin plugin = new JaSolonPlugin();
+        plugin.start(ctx);
+        ctx.wrapAndPut(DataSource.class, newH2DataSource());
+        ctx.start();
+        try {
+            assertThat(ctx.getBean(ToolOutputStore.class)).isInstanceOf(JdbcToolOutputStore.class);
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isInstanceOf(JdbcToolOutputStore.class);
+            assertThat(runtime.toolOutputProjector())
+                    .isInstanceOf(OffloadingToolOutputProjector.class);
+            assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
         } finally {
             ctx.stop();
             plugin.stop();
@@ -144,6 +176,9 @@ class JaJdbcStoreAutoConfigurationTest {
         try {
             assertThat(ctx.getBean(AgentStore.class)).isInstanceOf(JdbcAgentStore.class);
             assertThat(ctx.getBean(ToolOutputStore.class)).isSameAs(customToolOutput);
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            assertThat(runtime.toolOutputStore()).isSameAs(customToolOutput);
+            assertThat(runtime.tools().find(ReadToolOutputTool.TOOL_NAME)).isPresent();
             assertThat(ctx.getBean(AttachmentBlobStore.class)).isSameAs(customBlobStore);
             assertThat(localDir.resolve("blobs")).doesNotExist();
         } finally {

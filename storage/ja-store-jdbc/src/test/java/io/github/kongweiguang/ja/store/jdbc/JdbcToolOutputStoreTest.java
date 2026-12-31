@@ -276,4 +276,69 @@ class JdbcToolOutputStoreTest {
                 outputStore.readLines(survivorKey, survivorRef.outputId(), 1, 5).orElseThrow().content());
         assertEquals(1, JdbcTestSupport.count(dataSource, JdbcAgentSchema.TOOL_OUTPUT_TABLE));
     }
+
+    /** Verifies early slice truncation and past-EOF reads on a 5000-line output. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ";MODE=PostgreSQL"})
+    void readsEarlySlicesAndPastEofOnLargeOutput(String mode) {
+        JdbcDataSource dataSource = JdbcTestSupport.dataSource(mode);
+        JdbcAgentSchema.install(dataSource);
+        JdbcToolOutputStore store = new JdbcToolOutputStore(dataSource, FIXED_CLOCK);
+
+        StringBuilder content = new StringBuilder();
+        for (int i = 1; i <= 5000; i++) {
+            if (i > 1) {
+                content.append('\n');
+            }
+            content.append("row-").append(i).append(" payload");
+        }
+        String text = content.toString();
+        StoredToolOutputRef ref = store.save(SESSION_A, "run-big", "call-big", "cat", text);
+        assertEquals(5000, ref.totalLines());
+        assertEquals(text.getBytes(StandardCharsets.UTF_8).length, ref.totalBytes());
+
+        ToolOutputSlice early = store.readLines(SESSION_A, ref.outputId(), 1, 3).orElseThrow();
+        assertEquals("row-1 payload\nrow-2 payload\nrow-3 payload", early.content());
+        assertEquals(1, early.startLine());
+        assertEquals(3, early.endLine());
+        assertEquals(5000, early.totalLines());
+        assertEquals(ref.totalBytes(), early.totalBytes());
+        assertTrue(early.truncated());
+
+        ToolOutputSlice tail = store.readLines(SESSION_A, ref.outputId(), 4999, 5).orElseThrow();
+        assertEquals("row-4999 payload\nrow-5000 payload", tail.content());
+        assertEquals(4999, tail.startLine());
+        assertEquals(5000, tail.endLine());
+        assertEquals(5000, tail.totalLines());
+        assertFalse(tail.truncated());
+
+        ToolOutputSlice pastEof = store.readLines(SESSION_A, ref.outputId(), 5001, 10).orElseThrow();
+        assertEquals("", pastEof.content());
+        assertEquals(0, pastEof.startLine());
+        assertEquals(0, pastEof.endLine());
+        assertEquals(5000, pastEof.totalLines());
+        assertEquals(ref.totalBytes(), pastEof.totalBytes());
+        assertFalse(pastEof.truncated());
+    }
+
+    /** Verifies zero-allocation UTF-8 byte counting matches JDK encoding for CJK and surrogate pairs. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ";MODE=PostgreSQL"})
+    void countsMultibyteUtf8AndSurrogatePairsExactly(String mode) {
+        JdbcDataSource dataSource = JdbcTestSupport.dataSource(mode);
+        JdbcAgentSchema.install(dataSource);
+        JdbcToolOutputStore store = new JdbcToolOutputStore(dataSource, FIXED_CLOCK);
+
+        String content = "ascii\ncjk: 你好世界\nlatin: café\nemoji: 🚀😀👨‍👩‍👧‍👦\nunpaired: \uD83D";
+        long expectedBytes = content.getBytes(StandardCharsets.UTF_8).length;
+        StoredToolOutputRef ref = store.save(SESSION_A, "run-u8", "call-u8", "echo", content);
+        assertEquals(expectedBytes, ref.totalBytes());
+        assertEquals(5, ref.totalLines());
+
+        ToolOutputSlice slice = store.readLines(SESSION_A, ref.outputId(), 1, 5).orElseThrow();
+        assertEquals(expectedBytes, slice.totalBytes());
+        assertEquals(5, slice.totalLines());
+        assertEquals(5, slice.endLine());
+        assertFalse(slice.truncated());
+    }
 }

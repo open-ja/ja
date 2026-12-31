@@ -137,7 +137,8 @@ public final class BlobToolOutputStore implements ToolOutputStore {
 
     /** Resolves and loads UTF-8 output lines statelessly from the backing blob store. */
     private Optional<LoadedOutput> loadOutput(SessionKey sessionKey, String outputId) {
-        if (outputId == null || outputId.isBlank()) {
+        // Restrict reads to the tool-output prefix so shared blob stores cannot expose session attachments.
+        if (outputId == null || outputId.isBlank() || !outputId.startsWith(OUTPUT_ID_PREFIX)) {
             return Optional.empty();
         }
         Optional<String> resolvedKey = blobStore.resolveStorageKey(sessionKey, outputId);

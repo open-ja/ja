@@ -33,20 +33,20 @@ public final class JaJdbcStoreAutoConfiguration {
     }
 
     /**
-     * Resolves the container {@link DataSource}, installs or verifies the Ja schema according
-     * to {@code ja.storage.jdbc.auto-install-schema}, registers {@link JdbcToolOutputStore} when
-     * absent, and returns a new {@link JdbcAgentStore}.
+     * Resolves the container {@link DataSource}, installs or verifies the Ja schema according to
+     * {@code ja.storage.jdbc.auto-install-schema}, and returns a new {@link JdbcAgentStore}
+     * without registering {@link JdbcToolOutputStore} by default.
      */
     public static AgentStore create(
             AppContext context, JaStorageProperties storageProperties, Clock clock) {
         AttachmentBlobStore blobStore = context.getBean(AttachmentBlobStore.class);
-        return create(context, storageProperties, clock, blobStore);
+        return create(context, storageProperties, clock, blobStore, false);
     }
 
     /**
      * Resolves the container {@link DataSource}, installs or verifies the Ja schema according to
-     * {@code ja.storage.jdbc.auto-install-schema}, registers {@link JdbcToolOutputStore} when
-     * absent, and returns a new {@link JdbcAgentStore}.
+     * {@code ja.storage.jdbc.auto-install-schema}, and returns a new {@link JdbcAgentStore}
+     * without registering {@link JdbcToolOutputStore} by default.
      *
      * <p>Uses inline {@code ja_session_attachment.payload_bytes} storage when {@code blobStore} is
      * {@code null} or ephemeral {@link InMemoryAttachmentBlobStore}, keeping attachment persistence
@@ -57,6 +57,21 @@ public final class JaJdbcStoreAutoConfiguration {
             JaStorageProperties storageProperties,
             Clock clock,
             AttachmentBlobStore blobStore) {
+        return create(context, storageProperties, clock, blobStore, false);
+    }
+
+    /**
+     * Resolves the container {@link DataSource}, installs or verifies the Ja schema according to
+     * {@code ja.storage.jdbc.auto-install-schema}, registers {@link JdbcToolOutputStore} only when
+     * {@code registerToolOutputStore} is {@code true} and no {@link ToolOutputStore} bean exists,
+     * and returns a new {@link JdbcAgentStore}.
+     */
+    public static AgentStore create(
+            AppContext context,
+            JaStorageProperties storageProperties,
+            Clock clock,
+            AttachmentBlobStore blobStore,
+            boolean registerToolOutputStore) {
         DataSource dataSource = context.getBean(DataSource.class);
         if (dataSource == null) {
             throw new IllegalStateException(
@@ -67,7 +82,7 @@ public final class JaJdbcStoreAutoConfiguration {
         } else {
             JdbcAgentSchema.verify(dataSource);
         }
-        if (context.getBean(ToolOutputStore.class) == null) {
+        if (registerToolOutputStore && context.getBean(ToolOutputStore.class) == null) {
             context.wrapAndPut(ToolOutputStore.class, new JdbcToolOutputStore(dataSource, clock));
         }
         if (blobStore != null && !(blobStore instanceof InMemoryAttachmentBlobStore)) {

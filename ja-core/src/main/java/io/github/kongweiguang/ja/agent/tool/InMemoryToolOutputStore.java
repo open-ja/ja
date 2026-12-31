@@ -87,8 +87,9 @@ public final class InMemoryToolOutputStore implements ToolOutputStore {
         StoredEntry entry = new StoredEntry(ref, lines);
 
         synchronized (lock) {
+            // Subtract instead of adding so budgets near Long.MAX_VALUE never wrap negative.
             while (!entries.isEmpty()
-                    && (entries.size() >= maxEntries || totalBytes + entryBytes > maxTotalBytes)) {
+                    && (entries.size() >= maxEntries || entryBytes > maxTotalBytes - totalBytes)) {
                 evictEldestLocked();
             }
             entries.put(outputId, entry);

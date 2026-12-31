@@ -10,7 +10,7 @@
 - **`ja-store-jdbc`** (`io.github.kongweiguang.ja.store.jdbc`):
   - Self-contained **5-table ACID WAL v2** schema (`ja_schema_meta`, `ja_session_index`, `ja_session_wal`, `ja_session_attachment`, `ja_tool_output`).
   - Attachments default to ACID inline `ja_session_attachment.payload_bytes` with no hidden local `blobs/` directory in JDBC mode.
-  - Oversized tool outputs persist to `ja_tool_output` via standalone-capable `JdbcToolOutputStore`, atomically cleaned up on `delete`/`purge`/`purgeArchivedSessionsBefore`.
+  - Oversized tool outputs persist to `ja_tool_output` via standalone-capable `JdbcToolOutputStore` (starter auto-wiring requires `ja.agent.tool-output.offload.enabled=true`, default `false`), atomically cleaned up on `delete`/`purge`/`purgeArchivedSessionsBefore`.
   - MySQL dialect targets **MySQL 8+** (`ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, no MariaDB support).
 - **Custom external blob store SPI** (`ja-blob-s3` has been removed):
   - `ja-core`'s minimal `AttachmentBlobStore` SPI (plus `InMemoryAttachmentBlobStore`, `BlobToolOutputStore`, and `ja-store-local`'s `LocalFileAttachmentBlobStore`) remains available for hosts that explicitly supply a custom `AttachmentBlobStore` bean (e.g. OSS/MinIO/S3).
@@ -23,7 +23,7 @@
 
 ## 3. Capability Modules (`capabilities/`)
 
-- **`ja-skills`** (`io.github.kongweiguang.ja.skills`): Lazy `SKILL.md` catalog (`<= 16,384` chars injected), `read_skill` tool (`prunable = false`), `SkillScope`, `SkillsExtension.scoped(...)`, strict YAML frontmatter (`name`, `description`, optional `tags`, kebab-case `disable-model-invocation`).
+- **`ja-skills`** (`io.github.kongweiguang.ja.skills`): Lazy `SKILL.md` catalog (`<= 16,384` chars injected), `read_skill` tool (`prunable = false`), `SkillScope`, `SkillsExtension.scoped(...)`, strict YAML frontmatter (`name`, `description`, optional `tags`, kebab-case `disable-model-invocation`), plus optional built-in JDBC skill support (`io.github.kongweiguang.ja.skills.jdbc.*`).
 - **`ja-mcp`** (`io.github.kongweiguang.ja.mcp`): Streamable HTTP & stdio `McpExtension`, `StdioMcpClient`, `StreamableHttpMcpClient`, `McpServerConfig.http(id, uri)` / `McpServerConfig.builder(id, uri)...build()` (no 2-arg `new McpServerConfig(id, uri)` constructor; supports `.deferTools(true)` & `.trustReadOnlyAnnotations(false)` fail-closed), `McpToolAnnotations`, `McpEndpointPolicy`, `DispatchState` / `OUTCOME_UNKNOWN`, `onSnapshotChanged`.
 - **`ja-protocol`** (`io.github.kongweiguang.ja.protocol`): Zero-framework pluggable wire adapters (`ProtocolAdapter`, `ProtocolAdapters.defaults()`, `ProtocolAdapterRegistry`, `ProtocolMediaPolicy.defaults()` with `allowRemoteMediaUrls = false` & 20 MiB inline cap, `ProtocolErrorPayload`) built on `WireEventTranslator`. All 5 adapters expose unified **`requestConverter()`** (`parse(String)` and `toRunRequest(Req)`):
   - `openai-chat` (`OpenAiChatProtocolAdapter`): `requestConverter()`, unnamed `DATA` + `[DONE]`, non-streaming supported.

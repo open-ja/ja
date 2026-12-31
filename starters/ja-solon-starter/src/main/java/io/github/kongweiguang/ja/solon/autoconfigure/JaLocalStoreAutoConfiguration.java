@@ -6,7 +6,6 @@ import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.starter.common.properties.JaStorageProperties;
 import io.github.kongweiguang.ja.store.local.JsonlAgentStore;
-import io.github.kongweiguang.ja.store.local.LocalFileAttachmentBlobStore;
 import io.github.kongweiguang.ja.store.local.LocalStorageBundle;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -31,7 +30,8 @@ public final class JaLocalStoreAutoConfiguration {
 
     /**
      * Opens a {@link LocalStorageBundle} under the configured directory, registers the bundle and
-     * any missing child store beans into {@code context}, and records the bundle on
+     * any missing child store beans into {@code context}, registers {@link ToolOutputStore} only
+     * when {@code registerToolOutputStore} is {@code true} and absent, and records the bundle on
      * {@code ownedCloseables} so plugin shutdown closes child stores once in LIFO order.
      */
     public static AgentStore registerBundle(
@@ -39,7 +39,8 @@ public final class JaLocalStoreAutoConfiguration {
             JaStorageProperties storageProperties,
             Clock clock,
             AttachmentBlobStore existingBlobStore,
-            Deque<AutoCloseable> ownedCloseables) {
+            Deque<AutoCloseable> ownedCloseables,
+            boolean registerToolOutputStore) {
         String configuredDir = resolveLocalDir(storageProperties);
         JsonlAgentStore.DurabilityMode durabilityMode = resolveDurabilityMode(storageProperties);
         LocalStorageBundle bundle =
@@ -49,23 +50,10 @@ public final class JaLocalStoreAutoConfiguration {
         if (existingBlobStore == null) {
             context.wrapAndPut(AttachmentBlobStore.class, bundle.attachmentBlobStore());
         }
-        if (context.getBean(ToolOutputStore.class) == null) {
+        if (registerToolOutputStore && context.getBean(ToolOutputStore.class) == null) {
             context.wrapAndPut(ToolOutputStore.class, bundle.toolOutputStore());
         }
         return bundle.agentStore();
-    }
-
-    /**
-     * Opens a standalone {@link LocalFileAttachmentBlobStore} under {@code {localDir}/blobs} and
-     * records it on {@code ownedCloseables} for clean plugin shutdown.
-     */
-    public static AttachmentBlobStore openLocalBlobStore(
-            JaStorageProperties storageProperties,
-            Deque<AutoCloseable> ownedCloseables) {
-        Path blobsDir = Path.of(resolveLocalDir(storageProperties)).resolve("blobs");
-        LocalFileAttachmentBlobStore blobStore = new LocalFileAttachmentBlobStore(blobsDir);
-        ownedCloseables.push(blobStore);
-        return blobStore;
     }
 
     /** Resolves local bundle root directory, defaulting to {@link JaStorageProperties#DEFAULT_LOCAL_DIR}. */
