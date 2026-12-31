@@ -3,213 +3,97 @@ package io.github.kongweiguang.ja.agent.store.codec;
 
 import io.github.kongweiguang.ja.agent.context.ContextBudget;
 import io.github.kongweiguang.ja.agent.context.ContextPolicy;
-import io.github.kongweiguang.ja.agent.execution.ExecutionPhase;
 import io.github.kongweiguang.ja.agent.execution.OutputProgress;
-import io.github.kongweiguang.ja.agent.output.OutputStrategyMode;
 import io.github.kongweiguang.ja.agent.execution.PendingQueues;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.TurnSnapshot;
-import io.github.kongweiguang.ja.agent.governance.CostPolicy;
+import io.github.kongweiguang.ja.agent.execution.intent.OutcomeResolutionRequest;
+import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.governance.LoopGuardPolicy;
 import io.github.kongweiguang.ja.agent.governance.MoneyAmount;
 import io.github.kongweiguang.ja.agent.governance.RunAccounting;
 import io.github.kongweiguang.ja.agent.governance.RunBudget;
-import io.github.kongweiguang.ja.agent.execution.intent.OutcomeDisposition;
-import io.github.kongweiguang.ja.agent.execution.intent.OutcomeResolutionRequest;
-import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
-import io.github.kongweiguang.ja.agent.execution.intent.ToolIntentState;
 import io.github.kongweiguang.ja.agent.profile.AccessScope;
 import io.github.kongweiguang.ja.agent.profile.RunProfileSnapshot;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
-import io.github.kongweiguang.ja.agent.run.RunState;
-import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
-import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
-import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
-import io.github.kongweiguang.ja.agent.session.EntryType;
-import io.github.kongweiguang.ja.agent.store.CancellationIntent;
-import io.github.kongweiguang.ja.agent.store.JournalEvent;
-import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.session.SessionEntry;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
 import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentResolver;
+import io.github.kongweiguang.ja.agent.session.attachment.AttachmentWriter;
+import io.github.kongweiguang.ja.agent.store.CancellationIntent;
+import io.github.kongweiguang.ja.agent.store.JournalEvent;
+import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.subrun.SubRunPolicy;
-import io.github.kongweiguang.ja.agent.suspension.ApprovalAnswer;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints;
-import io.github.kongweiguang.ja.agent.suspension.ApprovalRequest;
 import io.github.kongweiguang.ja.agent.suspension.ChildOutcomeSummary;
-import io.github.kongweiguang.ja.agent.suspension.ChildWaitRequest;
-import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
-import io.github.kongweiguang.ja.agent.suspension.ExternalCallAnswer;
-import io.github.kongweiguang.ja.agent.suspension.ExternalCallRequest;
-import io.github.kongweiguang.ja.agent.suspension.InputRequest;
-import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
-import io.github.kongweiguang.ja.agent.suspension.ItemState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionAnswer;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
-import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionRequest;
-import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
-import io.github.kongweiguang.ja.agent.tool.ReplayPolicy;
-import io.github.kongweiguang.ja.agent.tool.ToolExecutionMode;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionPolicy;
 import io.github.kongweiguang.ja.agent.tool.ToolOrigin;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
-import io.github.kongweiguang.ja.ai.error.JaErrorCode;
-import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.json.JsonArray;
-import io.github.kongweiguang.ja.ai.json.JsonBoolean;
-import io.github.kongweiguang.ja.ai.json.JsonNull;
-import io.github.kongweiguang.ja.ai.json.JsonNumber;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
-import io.github.kongweiguang.ja.ai.json.JsonString;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
-import io.github.kongweiguang.ja.ai.model.AttachmentLimits;
-import io.github.kongweiguang.ja.ai.model.CompatibilityProfile;
-import io.github.kongweiguang.ja.ai.model.ContentBlock;
-import io.github.kongweiguang.ja.ai.model.MediaModality;
-import io.github.kongweiguang.ja.ai.model.Message;
-import io.github.kongweiguang.ja.ai.model.ModelCapabilities;
 import io.github.kongweiguang.ja.ai.model.ModelRef;
 import io.github.kongweiguang.ja.ai.model.PromptCachePolicy;
-import io.github.kongweiguang.ja.ai.model.ThinkingLevel;
-import io.github.kongweiguang.ja.ai.model.UserMessage;
-import java.math.BigDecimal;
-import java.net.URI;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
-import java.util.function.Supplier;
 
 /**
- * Lossless JSON codecs for every Ja 1.0 durable store record.
+ * Lossless JSON codecs for every Ja 1.0 durable store record, backed directly by Jackson 2
+ * Java 21 {@code record} binding in {@link JaDomainJackson}.
  *
- * <p>Operates solely on domain {@link JsonValue} trees so memory, JSONL, and external store
- * adapters share one schema without leaking Jackson, Spring, Solon, or runtime object instances.
- * Monetary amounts persist as exact decimal strings to preserve scale and avoid binary-float drift.
+ * <p>Preserves exact decimal strings for {@link MoneyAmount}, fail-closed required-field checks,
+ * and optional attachment externalization hooks via Jackson {@code ContextAttributes}.
  *
  * @author kongweiguang
  */
 public final class StoreRecordCodec {
-    /** Prevents instantiation of this stateless codec holder. */
     private StoreRecordCodec() {
     }
 
     /** Encodes a full tenant-scoped session key. */
     public static JsonObject sessionKeyToJson(SessionKey key) {
-        Objects.requireNonNull(key, "key");
-        return JsonObject.builder()
-                .put("tenantId", key.tenantId())
-                .put("userId", key.userId())
-                .put("sessionId", key.sessionId())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(key, "key"));
     }
 
     /** Decodes and validates a full tenant-scoped session key. */
     public static SessionKey sessionKeyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "sessionKey");
-        return new SessionKey(
-                requiredString(object, "tenantId"),
-                requiredString(object, "userId"),
-                requiredString(object, "sessionId"));
+        return JaDomainJackson.fromJsonValue(value, SessionKey.class);
     }
 
     /** Encodes a tenant-scoped run key. */
     public static JsonObject runKeyToJson(RunKey key) {
-        Objects.requireNonNull(key, "key");
-        return JsonObject.builder()
-                .put("sessionKey", sessionKeyToJson(key.sessionKey()))
-                .put("runId", key.runId())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(key, "key"));
     }
 
     /** Decodes and validates a tenant-scoped run key. */
     public static RunKey runKeyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "runKey");
-        return new RunKey(
-                sessionKeyFromJson(object.get("sessionKey")),
-                requiredString(object, "runId"));
+        return JaDomainJackson.fromJsonValue(value, RunKey.class);
     }
 
-    /** Encodes a session header snapshot with explicit null pointers for empty or active trees. */
+    /** Encodes a session header snapshot. */
     public static JsonObject sessionSnapshotToJson(SessionSnapshot snapshot) {
-        Objects.requireNonNull(snapshot, "snapshot");
-        JsonObject.Builder metadata = JsonObject.builder();
-        snapshot.metadata().forEach(metadata::put);
-        return JsonObject.builder()
-                .put("key", sessionKeyToJson(snapshot.key()))
-                .put("version", snapshot.version())
-                .put("tipEntryId", nullable(snapshot.tipEntryId()))
-                .put("activeRunId", nullable(snapshot.activeRunId()))
-                .put("title", nullable(snapshot.title()))
-                .put("metadata", metadata.build())
-                .put("createdAt", snapshot.createdAt().toString())
-                .put("updatedAt", snapshot.updatedAt().toString())
-                .put("archivedAt", nullableInstant(snapshot.archivedAt()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(snapshot, "snapshot"));
     }
 
     /** Decodes and validates a session header snapshot. */
     public static SessionSnapshot sessionSnapshotFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "sessionSnapshot");
-        return decode("session snapshot", () -> {
-            Map<String, String> metadata = new LinkedHashMap<>();
-            requireObject(object.get("metadata"), "metadata")
-                    .fields()
-                    .forEach((name, item) -> metadata.put(name, requiredStringValue(item, "metadata value")));
-            return new SessionSnapshot(
-                    sessionKeyFromJson(object.get("key")),
-                    requiredLong(object, "version"),
-                    nullableString(object, "tipEntryId"),
-                    nullableString(object, "activeRunId"),
-                    nullableString(object, "title"),
-                    metadata,
-                    Instant.parse(requiredString(object, "createdAt")),
-                    Instant.parse(requiredString(object, "updatedAt")),
-                    nullableInstant(object, "archivedAt"));
-        });
+        return JaDomainJackson.fromJsonValue(value, SessionSnapshot.class);
     }
 
     /** Encodes one append-only session tree entry. */
     public static JsonObject sessionEntryToJson(SessionEntry entry) {
-        Objects.requireNonNull(entry, "entry");
-        return JsonObject.builder()
-                .put("id", entry.id())
-                .put("sessionId", entry.sessionId())
-                .put("parentId", nullable(entry.parentId()))
-                .put("revision", entry.revision())
-                .put("type", entry.type().name())
-                .put("payload", entry.payload())
-                .put("createdAt", entry.createdAt().toString())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(entry, "entry"));
     }
 
     /** Decodes and validates one append-only session tree entry. */
     public static SessionEntry sessionEntryFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "sessionEntry");
-        JsonValue payload = object.get("payload");
-        if (payload == null) {
-            throw JaException.protocolError("Missing entry payload");
-        }
-        return decode("session entry", () -> new SessionEntry(
-                requiredString(object, "id"),
-                requiredString(object, "sessionId"),
-                nullableString(object, "parentId"),
-                requiredLong(object, "revision"),
-                parseEnum(EntryType.class, requiredString(object, "type"), "entry type"),
-                payload,
-                Instant.parse(requiredString(object, "createdAt"))));
+        return JaDomainJackson.fromJsonValue(value, SessionEntry.class);
     }
 
     /** Encodes one attachment metadata reference without its binary payload. */
@@ -219,609 +103,207 @@ public final class StoreRecordCodec {
 
     /** Decodes and validates one attachment metadata reference. */
     public static AttachmentRef attachmentRefFromJson(JsonValue value) {
-        return MessageCodec.attachmentRefFromJson(requireObject(value, "attachmentRef"));
+        return MessageCodec.attachmentRefFromJson(MessageCodec.requireObject(value, "attachmentRef"));
     }
 
     /** Encodes an execution ownership fence token. */
     public static JsonObject executionFenceToJson(ExecutionFence fence) {
-        Objects.requireNonNull(fence, "fence");
-        return JsonObject.builder()
-                .put("ownerId", fence.ownerId())
-                .put("generation", fence.generation())
-                .put("leaseUntil", fence.leaseUntil().toString())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(fence, "fence"));
     }
 
     /** Decodes and validates an execution ownership fence token. */
     public static ExecutionFence executionFenceFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "executionFence");
-        return decode("execution fence", () -> new ExecutionFence(
-                requiredString(object, "ownerId"),
-                requiredLong(object, "generation"),
-                Instant.parse(requiredString(object, "leaseUntil"))));
+        return JaDomainJackson.fromJsonValue(value, ExecutionFence.class);
     }
 
-    /** Encodes a monetary amount using an exact plain decimal string to avoid float rounding. */
+    /** Encodes a monetary amount using an exact plain decimal string. */
     public static JsonObject moneyAmountToJson(MoneyAmount money) {
-        Objects.requireNonNull(money, "money");
-        return JsonObject.builder()
-                .put("amount", money.amount().toPlainString())
-                .put("currency", money.currency())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(money, "money"));
     }
 
-    /** Decodes and validates a monetary amount from its exact decimal string representation. */
+    /** Decodes and validates a monetary amount. */
     public static MoneyAmount moneyAmountFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "moneyAmount");
-        return decode("money amount", () -> new MoneyAmount(
-                new BigDecimal(requiredString(object, "amount")),
-                requiredString(object, "currency")));
+        return JaDomainJackson.fromJsonValue(value, MoneyAmount.class);
     }
 
     /** Encodes a durable monotonic cancellation intent. */
     public static JsonObject cancellationIntentToJson(CancellationIntent intent) {
-        Objects.requireNonNull(intent, "intent");
-        return JsonObject.builder()
-                .put("operationKey", intent.operationKey())
-                .put("actor", intent.actor())
-                .put("reason", intent.reason())
-                .put("requestedAt", intent.requestedAt().toString())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(intent, "intent"));
     }
 
     /** Decodes and validates a durable monotonic cancellation intent. */
     public static CancellationIntent cancellationIntentFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "cancellationIntent");
-        return decode("cancellation intent", () -> new CancellationIntent(
-                requiredString(object, "operationKey"),
-                requiredString(object, "actor"),
-                requiredString(object, "reason"),
-                Instant.parse(requiredString(object, "requestedAt"))));
+        return JaDomainJackson.fromJsonValue(value, CancellationIntent.class);
     }
 
     /** Encodes an authoritative {@link ToolOrigin} with an explicit {@code kind} discriminator. */
     public static JsonObject toolOriginToJson(ToolOrigin origin) {
-        Objects.requireNonNull(origin, "origin");
-        return switch (origin) {
-            case ToolOrigin.Local ignored -> JsonObject.builder().put("kind", "LOCAL").build();
-            case ToolOrigin.Extension extension -> JsonObject.builder()
-                    .put("kind", "EXTENSION").put("extensionId", extension.extensionId()).build();
-            case ToolOrigin.Mcp mcp -> JsonObject.builder()
-                    .put("kind", "MCP")
-                    .put("serverId", mcp.serverId())
-                    .put("remoteToolName", mcp.remoteToolName())
-                    .build();
-        };
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(origin, "origin"));
     }
 
     /** Decodes and validates an authoritative {@link ToolOrigin}. */
     public static ToolOrigin toolOriginFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "toolOrigin");
-        return decode("tool origin", () -> {
-            String kind = requiredString(object, "kind");
-            return switch (kind) {
-                case "LOCAL" -> ToolOrigin.local();
-                case "EXTENSION" -> ToolOrigin.extension(requiredString(object, "extensionId"));
-                case "MCP" -> ToolOrigin.mcp(
-                        requiredString(object, "serverId"),
-                        requiredString(object, "remoteToolName"));
-                default -> throw JaException.protocolError("Unknown tool origin kind: " + kind);
-            };
-        });
+        return JaDomainJackson.fromJsonValue(value, ToolOrigin.class);
     }
 
-    /** Encodes a run budget with explicit nulls for uncapped dimensions and explicit cost policy. */
+    /** Encodes a run budget policy. */
     public static JsonObject runBudgetToJson(RunBudget budget) {
-        Objects.requireNonNull(budget, "budget");
-        return JsonObject.builder()
-                .put("maxModelCalls", nullableInt(budget.maxModelCalls()))
-                .put("maxToolCalls", nullableInt(budget.maxToolCalls()))
-                .put("maxInputTokens", nullableLong(budget.maxInputTokens()))
-                .put("maxOutputTokens", nullableLong(budget.maxOutputTokens()))
-                .put("maxTotalTokens", nullableLong(budget.maxTotalTokens()))
-                .put("maxActiveDuration", nullableDuration(budget.maxActiveDuration()))
-                .put("deadline", nullableInstant(budget.deadline()))
-                .put("maxCost", budget.maxCost() == null ? JsonNull.INSTANCE : moneyAmountToJson(budget.maxCost()))
-                .put("costPolicy", budget.costPolicy().name())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(budget, "budget"));
     }
 
-    /** Decodes and validates a run budget. */
+    /** Decodes and validates a run budget policy. */
     public static RunBudget runBudgetFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "runBudget");
-        return decode("run budget", () -> {
-            JsonValue maxCost = object.get("maxCost");
-            CostPolicy costPolicy = parseEnum(
-                    CostPolicy.class, requiredString(object, "costPolicy"), "cost policy");
-            return new RunBudget(
-                    nullableInt(object, "maxModelCalls"),
-                    nullableInt(object, "maxToolCalls"),
-                    nullableLong(object, "maxInputTokens"),
-                    nullableLong(object, "maxOutputTokens"),
-                    nullableLong(object, "maxTotalTokens"),
-                    nullableDuration(object, "maxActiveDuration"),
-                    nullableInstant(object, "deadline"),
-                    isAbsent(maxCost) ? null : moneyAmountFromJson(maxCost),
-                    costPolicy);
-        });
+        return JaDomainJackson.fromJsonValue(value, RunBudget.class);
     }
 
-    /** Encodes a cumulative run accounting snapshot. */
+    /** Encodes cumulative run accounting. */
     public static JsonObject runAccountingToJson(RunAccounting accounting) {
-        Objects.requireNonNull(accounting, "accounting");
-        return JsonObject.builder()
-                .put("modelCalls", accounting.modelCalls())
-                .put("toolCalls", accounting.toolCalls())
-                .put("consumedUsage", MessageCodec.usageToJson(accounting.consumedUsage()))
-                .put("reservedUsage", MessageCodec.usageToJson(accounting.reservedUsage()))
-                .put("unknownUsagePresent", accounting.unknownUsagePresent())
-                .put("turnCount", accounting.turnCount())
-                .put("activeDuration", accounting.activeDuration().toString())
-                .put("estimatedCost", accounting.estimatedCost() == null
-                        ? JsonNull.INSTANCE
-                        : moneyAmountToJson(accounting.estimatedCost()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(accounting, "accounting"));
     }
 
-    /** Decodes and validates a cumulative run accounting snapshot. */
+    /** Decodes and validates cumulative run accounting. */
     public static RunAccounting runAccountingFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "runAccounting");
-        return decode("run accounting", () -> {
-            JsonValue cost = object.get("estimatedCost");
-            return new RunAccounting(
-                    requiredInt(object, "modelCalls"),
-                    requiredInt(object, "toolCalls"),
-                    MessageCodec.usageFromJson(requireObject(object.get("consumedUsage"), "consumedUsage")),
-                    MessageCodec.usageFromJson(requireObject(object.get("reservedUsage"), "reservedUsage")),
-                    requiredBoolean(object, "unknownUsagePresent"),
-                    requiredInt(object, "turnCount"),
-                    Duration.parse(requiredString(object, "activeDuration")),
-                    isAbsent(cost) ? null : moneyAmountFromJson(cost));
-        });
+        return JaDomainJackson.fromJsonValue(value, RunAccounting.class);
     }
 
-    /** Encodes tool execution timeout, concurrency, mode, and replay bounds. */
+    /** Encodes a tool execution policy. */
     public static JsonObject toolExecutionPolicyToJson(ToolExecutionPolicy policy) {
-        Objects.requireNonNull(policy, "policy");
-        return JsonObject.builder()
-                .put("timeout", policy.timeout().toString())
-                .put("mode", policy.mode().name())
-                .put("maxConcurrent", policy.maxConcurrent())
-                .put("maxReplayAttempts", policy.maxReplayAttempts())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(policy, "policy"));
     }
 
     /** Decodes and validates a tool execution policy. */
     public static ToolExecutionPolicy toolExecutionPolicyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "toolExecutionPolicy");
-        return decode("tool execution policy", () -> new ToolExecutionPolicy(
-                Duration.parse(requiredString(object, "timeout")),
-                parseEnum(ToolExecutionMode.class, requiredString(object, "mode"), "tool execution mode"),
-                requiredInt(object, "maxConcurrent"),
-                requiredInt(object, "maxReplayAttempts")));
+        return JaDomainJackson.fromJsonValue(value, ToolExecutionPolicy.class);
     }
 
-    /** Encodes a loop guard configuration preserving exempt tool names. */
+    /** Encodes a loop-guard policy. */
     public static JsonObject loopGuardPolicyToJson(LoopGuardPolicy policy) {
-        Objects.requireNonNull(policy, "policy");
-        return JsonObject.builder()
-                .put("enabled", policy.enabled())
-                .put("windowSize", policy.windowSize())
-                .put("repeatThreshold", policy.repeatThreshold())
-                .put("consecutiveFailureThreshold", policy.consecutiveFailureThreshold())
-                .put("exemptTools", stringArray(policy.exemptTools()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(policy, "policy"));
     }
 
-    /** Decodes and validates a loop guard policy. */
+    /** Decodes and validates a loop-guard policy. */
     public static LoopGuardPolicy loopGuardPolicyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "loopGuardPolicy");
-        return decode("loop guard policy", () -> new LoopGuardPolicy(
-                requiredBoolean(object, "enabled"),
-                requiredInt(object, "windowSize"),
-                requiredInt(object, "repeatThreshold"),
-                requiredInt(object, "consecutiveFailureThreshold"),
-                stringSetFromJson(requireArray(object.get("exemptTools"), "exemptTools"))));
+        return JaDomainJackson.fromJsonValue(value, LoopGuardPolicy.class);
     }
 
-    /** Encodes a prompt caching policy including optional stable tool-prefix anchor count. */
+    /** Encodes a prompt-cache policy. */
     public static JsonObject promptCachePolicyToJson(PromptCachePolicy policy) {
-        Objects.requireNonNull(policy, "policy");
-        return JsonObject.builder()
-                .put("mode", policy.mode().name())
-                .put("cacheKey", nullable(policy.cacheKey()))
-                .put("retention", nullable(policy.retention()))
-                .put("cacheSystemPrompt", policy.cacheSystemPrompt())
-                .put("cacheTools", policy.cacheTools())
-                .put("cacheHistoryBreakpoint", policy.cacheHistoryBreakpoint())
-                .put("stableToolPrefixCount", policy.stableToolPrefixCount())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(policy, "policy"));
     }
 
-    /** Decodes and validates a prompt caching policy. */
+    /** Decodes and validates a prompt-cache policy. */
     public static PromptCachePolicy promptCachePolicyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "promptCachePolicy");
-        return decode("prompt cache policy", () -> new PromptCachePolicy(
-                parseEnum(PromptCachePolicy.Mode.class, requiredString(object, "mode"), "cache mode"),
-                nullableString(object, "cacheKey"),
-                nullableString(object, "retention"),
-                requiredBoolean(object, "cacheSystemPrompt"),
-                requiredBoolean(object, "cacheTools"),
-                requiredBoolean(object, "cacheHistoryBreakpoint"),
-                requiredInt(object, "stableToolPrefixCount")));
+        return JaDomainJackson.fromJsonValue(value, PromptCachePolicy.class);
     }
 
     /** Encodes a sub-run policy. */
     public static JsonObject subRunPolicyToJson(SubRunPolicy policy) {
-        Objects.requireNonNull(policy, "policy");
-        return JsonObject.builder()
-                .put("maxDepth", policy.maxDepth())
-                .put("maxConcurrentChildren", policy.maxConcurrentChildren())
-                .put("inheritAttachments", policy.inheritAttachments())
-                .put("allowedTools", stringArray(policy.allowedTools()))
-                .put("forwardChildLiveEvents", policy.forwardChildLiveEvents())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(policy, "policy"));
     }
 
     /** Decodes and validates a sub-run policy. */
     public static SubRunPolicy subRunPolicyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "subRunPolicy");
-        return decode("sub-run policy", () -> new SubRunPolicy(
-                requiredInt(object, "maxDepth"),
-                requiredInt(object, "maxConcurrentChildren"),
-                requiredBoolean(object, "inheritAttachments"),
-                stringSetFromJson(requireArray(object.get("allowedTools"), "allowedTools")),
-                requiredBoolean(object, "forwardChildLiveEvents")));
+        return JaDomainJackson.fromJsonValue(value, SubRunPolicy.class);
     }
 
-    /** Encodes a model reference including compatibility and capabilities without credentials. */
+    /** Encodes a model reference including compatibility and capability descriptors. */
     public static JsonObject modelRefToJson(ModelRef model) {
-        Objects.requireNonNull(model, "model");
-        return JsonObject.builder()
-                .put("provider", model.provider())
-                .put("model", model.model())
-                .put("api", model.api())
-                .put("endpoint", model.endpoint().toString())
-                .put("credentialId", nullable(model.credentialId()))
-                .put("compatibility", compatibilityToJson(model.compatibility()))
-                .put("capabilities", capabilitiesToJson(model.capabilities()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(model, "model"));
     }
 
     /** Decodes and validates a model reference. */
     public static ModelRef modelRefFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "modelRef");
-        return decode("model reference", () -> new ModelRef(
-                requiredString(object, "provider"),
-                requiredString(object, "model"),
-                requiredString(object, "api"),
-                URI.create(requiredString(object, "endpoint")),
-                nullableString(object, "credentialId"),
-                compatibilityFromJson(object.get("compatibility")),
-                capabilitiesFromJson(object.get("capabilities"))));
+        return JaDomainJackson.fromJsonValue(value, ModelRef.class);
     }
 
-    /** Encodes an explicit access scope without collapsing ALL, NONE, and ONLY. */
+    /** Encodes an access scope. */
     public static JsonObject accessScopeToJson(AccessScope scope) {
-        Objects.requireNonNull(scope, "scope");
-        return JsonObject.builder()
-                .put("mode", scope.mode().name())
-                .put("allowedIds", stringArray(new TreeSet<>(scope.allowedIds())))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(scope, "scope"));
     }
 
-    /**
-     * Decodes an access scope strictly, rejecting mode/set combinations that could change meaning.
-     * In particular, an empty ONLY list is malformed on the wire rather than silently becoming ALL.
-     */
+    /** Decodes and validates an access scope. */
     public static AccessScope accessScopeFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "accessScope");
-        return decodeStrict("access scope", () -> {
-            AccessScope.Mode mode = parseEnum(
-                    AccessScope.Mode.class, requiredString(object, "mode"), "access scope mode");
-            Set<String> allowedIds = stringSetFromJson(
-                    requireArray(object.get("allowedIds"), "allowedIds"));
-            if (mode == AccessScope.Mode.ONLY && allowedIds.isEmpty()) {
-                throw JaException.protocolError("ONLY access scope requires at least one allowedId");
-            }
-            if (mode != AccessScope.Mode.ONLY && !allowedIds.isEmpty()) {
-                throw JaException.protocolError("ALL/NONE access scope must have empty allowedIds");
-            }
-            return switch (mode) {
-                case ALL -> AccessScope.all();
-                case NONE -> AccessScope.none();
-                case ONLY -> AccessScope.only(allowedIds);
-            };
-        });
+        return JaDomainJackson.fromJsonValue(value, AccessScope.class);
     }
 
-    /** Encodes approval constraints with ISO-8601 durations and deterministic collection order. */
+    /** Encodes approval constraints. */
     public static JsonObject approvalConstraintsToJson(ApprovalConstraints constraints) {
-        Objects.requireNonNull(constraints, "constraints");
-        JsonObject.Builder toolTimeouts = JsonObject.builder();
-        for (Map.Entry<String, Duration> entry :
-                new TreeMap<>(constraints.toolTimeouts()).entrySet()) {
-            toolTimeouts.put(entry.getKey(), entry.getValue().toString());
-        }
-        return JsonObject.builder()
-                .put("timeout", nullableDuration(constraints.timeout()))
-                .put("toolTimeouts", toolTimeouts.build())
-                .put("requiredTools", stringArray(new TreeSet<>(constraints.requiredTools())))
-                .put("revision", nullable(constraints.revision()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(constraints, "constraints"));
     }
 
-    /** Decodes approval constraints and translates domain validation failures to protocol errors. */
+    /** Decodes and validates approval constraints. */
     public static ApprovalConstraints approvalConstraintsFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "approvalConstraints");
-        return decodeStrict("approval constraints", () -> {
-            Map<String, Duration> toolTimeouts = new LinkedHashMap<>();
-            requireObject(object.get("toolTimeouts"), "toolTimeouts")
-                    .fields()
-                    .forEach((toolName, timeout) -> toolTimeouts.put(
-                            toolName,
-                            Duration.parse(requiredStringValue(timeout, "toolTimeouts value"))));
-            Set<String> requiredTools = stringSetFromJson(
-                    requireArray(object.get("requiredTools"), "requiredTools"));
-            return new ApprovalConstraints(
-                    nullableDuration(object, "timeout"),
-                    toolTimeouts,
-                    requiredTools,
-                    nullableString(object, "revision"));
-        });
+        return JaDomainJackson.fromJsonValue(value, ApprovalConstraints.class);
     }
 
-    /** Encodes all context-window budget fields used by compaction and retention decisions. */
+    /** Encodes a context budget. */
     public static JsonObject contextBudgetToJson(ContextBudget budget) {
-        Objects.requireNonNull(budget, "budget");
-        return JsonObject.builder()
-                .put("contextWindowTokens", budget.contextWindowTokens())
-                .put("outputReserveTokens", budget.outputReserveTokens())
-                .put("autoCompactThreshold", budget.autoCompactThreshold())
-                .put("keepRecentTurns", budget.keepRecentTurns())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(budget, "budget"));
     }
 
-    /** Decodes a context budget with exact integer and finite numeric type checking. */
+    /** Decodes and validates a context budget. */
     public static ContextBudget contextBudgetFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "contextBudget");
-        return decodeStrict("context budget", () -> new ContextBudget(
-                requiredInt(object, "contextWindowTokens"),
-                requiredInt(object, "outputReserveTokens"),
-                requiredDouble(object, "autoCompactThreshold"),
-                requiredInt(object, "keepRecentTurns")));
+        return JaDomainJackson.fromJsonValue(value, ContextBudget.class);
     }
 
-    /** Encodes all eleven context-policy components, including the nested budget. */
+    /** Encodes a context policy. */
     public static JsonObject contextPolicyToJson(ContextPolicy policy) {
-        Objects.requireNonNull(policy, "policy");
-        return JsonObject.builder()
-                .put("budget", contextBudgetToJson(policy.budget()))
-                .put("autoEnabled", policy.autoEnabled())
-                .put("safetyMarginTokens", policy.safetyMarginTokens())
-                .put("keepRecentTokens", policy.keepRecentTokens())
-                .put("targetUtilization", policy.targetUtilization())
-                .put("protectedToolTokens", policy.protectedToolTokens())
-                .put("maxSummaryTokens", policy.maxSummaryTokens())
-                .put("maxSummaryCalls", policy.maxSummaryCalls())
-                .put("observationPruningEnabled", policy.observationPruningEnabled())
-                .put("overflowRecoveryEnabled", policy.overflowRecoveryEnabled())
-                .put("maxOverflowRecoveryAttempts", policy.maxOverflowRecoveryAttempts())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(policy, "policy"));
     }
 
-    /** Decodes every context-policy field strictly so persisted compaction behavior cannot drift. */
+    /** Decodes and validates a context policy. */
     public static ContextPolicy contextPolicyFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "contextPolicy");
-        return decodeStrict("context policy", () -> new ContextPolicy(
-                contextBudgetFromJson(object.get("budget")),
-                requiredBoolean(object, "autoEnabled"),
-                requiredInt(object, "safetyMarginTokens"),
-                requiredInt(object, "keepRecentTokens"),
-                requiredDouble(object, "targetUtilization"),
-                requiredInt(object, "protectedToolTokens"),
-                requiredInt(object, "maxSummaryTokens"),
-                requiredInt(object, "maxSummaryCalls"),
-                requiredBoolean(object, "observationPruningEnabled"),
-                requiredBoolean(object, "overflowRecoveryEnabled"),
-                requiredInt(object, "maxOverflowRecoveryAttempts")));
+        return JaDomainJackson.fromJsonValue(value, ContextPolicy.class);
     }
 
     /** Encodes a frozen run profile snapshot captured at admission. */
     public static JsonObject runProfileSnapshotToJson(RunProfileSnapshot profile) {
-        Objects.requireNonNull(profile, "profile");
-        List<JsonValue> candidates = new ArrayList<>(profile.candidateModels().size());
-        for (ModelRef candidate : profile.candidateModels()) {
-            candidates.add(modelRefToJson(candidate));
-        }
-        return JsonObject.builder()
-                .put("profileId", profile.profileId())
-                .put("version", profile.version())
-                .put("fingerprint", profile.fingerprint())
-                .put("sessionKey", sessionKeyToJson(profile.sessionKey()))
-                .put("defaultModel", modelRefToJson(profile.defaultModel()))
-                .put("candidateModels", JsonArray.of(candidates))
-                .put("allowedTools", stringArray(profile.allowedTools()))
-                .put("mcpServerIds", stringArray(profile.mcpServerIds()))
-                .put("budget", runBudgetToJson(profile.budget()))
-                .put("toolExecutionPolicy", toolExecutionPolicyToJson(profile.toolExecutionPolicy()))
-                .put("loopGuardPolicy", loopGuardPolicyToJson(profile.loopGuardPolicy()))
-                .put("cachePolicy", promptCachePolicyToJson(profile.cachePolicy()))
-                .put("thinkingLevel", profile.thinkingLevel().name())
-                .put("subRunPolicy", subRunPolicyToJson(profile.subRunPolicy()))
-                .put("outputContractId", nullable(profile.outputContractId()))
-                .put("maxTokens", nullableInt(profile.maxTokens()))
-                .put("temperature", nullableDouble(profile.temperature()))
-                .put("toolScope", accessScopeToJson(profile.toolScope()))
-                .put("mcpServerScope", accessScopeToJson(profile.mcpServerScope()))
-                .put("contextPolicy", profile.contextPolicy() == null
-                        ? JsonNull.INSTANCE
-                        : contextPolicyToJson(profile.contextPolicy()))
-                .put("approvalConstraints", approvalConstraintsToJson(profile.approvalConstraints()))
-                .put("maxTurns", nullableInt(profile.maxTurns()))
-                .put("fingerprintVersion", profile.fingerprintVersion())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(profile, "profile"));
     }
 
-    /**
-     * Decodes a v3 run profile snapshot directly, rejecting missing or malformed authorization
-     * scopes and fingerprint metadata so recovery never widens permissions.
-     */
+    /** Decodes a v3 run profile snapshot, failing closed on missing required scopes. */
     public static RunProfileSnapshot runProfileSnapshotFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "runProfileSnapshot");
-        return decodeStrict("run profile snapshot", () -> {
-            List<ModelRef> candidates = new ArrayList<>();
-            for (JsonValue item : requireArray(object.get("candidateModels"), "candidateModels").values()) {
-                candidates.add(modelRefFromJson(item));
-            }
-            Set<String> allowedTools = stringSetFromJson(
-                    requireArray(object.get("allowedTools"), "allowedTools"));
-            Set<String> mcpServerIds = stringSetFromJson(
-                    requireArray(object.get("mcpServerIds"), "mcpServerIds"));
-            AccessScope toolScope = accessScopeFromJson(object.get("toolScope"));
-            AccessScope mcpServerScope = accessScopeFromJson(object.get("mcpServerScope"));
-            JsonValue contextValue = object.get("contextPolicy");
-            ContextPolicy contextPolicy = isAbsent(contextValue)
-                    ? null
-                    : contextPolicyFromJson(contextValue);
-            ApprovalConstraints approvalConstraints =
-                    approvalConstraintsFromJson(object.get("approvalConstraints"));
-            Integer maxTurns = nullableInt(object, "maxTurns");
-            if (maxTurns != null && maxTurns <= 0) {
-                throw JaException.protocolError("maxTurns must be positive");
-            }
-            return new RunProfileSnapshot(
-                    requiredString(object, "profileId"),
-                    requiredString(object, "version"),
-                    requiredString(object, "fingerprint"),
-                    sessionKeyFromJson(object.get("sessionKey")),
-                    modelRefFromJson(object.get("defaultModel")),
-                    candidates,
-                    allowedTools,
-                    mcpServerIds,
-                    runBudgetFromJson(object.get("budget")),
-                    toolExecutionPolicyFromJson(object.get("toolExecutionPolicy")),
-                    loopGuardPolicyFromJson(object.get("loopGuardPolicy")),
-                    promptCachePolicyFromJson(object.get("cachePolicy")),
-                    parseEnum(ThinkingLevel.class, requiredString(object, "thinkingLevel"), "thinking level"),
-                    subRunPolicyFromJson(object.get("subRunPolicy")),
-                    nullableString(object, "outputContractId"),
-                    nullableInt(object, "maxTokens"),
-                    nullableDouble(object, "temperature"),
-                    toolScope,
-                    mcpServerScope,
-                    contextPolicy,
-                    approvalConstraints,
-                    maxTurns,
-                    requiredString(object, "fingerprintVersion"));
-        });
+        return JaDomainJackson.fromJsonValue(value, RunProfileSnapshot.class);
     }
 
-    /** Encodes active turn attempt metadata. */
+    /** Encodes a turn snapshot. */
     public static JsonObject turnSnapshotToJson(TurnSnapshot turn) {
-        Objects.requireNonNull(turn, "turn");
-        return JsonObject.builder()
-                .put("turnIndex", turn.turnIndex())
-                .put("attemptId", nullable(turn.attemptId()))
-                .put("model", turn.model() == null ? JsonNull.INSTANCE : modelRefToJson(turn.model()))
-                .put("requestFingerprint", nullable(turn.requestFingerprint()))
-                .put("visibleOutputEmitted", turn.visibleOutputEmitted())
-                .put("overflowRecoveryAttempts", turn.overflowRecoveryAttempts())
-                .put("executableTools", turn.executableTools() == null
-                        ? JsonNull.INSTANCE
-                        : stringArray(turn.executableTools()))
-                .put("returnDirectRequested", turn.returnDirectRequested())
-                .put("deferredCandidateTools", stringArray(turn.deferredCandidateTools()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(turn, "turn"));
     }
 
-    /** Decodes and validates active turn attempt metadata. */
+    /** Decodes and validates a turn snapshot. */
     public static TurnSnapshot turnSnapshotFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "turnSnapshot");
-        return decode("turn snapshot", () -> {
-            JsonValue model = object.get("model");
-            JsonValue executableTools = object.get("executableTools");
-            return new TurnSnapshot(
-                    requiredInt(object, "turnIndex"),
-                    nullableString(object, "attemptId"),
-                    isAbsent(model) ? null : modelRefFromJson(model),
-                    nullableString(object, "requestFingerprint"),
-                    requiredBoolean(object, "visibleOutputEmitted"),
-                    requiredInt(object, "overflowRecoveryAttempts"),
-                    isAbsent(executableTools)
-                            ? null
-                            : stringSetFromJson(requireArray(executableTools, "executableTools")),
-                    requiredBoolean(object, "returnDirectRequested"),
-                    stringSetFromJson(
-                            requireArray(
-                                    object.get("deferredCandidateTools"),
-                                    "deferredCandidateTools")));
-        });
+        return JaDomainJackson.fromJsonValue(value, TurnSnapshot.class);
     }
 
-    /** Encodes structured-output progress, including policy pinned for durable response recovery. */
+    /** Encodes structured-output progress. */
     public static JsonObject outputProgressToJson(OutputProgress output) {
-        Objects.requireNonNull(output, "output");
-        return JsonObject.builder()
-                .put("contractId", nullable(output.contractId()))
-                .put("contractFingerprint", nullable(output.contractFingerprint()))
-                .put("correctionAttempts", output.correctionAttempts())
-                .put("effectiveStrategy", nullable(output.effectiveStrategy() == null
-                        ? null
-                        : output.effectiveStrategy().name()))
-                .put("maxCorrectionAttempts", nullableInt(output.maxCorrectionAttempts()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(output, "output"));
     }
 
-    /** Decodes structured-output progress. */
+    /** Decodes and validates structured-output progress. */
     public static OutputProgress outputProgressFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "outputProgress");
-        return decode("output progress", () -> {
-            String effectiveStrategyName = nullableString(object, "effectiveStrategy");
-            return new OutputProgress(
-                    nullableString(object, "contractId"),
-                    nullableString(object, "contractFingerprint"),
-                    requiredInt(object, "correctionAttempts"),
-                    effectiveStrategyName == null
-                            ? null
-                            : parseEnum(OutputStrategyMode.class, effectiveStrategyName, "output strategy mode"),
-                    nullableInt(object, "maxCorrectionAttempts"));
-        });
+        return JaDomainJackson.fromJsonValue(value, OutputProgress.class);
     }
 
-    /** Encodes separated steering and follow-up queues with inline message payloads. */
+    /** Encodes pending steering and follow-up queues inline. */
     public static JsonObject pendingQueuesToJson(PendingQueues queues) {
         return pendingQueuesToJson(queues, null);
     }
 
-    /** Encodes separated steering and follow-up queues, optionally externalizing attachments. */
+    /** Encodes pending queues, optionally externalizing inline attachments via {@code writer}. */
     public static JsonObject pendingQueuesToJson(PendingQueues queues, AttachmentWriter writer) {
-        Objects.requireNonNull(queues, "queues");
-        List<JsonValue> steering = new ArrayList<>(queues.steering().size());
-        for (UserMessage message : queues.steering()) {
-            steering.add(MessageCodec.toJson(message, writer));
-        }
-        List<JsonValue> followUp = new ArrayList<>(queues.followUp().size());
-        for (UserMessage message : queues.followUp()) {
-            followUp.add(MessageCodec.toJson(message, writer));
-        }
-        return JsonObject.builder()
-                .put("steering", JsonArray.of(steering))
-                .put("followUp", JsonArray.of(followUp))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(queues, "queues"), writer);
     }
 
-    /** Decodes separated steering and follow-up queues with inline message payloads. */
+    /** Decodes pending queues with inline attachments. */
     public static PendingQueues pendingQueuesFromJson(JsonValue value) {
         return pendingQueuesFromJson(value, null);
     }
 
-    /** Decodes separated steering and follow-up queues, resolving external attachments when supplied. */
+    /** Decodes pending queues, resolving external attachments via {@code resolver} when supplied. */
     public static PendingQueues pendingQueuesFromJson(JsonValue value, AttachmentResolver resolver) {
-        JsonObject object = requireObject(value, "pendingQueues");
-        return decode("pending queues", () -> new PendingQueues(
-                userMessagesFromJson(requireArray(object.get("steering"), "steering"), resolver),
-                userMessagesFromJson(requireArray(object.get("followUp"), "followUp"), resolver)));
+        return JaDomainJackson.fromJsonValue(value, PendingQueues.class, resolver, false);
     }
 
     /** Encodes a single durable run checkpoint with inline queue payloads. */
@@ -829,24 +311,9 @@ public final class StoreRecordCodec {
         return runCheckpointToJson(checkpoint, null);
     }
 
-    /** Encodes a single durable run checkpoint, optionally externalizing queued attachments. */
+    /** Encodes a durable run checkpoint, optionally externalizing queued attachments. */
     public static JsonObject runCheckpointToJson(RunCheckpoint checkpoint, AttachmentWriter writer) {
-        Objects.requireNonNull(checkpoint, "checkpoint");
-        return JsonObject.builder()
-                .put("key", runKeyToJson(checkpoint.key()))
-                .put("revision", checkpoint.revision())
-                .put("phase", checkpoint.phase().name())
-                .put("turnIndex", checkpoint.turnIndex())
-                .put("expectedTipEntryId", nullable(checkpoint.expectedTipEntryId()))
-                .put("assistantEntryId", nullable(checkpoint.assistantEntryId()))
-                .put("batchId", nullable(checkpoint.batchId()))
-                .put("profile", runProfileSnapshotToJson(checkpoint.profile()))
-                .put("turn", turnSnapshotToJson(checkpoint.turn()))
-                .put("accounting", runAccountingToJson(checkpoint.accounting()))
-                .put("output", outputProgressToJson(checkpoint.output()))
-                .put("queues", pendingQueuesToJson(checkpoint.queues(), writer))
-                .put("discoveredTools", stringArray(checkpoint.discoveredTools()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(checkpoint, "checkpoint"), writer);
     }
 
     /** Decodes a single durable run checkpoint with inline queue payloads. */
@@ -854,836 +321,118 @@ public final class StoreRecordCodec {
         return runCheckpointFromJson(value, null);
     }
 
-    /** Decodes a single durable run checkpoint, resolving external queue attachments when supplied. */
+    /** Decodes a durable run checkpoint, resolving external queue attachments when supplied. */
     public static RunCheckpoint runCheckpointFromJson(JsonValue value, AttachmentResolver resolver) {
-        JsonObject object = requireObject(value, "runCheckpoint");
-        return decode("run checkpoint", () -> new RunCheckpoint(
-                runKeyFromJson(object.get("key")),
-                requiredLong(object, "revision"),
-                parseEnum(ExecutionPhase.class, requiredString(object, "phase"), "execution phase"),
-                requiredInt(object, "turnIndex"),
-                nullableString(object, "expectedTipEntryId"),
-                nullableString(object, "assistantEntryId"),
-                nullableString(object, "batchId"),
-                runProfileSnapshotFromJson(object.get("profile")),
-                turnSnapshotFromJson(object.get("turn")),
-                runAccountingFromJson(object.get("accounting")),
-                outputProgressFromJson(object.get("output")),
-                pendingQueuesFromJson(object.get("queues"), resolver),
-                List.copyOf(stringSetFromJson(
-                        requireArray(object.get("discoveredTools"), "discoveredTools")))));
+        return JaDomainJackson.fromJsonValue(value, RunCheckpoint.class, resolver, false);
     }
 
     /** Encodes a durable run lifecycle record. */
     public static JsonObject runToJson(StoredRun run) {
-        Objects.requireNonNull(run, "run");
-        return JsonObject.builder()
-                .put("key", runKeyToJson(run.key()))
-                .put("state", run.state().name())
-                .put("phase", run.phase().name())
-                .put("revision", run.revision())
-                .put("fence", run.fence() == null ? JsonNull.INSTANCE : executionFenceToJson(run.fence()))
-                .put("firstEntryId", nullable(run.firstEntryId()))
-                .put("finalEntryId", nullable(run.finalEntryId()))
-                .put("profile", runProfileSnapshotToJson(run.profile()))
-                .put("accounting", runAccountingToJson(run.accounting()))
-                .put("outputContractId", nullable(run.outputContractId()))
-                .put("outputContractFingerprint", nullable(run.outputContractFingerprint()))
-                .put("parentSessionId", nullable(run.parentSessionId()))
-                .put("parentRunId", nullable(run.parentRunId()))
-                .put("subrunDepth", run.subrunDepth())
-                .put("errorCode", nullable(run.errorCode()))
-                .put("errorMessage", nullable(run.errorMessage()))
-                .put("terminalResultJson", run.terminalResultJson() == null
-                        ? JsonNull.INSTANCE
-                        : run.terminalResultJson())
-                .put("createdAt", run.createdAt().toString())
-                .put("updatedAt", run.updatedAt().toString())
-                .put("completedAt", nullableInstant(run.completedAt()))
-                .put("cancellation", run.cancellation() == null
-                        ? JsonNull.INSTANCE
-                        : cancellationIntentToJson(run.cancellation()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(run, "run"));
     }
 
     /** Decodes and validates a durable run lifecycle record. */
     public static StoredRun runFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "storedRun");
-        return decode("stored run", () -> {
-            JsonValue fence = object.get("fence");
-            JsonValue terminalResult = object.get("terminalResultJson");
-            JsonValue cancellation = object.get("cancellation");
-            return new StoredRun(
-                    runKeyFromJson(object.get("key")),
-                    parseEnum(RunState.class, requiredString(object, "state"), "run state"),
-                    parseEnum(ExecutionPhase.class, requiredString(object, "phase"), "execution phase"),
-                    requiredLong(object, "revision"),
-                    isAbsent(fence) ? null : executionFenceFromJson(fence),
-                    nullableString(object, "firstEntryId"),
-                    nullableString(object, "finalEntryId"),
-                    runProfileSnapshotFromJson(object.get("profile")),
-                    runAccountingFromJson(object.get("accounting")),
-                    nullableString(object, "outputContractId"),
-                    nullableString(object, "outputContractFingerprint"),
-                    nullableString(object, "parentSessionId"),
-                    nullableString(object, "parentRunId"),
-                    requiredInt(object, "subrunDepth"),
-                    nullableString(object, "errorCode"),
-                    nullableString(object, "errorMessage"),
-                    isAbsent(terminalResult) ? null : requireObject(terminalResult, "terminalResultJson"),
-                    Instant.parse(requiredString(object, "createdAt")),
-                    Instant.parse(requiredString(object, "updatedAt")),
-                    nullableInstant(object, "completedAt"),
-                    isAbsent(cancellation) ? null : cancellationIntentFromJson(cancellation));
-        });
+        return JaDomainJackson.fromJsonValue(value, StoredRun.class);
     }
 
     /** Encodes a tool result including content blocks, optional details, and timing metadata. */
     public static JsonObject toolResultToJson(ToolResult result) {
-        Objects.requireNonNull(result, "result");
-        List<JsonValue> content = new ArrayList<>(result.content().size());
-        for (ContentBlock block : result.content()) {
-            content.add(MessageCodec.contentBlockToJson(block));
-        }
-        return JsonObject.builder()
-                .put("content", JsonArray.of(content))
-                .put("details", result.details() == null ? JsonNull.INSTANCE : result.details())
-                .put("isError", result.isError())
-                .put("terminate", result.terminate())
-                .put("duration", result.duration().toString())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(result, "result"));
     }
 
     /** Decodes and validates a tool result. */
     public static ToolResult toolResultFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "toolResult");
-        return decode("tool result", () -> {
-            List<ContentBlock> content = new ArrayList<>();
-            for (JsonValue item : requireArray(object.get("content"), "content").values()) {
-                content.add(MessageCodec.contentBlockFromJson(item));
-            }
-            JsonValue details = object.get("details");
-            return new ToolResult(
-                    content,
-                    isAbsent(details) ? null : details,
-                    requiredBoolean(object, "isError"),
-                    requiredBoolean(object, "terminate"),
-                    Duration.parse(requiredString(object, "duration")));
-        });
+        return JaDomainJackson.fromJsonValue(value, ToolResult.class);
     }
 
-    /** Encodes a durable tool intent ledger row with {@code projectedResult} as a top-level nullable sibling. */
+    /** Encodes a durable tool intent ledger row. */
     public static JsonObject toolIntentToJson(ToolIntent intent) {
-        Objects.requireNonNull(intent, "intent");
-        return JsonObject.builder()
-                .put("run", runKeyToJson(intent.run()))
-                .put("batchId", intent.batchId())
-                .put("callIndex", intent.callIndex())
-                .put("toolCallId", intent.toolCallId())
-                .put("toolName", intent.toolName())
-                .put("arguments", intent.arguments())
-                .put("toolFingerprint", intent.toolFingerprint())
-                .put("replayPolicy", intent.replayPolicy().name())
-                .put("executionKey", intent.executionKey())
-                .put("state", intent.state().name())
-                .put("attempt", intent.attempt())
-                .put("generation", intent.generation())
-                .put("result", intent.result() == null
-                        ? JsonNull.INSTANCE
-                        : toolResultToJson(intent.result()))
-                .put("projectedResult", intent.projectedResult() == null
-                        ? JsonNull.INSTANCE
-                        : toolResultToJson(intent.projectedResult()))
-                .put("resolutionActor", nullable(intent.resolutionActor()))
-                .put("resolutionReason", nullable(intent.resolutionReason()))
-                .put("updatedAt", intent.updatedAt().toString())
-                .put("origin", toolOriginToJson(intent.origin()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(intent, "intent"));
     }
 
     /** Decodes and validates a durable tool intent ledger row, failing closed when {@code origin} is absent. */
     public static ToolIntent toolIntentFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "toolIntent");
-        return decode("tool intent", () -> {
-            JsonValue result = object.get("result");
-            JsonValue projected = object.get("projectedResult");
-            return new ToolIntent(
-                    runKeyFromJson(object.get("run")),
-                    requiredString(object, "batchId"),
-                    requiredInt(object, "callIndex"),
-                    requiredString(object, "toolCallId"),
-                    requiredString(object, "toolName"),
-                    requireObject(object.get("arguments"), "arguments"),
-                    requiredString(object, "toolFingerprint"),
-                    parseEnum(ReplayPolicy.class, requiredString(object, "replayPolicy"), "replay policy"),
-                    requiredString(object, "executionKey"),
-                    parseEnum(ToolIntentState.class, requiredString(object, "state"), "tool intent state"),
-                    requiredInt(object, "attempt"),
-                    requiredLong(object, "generation"),
-                    isAbsent(result) ? null : toolResultFromJson(result),
-                    nullableString(object, "resolutionActor"),
-                    nullableString(object, "resolutionReason"),
-                    Instant.parse(requiredString(object, "updatedAt")),
-                    toolOriginFromJson(object.get("origin")),
-                    isAbsent(projected) ? null : toolResultFromJson(projected));
-        });
+        return JaDomainJackson.fromJsonValue(value, ToolIntent.class);
     }
 
     /** Encodes an operator outcome-resolution request. */
     public static JsonObject outcomeResolutionRequestToJson(OutcomeResolutionRequest request) {
-        Objects.requireNonNull(request, "request");
-        return JsonObject.builder()
-                .put("run", runKeyToJson(request.run()))
-                .put("batchId", request.batchId())
-                .put("callIndex", request.callIndex())
-                .put("expectedRevision", request.expectedRevision())
-                .put("disposition", request.disposition().name())
-                .put("actor", request.actor())
-                .put("reason", request.reason())
-                .put("operationKey", request.operationKey())
-                .put("confirmedResult", request.confirmedResult() == null
-                        ? JsonNull.INSTANCE
-                        : toolResultToJson(request.confirmedResult()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(request, "request"));
     }
 
     /** Decodes and validates an operator outcome-resolution request. */
     public static OutcomeResolutionRequest outcomeResolutionRequestFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "outcomeResolutionRequest");
-        return decode("outcome resolution request", () -> {
-            JsonValue confirmed = object.get("confirmedResult");
-            return new OutcomeResolutionRequest(
-                    runKeyFromJson(object.get("run")),
-                    requiredString(object, "batchId"),
-                    requiredInt(object, "callIndex"),
-                    requiredLong(object, "expectedRevision"),
-                    parseEnum(OutcomeDisposition.class, requiredString(object, "disposition"), "disposition"),
-                    requiredString(object, "actor"),
-                    requiredString(object, "reason"),
-                    requiredString(object, "operationKey"),
-                    isAbsent(confirmed) ? null : toolResultFromJson(confirmed));
-        });
+        return JaDomainJackson.fromJsonValue(value, OutcomeResolutionRequest.class);
     }
 
     /** Encodes any sealed {@link SuspensionRequest} subtype with an explicit {@code kind} tag. */
     public static JsonObject suspensionRequestToJson(SuspensionRequest request) {
-        Objects.requireNonNull(request, "request");
-        if (request instanceof ApprovalRequest approval) {
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.APPROVAL.name())
-                    .put("toolCallId", approval.toolCallId())
-                    .put("toolName", approval.toolName())
-                    .put("argumentSummary", approval.argumentSummary())
-                    .put("reason", approval.reason())
-                    .build();
-        }
-        if (request instanceof InputRequest input) {
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.USER_INPUT.name())
-                    .put("title", input.title())
-                    .put("description", input.description())
-                    .put("schema", input.schema())
-                    .build();
-        }
-        if (request instanceof ChildWaitRequest wait) {
-            List<JsonValue> childRuns = new ArrayList<>(wait.childRuns().size());
-            for (RunKey childRun : wait.childRuns()) {
-                childRuns.add(runKeyToJson(childRun));
-            }
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.CHILD_WAIT.name())
-                    .put("childRuns", JsonArray.of(childRuns))
-                    .put("requireAll", wait.requireAll())
-                    .put("waitUntil", nullableInstant(wait.waitUntil()))
-                    .build();
-        }
-        if (request instanceof ExternalCallRequest external) {
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.EXTERNAL_CALL.name())
-                    .put("toolCallId", external.toolCallId())
-                    .put("toolName", external.toolName())
-                    .put("arguments", external.arguments())
-                    .put("targetHint", external.targetHint())
-                    .put("executionKey", external.executionKey())
-                    .put("expiresAt", nullableInstant(external.expiresAt()))
-                    .build();
-        }
-        throw JaException.protocolError("Unsupported suspension request type: " + request.getClass().getName());
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(request, "request"));
     }
 
     /** Decodes any sealed {@link SuspensionRequest} subtype. */
     public static SuspensionRequest suspensionRequestFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "suspensionRequest");
-        return decode("suspension request", () -> {
-            SuspensionKind kind = parseEnum(SuspensionKind.class, requiredString(object, "kind"), "suspension kind");
-            return switch (kind) {
-                case APPROVAL -> new ApprovalRequest(
-                        requiredString(object, "toolCallId"),
-                        requiredString(object, "toolName"),
-                        requireObject(object.get("argumentSummary"), "argumentSummary"),
-                        nullableString(object, "reason"));
-                case USER_INPUT -> new InputRequest(
-                        requiredString(object, "title"),
-                        nullableString(object, "description"),
-                        requireObject(object.get("schema"), "schema"));
-                case CHILD_WAIT -> {
-                    List<RunKey> childRuns = new ArrayList<>();
-                    for (JsonValue item : requireArray(object.get("childRuns"), "childRuns").values()) {
-                        childRuns.add(runKeyFromJson(item));
-                    }
-                    yield new ChildWaitRequest(
-                            childRuns,
-                            requiredBoolean(object, "requireAll"),
-                            nullableInstant(object, "waitUntil"));
-                }
-                case EXTERNAL_CALL -> new ExternalCallRequest(
-                        requiredString(object, "toolCallId"),
-                        requiredString(object, "toolName"),
-                        requireObject(object.get("arguments"), "arguments"),
-                        nullableString(object, "targetHint"),
-                        requiredString(object, "executionKey"),
-                        nullableInstant(object, "expiresAt"));
-                default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
-            };
-        });
+        return JaDomainJackson.fromJsonValue(value, SuspensionRequest.class);
     }
 
-    /** Encodes a child outcome summary carried inside {@link ChildWaitResult}. */
+    /** Encodes a child outcome summary carried inside {@link io.github.kongweiguang.ja.agent.suspension.ChildWaitResult}. */
     public static JsonObject childOutcomeSummaryToJson(ChildOutcomeSummary summary) {
-        Objects.requireNonNull(summary, "summary");
-        return JsonObject.builder()
-                .put("childKey", runKeyToJson(summary.childKey()))
-                .put("state", summary.state().name())
-                .put("summaryText", nullable(summary.summaryText()))
-                .put("structuredValue", summary.structuredValue() == null
-                        ? JsonNull.INSTANCE
-                        : summary.structuredValue())
-                .put("errorMessage", nullable(summary.errorMessage()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(summary, "summary"));
     }
 
     /** Decodes and validates a child outcome summary. */
     public static ChildOutcomeSummary childOutcomeSummaryFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "childOutcomeSummary");
-        return decode("child outcome summary", () -> {
-            JsonValue structured = object.get("structuredValue");
-            return new ChildOutcomeSummary(
-                    runKeyFromJson(object.get("childKey")),
-                    parseEnum(RunState.class, requiredString(object, "state"), "child run state"),
-                    nullableString(object, "summaryText"),
-                    isAbsent(structured) ? null : requireObject(structured, "structuredValue"),
-                    nullableString(object, "errorMessage"));
-        });
+        return JaDomainJackson.fromJsonValue(value, ChildOutcomeSummary.class);
     }
 
     /** Encodes any sealed {@link SuspensionAnswer} subtype with an explicit {@code kind} tag. */
     public static JsonObject suspensionAnswerToJson(SuspensionAnswer answer) {
-        Objects.requireNonNull(answer, "answer");
-        if (answer instanceof ApprovalAnswer approval) {
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.APPROVAL.name())
-                    .put("approved", approval.approved())
-                    .put("reason", approval.reason())
-                    .build();
-        }
-        if (answer instanceof InputSubmission input) {
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.USER_INPUT.name())
-                    .put("values", input.values())
-                    .build();
-        }
-        if (answer instanceof ChildWaitResult waitResult) {
-            List<JsonValue> outcomes = new ArrayList<>(waitResult.outcomes().size());
-            for (ChildOutcomeSummary outcome : waitResult.outcomes()) {
-                outcomes.add(childOutcomeSummaryToJson(outcome));
-            }
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.CHILD_WAIT.name())
-                    .put("outcomes", JsonArray.of(outcomes))
-                    .put("timedOut", waitResult.timedOut())
-                    .build();
-        }
-        if (answer instanceof ExternalCallAnswer external) {
-            return JsonObject.builder()
-                    .put("kind", SuspensionKind.EXTERNAL_CALL.name())
-                    .put("result", toolResultToJson(external.result()))
-                    .build();
-        }
-        throw JaException.protocolError("Unsupported suspension answer type: " + answer.getClass().getName());
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(answer, "answer"));
     }
 
     /** Decodes any sealed {@link SuspensionAnswer} subtype. */
     public static SuspensionAnswer suspensionAnswerFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "suspensionAnswer");
-        return decode("suspension answer", () -> {
-            SuspensionKind kind = parseEnum(SuspensionKind.class, requiredString(object, "kind"), "suspension kind");
-            return switch (kind) {
-                case APPROVAL -> new ApprovalAnswer(
-                        requiredBoolean(object, "approved"),
-                        nullableString(object, "reason"));
-                case USER_INPUT -> new InputSubmission(
-                        requireObject(object.get("values"), "values"));
-                case CHILD_WAIT -> {
-                    List<ChildOutcomeSummary> outcomes = new ArrayList<>();
-                    for (JsonValue item : requireArray(object.get("outcomes"), "outcomes").values()) {
-                        outcomes.add(childOutcomeSummaryFromJson(item));
-                    }
-                    yield new ChildWaitResult(outcomes, requiredBoolean(object, "timedOut"));
-                }
-                case EXTERNAL_CALL -> new ExternalCallAnswer(
-                        toolResultFromJson(object.get("result")));
-                default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
-            };
-        });
+        return JaDomainJackson.fromJsonValue(value, SuspensionAnswer.class);
     }
 
     /** Encodes a single suspension item. */
     public static JsonObject suspensionItemToJson(SuspensionItem item) {
-        Objects.requireNonNull(item, "item");
-        return JsonObject.builder()
-                .put("itemId", item.itemId())
-                .put("ordinal", item.ordinal())
-                .put("intentId", nullable(item.intentId()))
-                .put("request", suspensionRequestToJson(item.request()))
-                .put("expiresAt", nullableInstant(item.expiresAt()))
-                .put("state", item.state().name())
-                .put("answer", item.answer() == null ? JsonNull.INSTANCE : suspensionAnswerToJson(item.answer()))
-                .put("actor", nullable(item.actor()))
-                .put("operationKey", nullable(item.operationKey()))
-                .put("decidedAt", nullableInstant(item.decidedAt()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(item, "item"));
     }
 
     /** Decodes and validates a single suspension item. */
     public static SuspensionItem suspensionItemFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "suspensionItem");
-        return decode("suspension item", () -> {
-            JsonValue answer = object.get("answer");
-            return new SuspensionItem(
-                    requiredString(object, "itemId"),
-                    requiredInt(object, "ordinal"),
-                    nullableString(object, "intentId"),
-                    suspensionRequestFromJson(object.get("request")),
-                    nullableInstant(object, "expiresAt"),
-                    parseEnum(ItemState.class, requiredString(object, "state"), "item state"),
-                    isAbsent(answer) ? null : suspensionAnswerFromJson(answer),
-                    nullableString(object, "actor"),
-                    nullableString(object, "operationKey"),
-                    nullableInstant(object, "decidedAt"));
-        });
+        return JaDomainJackson.fromJsonValue(value, SuspensionItem.class);
     }
 
     /** Encodes a durable suspension batch. */
     public static JsonObject suspensionBatchToJson(SuspensionBatch batch) {
-        Objects.requireNonNull(batch, "batch");
-        List<JsonValue> items = new ArrayList<>(batch.items().size());
-        for (SuspensionItem item : batch.items()) {
-            items.add(suspensionItemToJson(item));
-        }
-        return JsonObject.builder()
-                .put("batchId", batch.batchId())
-                .put("run", runKeyToJson(batch.run()))
-                .put("revision", batch.revision())
-                .put("state", batch.state().name())
-                .put("items", JsonArray.of(items))
-                .put("createdAt", batch.createdAt().toString())
-                .put("readyAt", nullableInstant(batch.readyAt()))
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(batch, "batch"));
     }
 
     /** Decodes and validates a durable suspension batch. */
     public static SuspensionBatch suspensionBatchFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "suspensionBatch");
-        return decode("suspension batch", () -> {
-            List<SuspensionItem> items = new ArrayList<>();
-            for (JsonValue item : requireArray(object.get("items"), "items").values()) {
-                items.add(suspensionItemFromJson(item));
-            }
-            return new SuspensionBatch(
-                    requiredString(object, "batchId"),
-                    runKeyFromJson(object.get("run")),
-                    requiredLong(object, "revision"),
-                    parseEnum(SuspensionState.class, requiredString(object, "state"), "suspension state"),
-                    items,
-                    Instant.parse(requiredString(object, "createdAt")),
-                    nullableInstant(object, "readyAt"));
-        });
+        return JaDomainJackson.fromJsonValue(value, SuspensionBatch.class);
     }
 
     /** Encodes a persisted milestone journal event. */
     public static JsonObject journalEventToJson(JournalEvent event) {
-        Objects.requireNonNull(event, "event");
-        return JsonObject.builder()
-                .put("run", runKeyToJson(event.run()))
-                .put("cursor", event.cursor())
-                .put("eventType", event.eventType())
-                .put("entryId", nullable(event.entryId()))
-                .put("payload", event.payload())
-                .put("createdAt", event.createdAt().toString())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(event, "event"));
     }
 
     /** Decodes and validates a persisted milestone journal event. */
     public static JournalEvent journalEventFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "journalEvent");
-        return decode("journal event", () -> new JournalEvent(
-                runKeyFromJson(object.get("run")),
-                requiredLong(object, "cursor"),
-                requiredString(object, "eventType"),
-                nullableString(object, "entryId"),
-                requireObject(object.get("payload"), "payload"),
-                Instant.parse(requiredString(object, "createdAt"))));
+        return JaDomainJackson.fromJsonValue(value, JournalEvent.class);
     }
 
-    /** Encodes an unassigned journal event draft. */
+    /** Encodes a milestone journal event draft. */
     public static JsonObject journalEventDraftToJson(JournalEventDraft draft) {
-        Objects.requireNonNull(draft, "draft");
-        return JsonObject.builder()
-                .put("eventType", draft.eventType())
-                .put("entryId", nullable(draft.entryId()))
-                .put("payload", draft.payload())
-                .build();
+        return JaDomainJackson.toJsonObject(Objects.requireNonNull(draft, "draft"));
     }
 
-    /** Decodes and validates an unassigned journal event draft. */
+    /** Decodes and validates a milestone journal event draft. */
     public static JournalEventDraft journalEventDraftFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "journalEventDraft");
-        return decode("journal event draft", () -> new JournalEventDraft(
-                requiredString(object, "eventType"),
-                nullableString(object, "entryId"),
-                requireObject(object.get("payload"), "payload")));
-    }
-
-    /** Encodes provider compatibility settings including arbitrary JSON-compatible extra body params. */
-    private static JsonObject compatibilityToJson(CompatibilityProfile compatibility) {
-        Objects.requireNonNull(compatibility, "compatibility");
-        JsonObject.Builder headers = JsonObject.builder();
-        compatibility.extraHeaders().forEach(headers::put);
-        JsonObject.Builder body = JsonObject.builder();
-        compatibility.extraBodyParams().forEach((key, val) -> body.put(key, toJsonValue(val)));
-        return JsonObject.builder()
-                .put("useDeveloperRole", compatibility.useDeveloperRole())
-                .put("supportsStreamUsage", compatibility.supportsStreamUsage())
-                .put("supportsReasoningEffort", compatibility.supportsReasoningEffort())
-                .put("reasoningContentField", nullable(compatibility.reasoningContentField()))
-                .put("extraHeaders", headers.build())
-                .put("extraBodyParams", body.build())
-                .build();
-    }
-
-    /** Decodes provider compatibility settings. */
-    private static CompatibilityProfile compatibilityFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "compatibility");
-        Map<String, String> headers = new LinkedHashMap<>();
-        requireObject(object.get("extraHeaders"), "extraHeaders")
-                .fields()
-                .forEach((key, item) -> headers.put(key, requiredStringValue(item, "extraHeader value")));
-        Map<String, Object> body = new LinkedHashMap<>();
-        requireObject(object.get("extraBodyParams"), "extraBodyParams")
-                .fields()
-                .forEach((key, item) -> body.put(key, item == null ? null : item.toJava()));
-        return new CompatibilityProfile(
-                requiredBoolean(object, "useDeveloperRole"),
-                requiredBoolean(object, "supportsStreamUsage"),
-                requiredBoolean(object, "supportsReasoningEffort"),
-                nullableString(object, "reasoningContentField"),
-                headers,
-                body);
-    }
-
-    /** Encodes model capability flags, modalities, MIME allowlist, and attachment limits. */
-    private static JsonObject capabilitiesToJson(ModelCapabilities capabilities) {
-        Objects.requireNonNull(capabilities, "capabilities");
-        List<JsonValue> modalities = new ArrayList<>(capabilities.inputModalities().size());
-        for (MediaModality modality : capabilities.inputModalities()) {
-            modalities.add(new JsonString(modality.name()));
-        }
-        return JsonObject.builder()
-                .put("tools", capabilities.tools())
-                .put("nativeJsonSchema", capabilities.nativeJsonSchema())
-                .put("nativeJsonSchemaWithTools", capabilities.nativeJsonSchemaWithTools())
-                .put("namedToolChoice", capabilities.namedToolChoice())
-                .put("inputModalities", JsonArray.of(modalities))
-                .put("allowedMimeTypes", stringArray(capabilities.allowedMimeTypes()))
-                .put("attachmentLimits", attachmentLimitsToJson(capabilities.attachmentLimits()))
-                .build();
-    }
-
-    /** Decodes model capabilities. */
-    private static ModelCapabilities capabilitiesFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "capabilities");
-        Set<MediaModality> modalities = new LinkedHashSet<>();
-        for (JsonValue item : requireArray(object.get("inputModalities"), "inputModalities").values()) {
-            modalities.add(parseEnum(
-                    MediaModality.class, requiredStringValue(item, "modality"), "modality"));
-        }
-        return new ModelCapabilities(
-                requiredBoolean(object, "tools"),
-                requiredBoolean(object, "nativeJsonSchema"),
-                requiredBoolean(object, "nativeJsonSchemaWithTools"),
-                requiredBoolean(object, "namedToolChoice"),
-                modalities,
-                stringSetFromJson(requireArray(object.get("allowedMimeTypes"), "allowedMimeTypes")),
-                attachmentLimitsFromJson(object.get("attachmentLimits")));
-    }
-
-    /** Encodes attachment count and byte caps. */
-    private static JsonObject attachmentLimitsToJson(AttachmentLimits limits) {
-        Objects.requireNonNull(limits, "limits");
-        return JsonObject.builder()
-                .put("maxFileBytes", limits.maxFileBytes())
-                .put("maxRequestBytes", limits.maxRequestBytes())
-                .put("maxAttachmentsPerMessage", limits.maxAttachmentsPerMessage())
-                .put("maxAttachmentsPerRequest", limits.maxAttachmentsPerRequest())
-                .put("allowedMimeTypes", stringArray(limits.allowedMimeTypes()))
-                .build();
-    }
-
-    /** Decodes attachment count and byte caps. */
-    private static AttachmentLimits attachmentLimitsFromJson(JsonValue value) {
-        JsonObject object = requireObject(value, "attachmentLimits");
-        return new AttachmentLimits(
-                requiredLong(object, "maxFileBytes"),
-                requiredLong(object, "maxRequestBytes"),
-                requiredInt(object, "maxAttachmentsPerMessage"),
-                requiredInt(object, "maxAttachmentsPerRequest"),
-                stringSetFromJson(requireArray(object.get("allowedMimeTypes"), "allowedMimeTypes")));
-    }
-
-    /** Decodes pending queue entries while verifying every element is a {@link UserMessage}. */
-    private static List<UserMessage> userMessagesFromJson(
-            JsonArray array, AttachmentResolver resolver) {
-        List<UserMessage> messages = new ArrayList<>(array.values().size());
-        for (JsonValue value : array.values()) {
-            Message message = MessageCodec.fromJson(value, resolver);
-            if (!(message instanceof UserMessage user)) {
-                throw JaException.protocolError("Pending queue must contain only user messages");
-            }
-            messages.add(user);
-        }
-        return messages;
-    }
-
-    /** Converts a JSON-compatible Java object graph (used by {@code extraBodyParams}) into {@link JsonValue}. */
-    private static JsonValue toJsonValue(Object value) {
-        if (value == null) {
-            return JsonNull.INSTANCE;
-        }
-        if (value instanceof JsonValue jsonValue) {
-            return jsonValue;
-        }
-        if (value instanceof String string) {
-            return new JsonString(string);
-        }
-        if (value instanceof Boolean bool) {
-            return JsonBoolean.of(bool);
-        }
-        if (value instanceof BigDecimal decimal) {
-            return new JsonNumber(decimal);
-        }
-        if (value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte) {
-            return new JsonNumber(((Number) value).longValue());
-        }
-        if (value instanceof Number number) {
-            return new JsonNumber(new BigDecimal(number.toString()));
-        }
-        if (value instanceof Map<?, ?> map) {
-            JsonObject.Builder builder = JsonObject.builder();
-            map.forEach((key, item) -> builder.put(String.valueOf(key), toJsonValue(item)));
-            return builder.build();
-        }
-        if (value instanceof Collection<?> collection) {
-            List<JsonValue> items = new ArrayList<>(collection.size());
-            for (Object item : collection) {
-                items.add(toJsonValue(item));
-            }
-            return JsonArray.of(items);
-        }
-        throw JaException.protocolError(
-                "Unsupported extraBodyParams value type: " + value.getClass().getName());
-    }
-
-    /** Encodes a string collection into a deterministic JSON array. */
-    private static JsonArray stringArray(Collection<String> values) {
-        List<JsonValue> items = new ArrayList<>(values.size());
-        for (String value : values) {
-            items.add(new JsonString(value));
-        }
-        return JsonArray.of(items);
-    }
-
-    /** Decodes a JSON array of strings into an insertion-ordered set. */
-    private static Set<String> stringSetFromJson(JsonArray array) {
-        Set<String> result = new LinkedHashSet<>();
-        for (JsonValue item : array.values()) {
-            result.add(requiredStringValue(item, "string element"));
-        }
-        return result;
-    }
-
-    /** Parses an enum constant and translates invalid names into protocol errors. */
-    private static <E extends Enum<E>> E parseEnum(Class<E> type, String value, String label) {
-        try {
-            return Enum.valueOf(type, value);
-        } catch (IllegalArgumentException error) {
-            throw JaException.protocolError("Unknown " + label + ": " + value, error);
-        }
-    }
-
-    /** Returns whether a JSON field value is absent or explicitly null. */
-    private static boolean isAbsent(JsonValue value) {
-        return value == null || value instanceof JsonNull;
-    }
-
-    /** Converts a nullable string to JSON string or explicit JSON null. */
-    private static JsonValue nullable(String value) {
-        return MessageCodec.nullable(value);
-    }
-
-    /** Converts a nullable integer to JSON number or explicit JSON null. */
-    private static JsonValue nullableInt(Integer value) {
-        return value == null ? JsonNull.INSTANCE : new JsonNumber(value.longValue());
-    }
-
-    /** Converts a nullable finite double to JSON number or explicit JSON null. */
-    private static JsonValue nullableDouble(Double value) {
-        return value == null ? JsonNull.INSTANCE : new JsonNumber(BigDecimal.valueOf(value));
-    }
-
-    /** Converts a nullable long to JSON number or explicit JSON null. */
-    private static JsonValue nullableLong(Long value) {
-        return value == null ? JsonNull.INSTANCE : new JsonNumber(value);
-    }
-
-    /** Converts a nullable instant to ISO-8601 string or explicit JSON null. */
-    private static JsonValue nullableInstant(Instant value) {
-        return value == null ? JsonNull.INSTANCE : new JsonString(value.toString());
-    }
-
-    /** Converts a nullable duration to ISO-8601 string or explicit JSON null. */
-    private static JsonValue nullableDuration(Duration value) {
-        return value == null ? JsonNull.INSTANCE : new JsonString(value.toString());
-    }
-
-    /** Reads a required string field. */
-    private static String requiredString(JsonObject object, String name) {
-        return MessageCodec.requiredString(object, name);
-    }
-
-    /** Reads a required string value. */
-    private static String requiredStringValue(JsonValue value, String name) {
-        if (!(value instanceof JsonString string)) {
-            throw JaException.protocolError("Expected string field: " + name);
-        }
-        return string.value();
-    }
-
-    /** Reads a nullable string field rejecting unexpected JSON types. */
-    private static String nullableString(JsonObject object, String name) {
-        return MessageCodec.nullableString(object, name);
-    }
-
-    /** Reads a nullable instant field. */
-    private static Instant nullableInstant(JsonObject object, String name) {
-        String value = nullableString(object, name);
-        return value == null ? null : Instant.parse(value);
-    }
-
-    /** Reads a nullable duration field. */
-    private static Duration nullableDuration(JsonObject object, String name) {
-        String value = nullableString(object, name);
-        return value == null ? null : Duration.parse(value);
-    }
-
-    /** Reads an exact long field. */
-    private static long requiredLong(JsonObject object, String name) {
-        return MessageCodec.requiredLong(object, name);
-    }
-
-    /** Reads a nullable exact long field. */
-    private static Long nullableLong(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return isAbsent(value) ? null : requiredLong(object, name);
-    }
-
-    /** Reads an exact int field. */
-    private static int requiredInt(JsonObject object, String name) {
-        long value = requiredLong(object, name);
-        if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
-            throw JaException.protocolError("Numeric field is out of int range: " + name);
-        }
-        return (int) value;
-    }
-
-    /** Reads a nullable exact int field. */
-    private static Integer nullableInt(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return isAbsent(value) ? null : requiredInt(object, name);
-    }
-
-    /** Reads a required finite double field for context policy thresholds and utilization. */
-    private static double requiredDouble(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        if (!(value instanceof JsonNumber number)) {
-            throw JaException.protocolError("Expected numeric field: " + name);
-        }
-        double parsed = number.value().doubleValue();
-        if (!Double.isFinite(parsed)) {
-            throw JaException.protocolError("Numeric field must be finite: " + name);
-        }
-        return parsed;
-    }
-
-    /** Reads a nullable finite double field rejecting unexpected JSON types or non-finite values. */
-    private static Double nullableDouble(JsonObject object, String name) {
-        JsonValue value = object.get(name);
-        return isAbsent(value) ? null : requiredDouble(object, name);
-    }
-
-    /** Reads a required boolean field. */
-    private static boolean requiredBoolean(JsonObject object, String name) {
-        return MessageCodec.requiredBoolean(object, name);
-    }
-
-    /** Executes a decoder while preserving any existing {@link JaException} unchanged. */
-    private static <T> T decode(String label, Supplier<T> action) {
-        try {
-            return action.get();
-        } catch (JaException error) {
-            throw error;
-        } catch (RuntimeException error) {
-            throw JaException.protocolError("Invalid " + label, error);
-        }
-    }
-
-    /** Executes a strict decoder translating domain validation errors to protocol errors. */
-    private static <T> T decodeStrict(String label, Supplier<T> action) {
-        try {
-            return action.get();
-        } catch (RuntimeException error) {
-            throw protocolFailure("Invalid " + label, error);
-        }
-    }
-
-    /** Preserves protocol errors and translates domain validation failures at the persistence boundary. */
-    private static JaException protocolFailure(String message, RuntimeException error) {
-        if (error instanceof JaException jaException
-                && jaException.errorCode() == JaErrorCode.PROTOCOL_ERROR) {
-            return jaException;
-        }
-        return JaException.protocolError(message, error);
-    }
-
-    /** Reads a required object field. */
-    private static JsonObject requireObject(JsonValue value, String name) {
-        return MessageCodec.requireObject(value, name);
-    }
-
-    /** Reads a required array field. */
-    private static JsonArray requireArray(JsonValue value, String name) {
-        if (!(value instanceof JsonArray array)) {
-            throw JaException.protocolError("Expected array field: " + name);
-        }
-        return array;
+        return JaDomainJackson.fromJsonValue(value, JournalEventDraft.class);
     }
 }

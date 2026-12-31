@@ -691,4 +691,71 @@
         <Field name="exemptTools"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+
+    <!-- Immutable Java 21 domain records freeze every collection in their compact constructors. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.PendingQueues"/>
+        <Field name="followUp"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.PendingQueues"/>
+        <Field name="steering"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.RunCheckpoint"/>
+        <Field name="discoveredTools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.TurnSnapshot"/>
+        <Field name="deferredCandidateTools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.execution.TurnSnapshot"/>
+        <Field name="executableTools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.governance.LoopGuardPolicy"/>
+        <Field name="exemptTools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.profile.AccessScope"/>
+        <Field name="allowedIds"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.session.SessionSnapshot"/>
+        <Field name="metadata"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.subrun.SubRunPolicy"/>
+        <Field name="allowedTools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints"/>
+        <Field name="requiredTools"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.ApprovalConstraints"/>
+        <Field name="toolTimeouts"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.suspension.SuspensionBatch"/>
+        <Field name="items"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.agent.tool.ToolResult"/>
+        <Field name="content"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
 </FindBugsFilter>

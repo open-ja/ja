@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.store.memory;
 
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
@@ -12,6 +14,7 @@ import io.github.kongweiguang.ja.agent.store.JournalEvent;
 import io.github.kongweiguang.ja.agent.store.RunCommand;
 import io.github.kongweiguang.ja.agent.store.RunCommandKind;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
+import io.github.kongweiguang.ja.agent.store.codec.JaDomainJackson;
 import io.github.kongweiguang.ja.agent.store.codec.MessageCodec;
 import io.github.kongweiguang.ja.agent.store.codec.StoreRecordCodec;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
@@ -34,18 +37,14 @@ import java.util.Objects;
 import java.util.function.Function;
 
 /**
- * JSONL wire serializer for Ja 1.0 session log records.
- *
- * <p>Uses the framework-neutral {@link JsonCodec} port backed by Jackson so no Jackson types escape
- * into store logic, and delegates every domain payload encoding to {@link StoreRecordCodec}.
- *
- * <p>Low-level storage-kernel API shared across modules with {@code ja-store-local}; application
- * callers should interact with {@link io.github.kongweiguang.ja.agent.store.AgentStore} instead.
+ * JSONL wire serializer for Ja 1.0 session WAL records, encoding directly through
+ * {@link JaDomainJackson} without allocating intermediate {@link JsonObject} trees on the hot
+ * write path.
  *
  * @author kongweiguang
  */
 public final class SessionStoreJson {
-    private static final JsonCodec CODEC = new JacksonJsonCodec();
+    private static final JsonCodec CODEC = JacksonJsonCodec.shared();
 
     private SessionStoreJson() {
     }
@@ -65,7 +64,7 @@ public final class SessionStoreJson {
         return headerLine("session", snapshot);
     }
 
-    /** Builds a {@code snapshot} header mutation line (branch, metadata update, or archive). */
+    /** Builds a {@code snapshot} header mutation line. */
     public static String snapshotLine(SessionSnapshot snapshot) {
         return headerLine("snapshot", snapshot);
     }
@@ -73,12 +72,12 @@ public final class SessionStoreJson {
     /** Builds an {@code entries} batch line persisting seeded entries and optional attachment refs. */
     public static String entriesLine(
             SessionSnapshot snapshot, List<SessionEntry> entries, List<AttachmentRef> attachments) {
-        JsonObject.Builder b = JsonObject.builder()
-                .put("kind", "entries")
-                .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot));
-        putList(b, "entries", entries, StoreRecordCodec::sessionEntryToJson);
-        putList(b, "attachments", attachments, StoreRecordCodec::attachmentRefToJson);
-        return toJson(b.build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "entries");
+        node.set("snapshot", JaDomainJackson.valueToTree(snapshot));
+        putArrayIfNonEmpty(node, "entries", entries);
+        putAttachmentRefsIfNonEmpty(node, attachments);
+        return writeNode(node);
     }
 
     /** Builds an atomic {@code run-start} transaction line. */
@@ -91,48 +90,43 @@ public final class SessionStoreJson {
             StoredRun run,
             RunCheckpoint checkpoint,
             List<JournalEvent> journalEvents) {
-        JsonObject.Builder b = JsonObject.builder()
-                .put("kind", "run-start")
-                .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot))
-                .put("operationKey", operationKey)
-                .put("requestFingerprint", requestFingerprint)
-                .put("run", StoreRecordCodec.runToJson(run))
-                .put("checkpoint", StoreRecordCodec.runCheckpointToJson(checkpoint));
-        putList(b, "entries", entries, StoreRecordCodec::sessionEntryToJson);
-        putList(b, "attachments", attachments, StoreRecordCodec::attachmentRefToJson);
-        putList(b, "journalEvents", journalEvents, StoreRecordCodec::journalEventToJson);
-        return toJson(b.build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "run-start");
+        node.set("snapshot", JaDomainJackson.valueToTree(snapshot));
+        node.put("operationKey", operationKey);
+        node.put("requestFingerprint", requestFingerprint);
+        node.set("run", JaDomainJackson.valueToTree(run));
+        node.set("checkpoint", JaDomainJackson.valueToTree(checkpoint));
+        putArrayIfNonEmpty(node, "entries", entries);
+        putAttachmentRefsIfNonEmpty(node, attachments);
+        putArrayIfNonEmpty(node, "journalEvents", journalEvents);
+        return writeNode(node);
     }
 
     /** Builds a {@code run-lease} line persisting claim or legacy full-run renew updates. */
     public static String runLeaseLine(String kind, StoredRun run) {
-        return toJson(JsonObject.builder()
-                .put("kind", kind)
-                .put("run", StoreRecordCodec.runToJson(run))
-                .build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", kind);
+        node.set("run", JaDomainJackson.valueToTree(run));
+        return writeNode(node);
     }
 
-    /**
-     * Builds a compact {@code run-renew} line carrying only the run identifier, updated lease
-     * fence, and timestamp so heartbeats do not re-encode the immutable {@code RunProfileSnapshot}.
-     */
+    /** Builds a compact {@code run-renew} line omitting the immutable {@code RunProfileSnapshot}. */
     public static String runRenewLine(StoredRun run) {
         Objects.requireNonNull(run, "run");
-        return toJson(JsonObject.builder()
-                .put("kind", "run-renew")
-                .put("runId", run.runId())
-                .put("fence", run.fence() == null
-                        ? JsonNull.INSTANCE
-                        : StoreRecordCodec.executionFenceToJson(run.fence()))
-                .put("updatedAt", run.updatedAt().toString())
-                .build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "run-renew");
+        node.put("runId", run.runId());
+        if (run.fence() == null) {
+            node.putNull("fence");
+        } else {
+            node.set("fence", JaDomainJackson.valueToTree(run.fence()));
+        }
+        node.put("updatedAt", run.updatedAt().toString());
+        return writeNode(node);
     }
 
-    /**
-     * Builds an atomic {@code run-commit} line capturing the exact delta of any {@code RunCommit},
-     * optionally embedding consumed durable command identifiers in the same JSONL record so
-     * truncated-tail recovery can never split a commit from its command consumption.
-     */
+    /** Builds an atomic {@code run-commit} line capturing any {@code RunCommit} delta. */
     public static String runCommitLine(
             SessionSnapshot snapshot,
             List<SessionEntry> entries,
@@ -147,26 +141,31 @@ public final class SessionStoreJson {
             String resolutionFingerprint,
             List<String> consumedCommandIds,
             Instant consumedAt) {
-        JsonObject.Builder b = JsonObject.builder()
-                .put("kind", "run-commit")
-                .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot))
-                .put("run", StoreRecordCodec.runToJson(run))
-                .put("clearCheckpoint", clearCheckpoint);
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "run-commit");
+        node.set("snapshot", JaDomainJackson.valueToTree(snapshot));
+        node.set("run", JaDomainJackson.valueToTree(run));
+        node.put("clearCheckpoint", clearCheckpoint);
         if (checkpoint != null) {
-            b.put("checkpoint", StoreRecordCodec.runCheckpointToJson(checkpoint));
+            node.set("checkpoint", JaDomainJackson.valueToTree(checkpoint));
         }
-        putIfPresent(b, "resolutionOperationKey", resolutionOperationKey);
-        putIfPresent(b, "resolutionFingerprint", resolutionFingerprint);
+        if (resolutionOperationKey != null) {
+            node.put("resolutionOperationKey", resolutionOperationKey);
+        }
+        if (resolutionFingerprint != null) {
+            node.put("resolutionFingerprint", resolutionFingerprint);
+        }
         if (consumedCommandIds != null && !consumedCommandIds.isEmpty()) {
-            putList(b, "consumedCommandIds", consumedCommandIds, JsonString::new);
-            b.put("consumedAtMs", Objects.requireNonNull(consumedAt, "consumedAt").toEpochMilli());
+            ArrayNode ids = node.putArray("consumedCommandIds");
+            consumedCommandIds.forEach(ids::add);
+            node.put("consumedAtMs", Objects.requireNonNull(consumedAt, "consumedAt").toEpochMilli());
         }
-        putList(b, "entries", entries, StoreRecordCodec::sessionEntryToJson);
-        putList(b, "attachments", attachments, StoreRecordCodec::attachmentRefToJson);
-        putList(b, "intents", intents, StoreRecordCodec::toolIntentToJson);
-        putList(b, "suspensions", suspensions, StoreRecordCodec::suspensionBatchToJson);
-        putList(b, "journalEvents", journalEvents, StoreRecordCodec::journalEventToJson);
-        return toJson(b.build());
+        putArrayIfNonEmpty(node, "entries", entries);
+        putAttachmentRefsIfNonEmpty(node, attachments);
+        putArrayIfNonEmpty(node, "intents", intents);
+        putArrayIfNonEmpty(node, "suspensions", suspensions);
+        putArrayIfNonEmpty(node, "journalEvents", journalEvents);
+        return writeNode(node);
     }
 
     /** Builds a {@code suspension-submit} line persisting the updated suspension batch. */
@@ -179,55 +178,56 @@ public final class SessionStoreJson {
         return suspensionLine("suspension-cancel", batch);
     }
 
-    /** Builds an atomic {@code run-cancel} line persisting cancellation intent, state, and closed suspensions. */
+    /** Builds an atomic {@code run-cancel} line persisting cancellation intent and closed suspensions. */
     public static String runCancelLine(
             SessionSnapshot snapshot,
             StoredRun run,
             boolean clearCheckpoint,
             List<SuspensionBatch> suspensions,
             List<JournalEvent> journalEvents) {
-        JsonObject.Builder b = JsonObject.builder()
-                .put("kind", "run-cancel")
-                .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot))
-                .put("run", StoreRecordCodec.runToJson(run))
-                .put("clearCheckpoint", clearCheckpoint);
-        putList(b, "suspensions", suspensions, StoreRecordCodec::suspensionBatchToJson);
-        putList(b, "journalEvents", journalEvents, StoreRecordCodec::journalEventToJson);
-        return toJson(b.build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "run-cancel");
+        node.set("snapshot", JaDomainJackson.valueToTree(snapshot));
+        node.set("run", JaDomainJackson.valueToTree(run));
+        node.put("clearCheckpoint", clearCheckpoint);
+        putArrayIfNonEmpty(node, "suspensions", suspensions);
+        putArrayIfNonEmpty(node, "journalEvents", journalEvents);
+        return writeNode(node);
     }
 
     /** Builds a {@code run-command} line persisting a newly enqueued durable command. */
     public static String runCommandLine(RunCommand command) {
-        JsonObject.Builder b = JsonObject.builder()
-                .put("kind", "run-command")
-                .put("commandId", command.commandId())
-                .put("runKey", StoreRecordCodec.runKeyToJson(command.runKey()))
-                .put("commandKind", command.kind().name())
-                .put("operationKey", command.operationKey())
-                .put("createdAtMs", command.createdAt().toEpochMilli());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "run-command");
+        node.put("commandId", command.commandId());
+        node.set("runKey", JaDomainJackson.valueToTree(command.runKey()));
+        node.put("commandKind", command.kind().name());
+        node.put("operationKey", command.operationKey());
+        node.put("createdAtMs", command.createdAt().toEpochMilli());
         if (command.payload() != null) {
-            b.put("payload", MessageCodec.toJson(command.payload()));
+            node.set("payload", JaDomainJackson.valueToTree(command.payload()));
         }
-        putIfPresent(b, "actor", command.actor());
-        putIfPresent(b, "reason", command.reason());
+        if (command.actor() != null) {
+            node.put("actor", command.actor());
+        }
+        if (command.reason() != null) {
+            node.put("reason", command.reason());
+        }
         if (command.consumedAt() != null) {
-            b.put("consumedAtMs", command.consumedAt().toEpochMilli());
+            node.put("consumedAtMs", command.consumedAt().toEpochMilli());
         }
-        return toJson(b.build());
+        return writeNode(node);
     }
 
     /** Builds a {@code run-command-consumed} line marking commands consumed under a fence. */
     public static String runCommandsConsumedLine(String runId, List<String> commandIds, Instant consumedAt) {
-        JsonObject.Builder b = JsonObject.builder()
-                .put("kind", "run-command-consumed")
-                .put("runId", runId)
-                .put("consumedAtMs", consumedAt.toEpochMilli());
-        if (commandIds.isEmpty()) {
-            b.put("commandIds", JsonArray.of(List.of()));
-        } else {
-            putList(b, "commandIds", commandIds, JsonString::new);
-        }
-        return toJson(b.build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "run-command-consumed");
+        node.put("runId", runId);
+        node.put("consumedAtMs", consumedAt.toEpochMilli());
+        ArrayNode ids = node.putArray("commandIds");
+        commandIds.forEach(ids::add);
+        return writeNode(node);
     }
 
     /** Decodes a {@link RunCommand} from a {@code run-command} JSONL record. */
@@ -256,7 +256,7 @@ public final class SessionStoreJson {
                 consumedAtMs == null ? null : Instant.ofEpochMilli(consumedAtMs));
     }
 
-    /** Decodes a required {@code commandIds} string array from a consumed-command log line. */
+    /** Decodes a required string array from a JSONL record. */
     public static List<String> requiredStringList(JsonObject object, String name) {
         if (!(object.get(name) instanceof JsonArray array)) {
             throw JaException.protocolError("Expected array field: " + name);
@@ -347,13 +347,7 @@ public final class SessionStoreJson {
         return optionalList(object, "journalEvents", StoreRecordCodec::journalEventFromJson);
     }
 
-    /**
-     * Replays a sequence of validated JSONL lines into a fresh {@link SessionState}.
-     *
-     * <p>Backends with clean transactional WAL storage (such as JDBC) call this directly; backends
-     * supporting truncated-tail recovery (such as JSONL) parse each line first and pass parsed
-     * objects to {@link #replayLine(SessionState, JsonObject, String, Clock)}.
-     */
+    /** Replays a sequence of validated JSONL lines directly through Jackson into a fresh {@link SessionState}. */
     public static SessionState replayLines(List<String> lines, String source, Clock clock) {
         Objects.requireNonNull(lines, "lines");
         Objects.requireNonNull(source, "source");
@@ -368,10 +362,7 @@ public final class SessionStoreJson {
         return state;
     }
 
-    /**
-     * Replays one already-parsed JSONL record into {@code state}, creating the aggregate on the
-     * initial {@code session} header record.
-     */
+    /** Replays one already-parsed JSONL record into {@code state}. */
     public static SessionState replayLine(
             SessionState state, JsonObject object, String source, Clock clock) {
         Objects.requireNonNull(object, "object");
@@ -477,36 +468,52 @@ public final class SessionStoreJson {
     }
 
     private static String headerLine(String kind, SessionSnapshot snapshot) {
-        return toJson(JsonObject.builder()
-                .put("kind", kind)
-                .put("snapshot", StoreRecordCodec.sessionSnapshotToJson(snapshot))
-                .build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", kind);
+        node.set("snapshot", JaDomainJackson.valueToTree(snapshot));
+        return writeNode(node);
     }
 
     private static String suspensionLine(String kind, SuspensionBatch batch) {
-        return toJson(JsonObject.builder()
-                .put("kind", kind)
-                .put("suspension", StoreRecordCodec.suspensionBatchToJson(batch))
-                .build());
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", kind);
+        node.set("suspension", JaDomainJackson.valueToTree(batch));
+        return writeNode(node);
     }
 
-    private static void putIfPresent(JsonObject.Builder builder, String field, String value) {
-        if (value != null) {
-            builder.put(field, value);
-        }
-    }
-
-    /** Appends an encoded JSON array only when {@code items} is non-empty to keep records compact. */
-    private static <T> void putList(
-            JsonObject.Builder builder, String field, List<T> items, Function<T, JsonValue> encoder) {
+    private static void putArrayIfNonEmpty(ObjectNode node, String field, List<?> items) {
         if (items == null || items.isEmpty()) {
             return;
         }
-        List<JsonValue> encoded = new ArrayList<>(items.size());
-        for (T item : items) {
-            encoded.add(encoder.apply(item));
+        ArrayNode array = node.putArray(field);
+        for (Object item : items) {
+            array.add(JaDomainJackson.valueToTree(item));
         }
-        builder.put(field, JsonArray.of(encoded));
+    }
+
+    private static void putAttachmentRefsIfNonEmpty(ObjectNode node, List<AttachmentRef> refs) {
+        if (refs == null || refs.isEmpty()) {
+            return;
+        }
+        ArrayNode array = node.putArray("attachments");
+        for (AttachmentRef ref : refs) {
+            ObjectNode refNode = array.addObject();
+            refNode.put("type", "attachment");
+            refNode.put("attachmentId", ref.attachmentId());
+            refNode.put("modality", ref.modality().name());
+            refNode.put("mimeType", ref.mimeType());
+            if (ref.fileName() == null) {
+                refNode.putNull("fileName");
+            } else {
+                refNode.put("fileName", ref.fileName());
+            }
+            refNode.put("sizeBytes", ref.sizeBytes());
+            refNode.put("sha256", ref.sha256());
+        }
+    }
+
+    private static String writeNode(ObjectNode node) {
+        return JaDomainJackson.toJsonString(node);
     }
 
     private static <T> List<T> optionalList(
