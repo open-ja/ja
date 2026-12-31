@@ -15,17 +15,19 @@ import io.github.kongweiguang.ja.ai.stream.SequencedEvent;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Framework-neutral dual-cursor streaming delivery engine shared by Spring Boot, Solon, and
@@ -69,23 +71,12 @@ public final class EventDelivery implements AutoCloseable {
     private final long streamEpoch;
     private final JournalCatchUpCoordinator catchUpCoordinator;
     private final AtomicInteger activeSubscriptions = new AtomicInteger();
-    private final Object liveSequenceLock = new Object();
-    private final Object[] livePublishStripes = createLockStripes(LIVE_PUBLISH_STRIPES);
-    private long evictedSequenceHighWater;
-    private final LinkedHashMap<RunKey, AtomicLong> liveSequencesByRunKey =
-            new LinkedHashMap<>(256, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<RunKey, AtomicLong> eldest) {
-                    if (size() > MAX_TRACKED_LIVE_SEQUENCES) {
-                        long evicted = eldest.getValue().get();
-                        if (evicted > evictedSequenceHighWater) {
-                            evictedSequenceHighWater = evicted;
-                        }
-                        return true;
-                    }
-                    return false;
-                }
-            };
+    // ReentrantLock avoids Java 21 virtual-thread carrier pinning when liveChannel.publish blocks on I/O.
+    private final ReentrantLock[] livePublishStripes = createLockStripes(LIVE_PUBLISH_STRIPES);
+    private final AtomicLong evictedSequenceHighWater = new AtomicLong();
+    private final ConcurrentHashMap<RunKey, AtomicLong> liveSequencesByRunKey =
+            new ConcurrentHashMap<>(256);
+    private final AtomicBoolean evictionActive = new AtomicBoolean();
 
     /** Creates a delivery engine using default options and a positive wall-clock stream epoch. */
     public EventDelivery(
@@ -152,17 +143,29 @@ public final class EventDelivery implements AutoCloseable {
     /**
      * Returns the next strictly monotonic live sequence for {@code runKey}, preserving the evicted
      * high-water mark so hot-swapped runtimes never reset sequences behind reconnecting cursors.
+     *
+     * <p>Per-key {@link ConcurrentHashMap#compute} eliminates the JVM-wide lock while keeping
+     * increment, release, and bounded eviction strictly atomic for each {@link RunKey}.
      */
     public long nextLiveSequence(RunKey runKey) {
         Objects.requireNonNull(runKey, "runKey");
-        synchronized (liveSequenceLock) {
-            AtomicLong counter = liveSequencesByRunKey.get(runKey);
-            if (counter == null) {
-                counter = new AtomicLong(evictedSequenceHighWater);
-                liveSequencesByRunKey.put(runKey, counter);
+        long[] next = {0L};
+        boolean[] inserted = {false};
+        liveSequencesByRunKey.compute(runKey, (ignored, existing) -> {
+            AtomicLong counter;
+            if (existing != null) {
+                counter = existing;
+            } else {
+                counter = new AtomicLong(evictedSequenceHighWater.get());
+                inserted[0] = true;
             }
-            return counter.incrementAndGet();
+            next[0] = counter.incrementAndGet();
+            return counter;
+        });
+        if (inserted[0] && liveSequencesByRunKey.size() > MAX_TRACKED_LIVE_SEQUENCES) {
+            evictExcessSequences(runKey);
         }
+        return next[0];
     }
 
     /** Releases a per-run sequence counter while keeping the evicted high-water mark monotonic. */
@@ -170,29 +173,26 @@ public final class EventDelivery implements AutoCloseable {
         if (runKey == null) {
             return;
         }
-        synchronized (liveSequenceLock) {
-            AtomicLong removed = liveSequencesByRunKey.remove(runKey);
-            if (removed != null) {
-                long seq = removed.get();
-                if (seq > evictedSequenceHighWater) {
-                    evictedSequenceHighWater = seq;
-                }
-            }
-        }
+        evictSequence(runKey);
     }
 
     /**
      * Allocates the next monotonic live sequence and publishes {@code event} atomically under a
-     * per-run stripe so concurrent publishers never reorder frames on the same stream epoch.
+     * per-run {@link ReentrantLock} stripe so concurrent publishers never reorder frames on the
+     * same stream epoch without pinning virtual-thread carriers on blocking channel I/O.
      */
     public long publishLive(RunKey runKey, Long journalCursor, AgentEvent event) {
         Objects.requireNonNull(runKey, "runKey");
         Objects.requireNonNull(event, "event");
-        synchronized (livePublishStripe(runKey)) {
+        ReentrantLock stripe = livePublishStripe(runKey);
+        stripe.lock();
+        try {
             long sequence = nextLiveSequence(runKey);
             liveChannel.publish(
                     runKey, new LiveRunEvent(runKey, streamEpoch, sequence, journalCursor, event));
             return sequence;
+        } finally {
+            stripe.unlock();
         }
     }
 
@@ -266,29 +266,60 @@ public final class EventDelivery implements AutoCloseable {
     /** Shuts down the shared {@link JournalCatchUpCoordinator} scheduler cleanly. */
     @Override
     public void close() {
-        synchronized (liveSequenceLock) {
-            for (AtomicLong counter : liveSequencesByRunKey.values()) {
-                long seq = counter.get();
-                if (seq > evictedSequenceHighWater) {
-                    evictedSequenceHighWater = seq;
-                }
-            }
-            liveSequencesByRunKey.clear();
+        // Release per key instead of clear() so concurrent nextLiveSequence calls preserve monotonicity.
+        for (RunKey key : liveSequencesByRunKey.keySet()) {
+            evictSequence(key);
         }
         catchUpCoordinator.close();
     }
 
+    /** Atomically raises the evicted high-water mark and removes {@code key} under its bin lock. */
+    private boolean evictSequence(RunKey key) {
+        boolean[] removed = {false};
+        liveSequencesByRunKey.computeIfPresent(key, (ignored, counter) -> {
+            evictedSequenceHighWater.accumulateAndGet(counter.get(), Math::max);
+            removed[0] = true;
+            return null;
+        });
+        return removed[0];
+    }
+
+    /** Trims tracked sequence counters back to {@link #MAX_TRACKED_LIVE_SEQUENCES} without blocking other keys. */
+    private void evictExcessSequences(RunKey keepKey) {
+        if (!evictionActive.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            int excess = liveSequencesByRunKey.size() - MAX_TRACKED_LIVE_SEQUENCES;
+            if (excess <= 0) {
+                return;
+            }
+            Iterator<RunKey> iterator = liveSequencesByRunKey.keySet().iterator();
+            while (excess > 0 && iterator.hasNext()) {
+                RunKey candidate = iterator.next();
+                if (candidate.equals(keepKey)) {
+                    continue;
+                }
+                if (evictSequence(candidate)) {
+                    excess--;
+                }
+            }
+        } finally {
+            evictionActive.set(false);
+        }
+    }
+
     /** Allocates a fixed array of per-run lock stripes to serialize live publication. */
-    private static Object[] createLockStripes(int count) {
-        Object[] stripes = new Object[count];
+    private static ReentrantLock[] createLockStripes(int count) {
+        ReentrantLock[] stripes = new ReentrantLock[count];
         for (int i = 0; i < count; i++) {
-            stripes[i] = new Object();
+            stripes[i] = new ReentrantLock();
         }
         return stripes;
     }
 
     /** Maps a run key deterministically onto one delivery-owned live-publish lock stripe. */
-    private Object livePublishStripe(RunKey runKey) {
+    private ReentrantLock livePublishStripe(RunKey runKey) {
         return livePublishStripes[(runKey.hashCode() & 0x7fffffff) % livePublishStripes.length];
     }
 

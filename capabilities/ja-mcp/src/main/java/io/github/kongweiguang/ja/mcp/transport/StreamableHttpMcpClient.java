@@ -127,7 +127,7 @@ public final class StreamableHttpMcpClient
 
     /** Creates a client with an owned OkHttp transport and the default Jackson codec. */
     public StreamableHttpMcpClient(McpServerConfig config) {
-        this(config, new JacksonJsonCodec());
+        this(config, JacksonJsonCodec.shared());
     }
 
     /** Creates a client with an owned OkHttp transport and a caller-supplied codec. */
@@ -153,7 +153,7 @@ public final class StreamableHttpMcpClient
             McpServerConfig config,
             McpCredentialResolver credentialResolver,
             ExecutionTraceBridge traceBridge) {
-        this(config, new JacksonJsonCodec(), credentialResolver, traceBridge);
+        this(config, JacksonJsonCodec.shared(), credentialResolver, traceBridge);
     }
 
     /** Creates a client with an owned transport, explicit codec, credential resolver, and trace bridge. */
@@ -173,7 +173,7 @@ public final class StreamableHttpMcpClient
 
     /** Creates a client with an injected transport and the default Jackson codec. */
     public StreamableHttpMcpClient(McpServerConfig config, HttpTransport transport) {
-        this(config, transport, new JacksonJsonCodec(), false, McpCredentialResolver.empty(),
+        this(config, transport, JacksonJsonCodec.shared(), false, McpCredentialResolver.empty(),
                 ExecutionTraceBridge.noop());
     }
 
@@ -274,8 +274,8 @@ public final class StreamableHttpMcpClient
             Duration sessionTtl) {
         this(
                 config,
-                defaultTransport(config, new JacksonJsonCodec(), endpointPolicy),
-                new JacksonJsonCodec(),
+                defaultTransport(config, JacksonJsonCodec.shared(), endpointPolicy),
+                JacksonJsonCodec.shared(),
                 true,
                 credentialResolver,
                 traceBridge,

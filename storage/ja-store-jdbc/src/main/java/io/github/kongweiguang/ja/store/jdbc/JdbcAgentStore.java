@@ -59,6 +59,8 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -91,8 +93,20 @@ public final class JdbcAgentStore implements AgentStore {
             .comparing(SessionKey::tenantId)
             .thenComparing(SessionKey::userId)
             .thenComparing(SessionKey::sessionId);
+    private static final String SELECT_SESSION_EXISTS =
+            "SELECT session_id FROM ja_session "
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
+    private static final String SELECT_SESSION_EXISTS_FOR_UPDATE =
+            SELECT_SESSION_EXISTS + " FOR UPDATE";
+    private static final String SELECT_RUN_RENEW_SNAPSHOT =
+            "SELECT run_state, owner_id, generation, lease_until_ms, cancellation_json "
+                    + "FROM ja_run "
+                    + "WHERE tenant_id = ? AND user_id = ? AND session_id = ? AND run_id = ?";
+    private static final String SELECT_RUN_RENEW_SNAPSHOT_FOR_UPDATE =
+            SELECT_RUN_RENEW_SNAPSHOT + " FOR UPDATE";
 
     private final DataSource dataSource;
+    private final JdbcCodec codec;
     private final Clock clock;
     private final AttachmentBlobStore blobStore;
     private final JdbcSessionDao sessionDao;
@@ -154,18 +168,18 @@ public final class JdbcAgentStore implements AgentStore {
             Clock clock,
             AttachmentBlobStore blobStore) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
-        JdbcCodec codec = new JdbcCodec(Objects.requireNonNull(jsonCodec, "jsonCodec"));
+        this.codec = new JdbcCodec(Objects.requireNonNull(jsonCodec, "jsonCodec"));
         this.clock = Objects.requireNonNull(clock, "clock");
         this.blobStore = Objects.requireNonNull(blobStore, "blobStore");
-        this.sessionDao = new JdbcSessionDao(codec);
-        this.entryDao = new JdbcEntryDao(codec);
+        this.sessionDao = new JdbcSessionDao(this.codec);
+        this.entryDao = new JdbcEntryDao(this.codec);
         this.attachmentDao = new JdbcAttachmentDao(this.blobStore);
-        this.runDao = new JdbcRunDao(codec);
-        this.checkpointDao = new JdbcCheckpointDao(codec);
-        this.intentDao = new JdbcToolIntentDao(codec);
-        this.suspensionDao = new JdbcSuspensionDao(codec);
-        this.journalDao = new JdbcJournalDao(codec);
-        this.commandDao = new JdbcRunCommandDao(codec);
+        this.runDao = new JdbcRunDao(this.codec);
+        this.checkpointDao = new JdbcCheckpointDao(this.codec);
+        this.intentDao = new JdbcToolIntentDao(this.codec);
+        this.suspensionDao = new JdbcSuspensionDao(this.codec);
+        this.journalDao = new JdbcJournalDao(this.codec);
+        this.commandDao = new JdbcRunCommandDao(this.codec);
         this.maintenanceDao = new JdbcMaintenanceDao(sessionDao);
         this.commitExecutor = new JdbcRunCommitExecutor(
                 sessionDao,
@@ -451,6 +465,10 @@ public final class JdbcAgentStore implements AgentStore {
      * Renews an active execution lease only when {@code fence} matches owner and generation,
      * still extending the lease when cancellation has been requested so the owner finishes cleanup
      * safely without losing exclusive ownership.
+     *
+     * <p>Reads only the minimal lifecycle, fence, and cancellation columns instead of hydrating a
+     * full {@link StoredRun}, avoiding {@code profile_json}, {@code accounting_json}, and
+     * {@code terminal_result_json} CLOB reads and JSON decoding on every heartbeat.
      */
     @Override
     public RenewResult renew(RunKey runKey, ExecutionFence fence, Instant newLeaseUntil) {
@@ -459,23 +477,74 @@ public final class JdbcAgentStore implements AgentStore {
         Objects.requireNonNull(newLeaseUntil, "newLeaseUntil");
         return JdbcTransactions.execute(dataSource, "renew run lease", connection -> {
             boolean forUpdate = supportsForUpdate(connection);
-            if (sessionDao.lock(connection, runKey.sessionKey(), forUpdate).isEmpty()) {
+            if (!lockSessionExists(connection, runKey.sessionKey(), forUpdate)) {
                 return RenewResult.fenceLost();
             }
-            Optional<JdbcRunDao.RunRecord> maybeRecord = runDao.lockRun(connection, runKey, forUpdate);
-            if (maybeRecord.isEmpty()) {
-                return RenewResult.fenceLost();
-            }
-            Instant now = JdbcTransactions.nowMillis(clock);
-            RenewResult evaluation = RunTransitionRules.evaluateRenew(
-                    maybeRecord.get().run(), fence, now, newLeaseUntil);
-            if (!evaluation.isOwned()) {
-                return evaluation;
+            Instant now;
+            RenewResult evaluation;
+            String sql = forUpdate
+                    ? SELECT_RUN_RENEW_SNAPSHOT_FOR_UPDATE
+                    : SELECT_RUN_RENEW_SNAPSHOT;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                JdbcValues.bindRunKey(statement, 1, runKey);
+                try (ResultSet rows = statement.executeQuery()) {
+                    if (!rows.next()) {
+                        return RenewResult.fenceLost();
+                    }
+                    RunState state = RunState.valueOf(rows.getString("run_state"));
+                    String ownerId = rows.getString("owner_id");
+                    long rawGeneration = rows.getLong("generation");
+                    Instant leaseUntil = JdbcValues.getNullableInstantMs(rows, "lease_until_ms");
+                    ExecutionFence persisted = ownerId != null && leaseUntil != null
+                            ? new ExecutionFence(ownerId, rawGeneration, leaseUntil)
+                            : null;
+                    now = JdbcTransactions.nowMillis(clock);
+                    // Mirrors RunTransitionRules.evaluateRenew without constructing a full StoredRun.
+                    if (state.isTerminal()
+                            || persisted == null
+                            || !persisted.matches(fence.ownerId(), fence.generation())
+                            || persisted.isExpiredAt(now)) {
+                        return RenewResult.fenceLost();
+                    }
+                    ExecutionFence renewed = new ExecutionFence(
+                            persisted.ownerId(),
+                            persisted.generation(),
+                            newLeaseUntil.truncatedTo(ChronoUnit.MILLIS));
+                    String cancellationJson = JdbcValues.readLargeText(rows, "cancellation_json");
+                    CancellationIntent cancellation = cancellationJson == null
+                            ? null
+                            : codec.decodeCancellationIntent(cancellationJson);
+                    boolean cancelRequested =
+                            cancellation != null || state == RunState.CANCEL_REQUESTED;
+                    if (cancelRequested && cancellation == null) {
+                        throw JaException.protocolError(
+                                "Run '" + runKey.runId()
+                                        + "' is in CANCEL_REQUESTED state without a durable CancellationIntent");
+                    }
+                    evaluation = cancelRequested
+                            ? RenewResult.cancelRequested(renewed, cancellation)
+                            : RenewResult.renewed(renewed);
+                }
             }
             boolean extended = runDao.renew(
                     connection, runKey, fence, evaluation.fence().leaseUntil(), now);
             return extended ? evaluation : RenewResult.fenceLost();
         });
+    }
+
+    /**
+     * Checks session presence and acquires the leading {@code ja_session} row lock without
+     * fetching or JSON-decoding {@code metadata_json}.
+     */
+    private boolean lockSessionExists(
+            Connection connection, SessionKey sessionKey, boolean forUpdate) throws SQLException {
+        String sql = forUpdate ? SELECT_SESSION_EXISTS_FOR_UPDATE : SELECT_SESSION_EXISTS;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            JdbcValues.bindSessionKey(statement, 1, sessionKey);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
     }
 
     /**

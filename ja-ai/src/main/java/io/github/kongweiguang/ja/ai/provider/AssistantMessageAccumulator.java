@@ -36,6 +36,7 @@ public final class AssistantMessageAccumulator {
     private final DefaultEventStream<AssistantMessageEvent, AssistantMessage> stream;
     private final ModelEventSink sink;
     private final List<ContentBlock> content = new ArrayList<>();
+    private final List<TextBuffer> textBuffers = new ArrayList<>();
     private final Instant timestamp = Instant.now();
     private final long startedNanos = System.nanoTime();
 
@@ -79,24 +80,27 @@ public final class AssistantMessageAccumulator {
     /** Starts a text block and returns its stable content index. */
     public synchronized int beginText() {
         visibleOutput = true;
-        content.add(TextContent.of(""));
+        TextContent initial = TextContent.of("");
+        content.add(initial);
+        textBuffers.add(new TextBuffer(false, null, false, initial));
         int index = content.size() - 1;
         emit(new AssistantMessageEvent.TextStart(index, snapshot(false)));
         return index;
     }
 
-    /** Appends text to an existing block and emits its immutable partial snapshot. */
+    /** Appends text to an existing block in O(1) amortized time and emits its immutable partial snapshot. */
     public synchronized void appendText(int index, String delta) {
         Objects.requireNonNull(delta, "delta");
-        TextContent block = block(index, TextContent.class);
-        content.set(index, new TextContent(block.text() + delta, block.textSignature()));
+        textBuffer(index, false).append(delta);
         visibleOutput = true;
         emit(new AssistantMessageEvent.TextDelta(index, delta, snapshot(false)));
     }
 
-    /** Emits the authoritative end of a text block. */
+    /** Emits the authoritative end of a text block, reusing the cached block when unchanged. */
     public synchronized void endText(int index) {
-        TextContent block = block(index, TextContent.class);
+        TextBuffer buffer = textBuffer(index, false);
+        TextContent block = (TextContent) buffer.materialize();
+        content.set(index, block);
         emit(new AssistantMessageEvent.TextEnd(index, block.text(), snapshot(false)));
     }
 
@@ -108,31 +112,32 @@ public final class AssistantMessageAccumulator {
     /** Starts a reasoning block with an optional opaque signature and redaction marker. */
     public synchronized int beginThinking(String signature, boolean redacted) {
         visibleOutput = true;
-        content.add(new ThinkingContent("", signature, redacted));
+        ThinkingContent initial = new ThinkingContent("", signature, redacted);
+        content.add(initial);
+        textBuffers.add(new TextBuffer(true, signature, redacted, initial));
         int index = content.size() - 1;
         emit(new AssistantMessageEvent.ThinkingStart(index, snapshot(false)));
         return index;
     }
 
-    /** Appends reasoning text while preserving signature and redaction metadata. */
+    /** Appends reasoning text in O(1) amortized time while preserving signature and redaction metadata. */
     public synchronized void appendThinking(int index, String delta) {
         Objects.requireNonNull(delta, "delta");
-        ThinkingContent block = block(index, ThinkingContent.class);
-        content.set(index, new ThinkingContent(
-                block.thinking() + delta, block.thinkingSignature(), block.redacted()));
+        textBuffer(index, true).append(delta);
         visibleOutput = true;
         emit(new AssistantMessageEvent.ThinkingDelta(index, delta, snapshot(false)));
     }
 
     /** Updates opaque reasoning replay metadata without inventing a user-visible text delta. */
     public synchronized void updateThinkingSignature(int index, String signature) {
-        ThinkingContent block = block(index, ThinkingContent.class);
-        content.set(index, new ThinkingContent(block.thinking(), signature, block.redacted()));
+        textBuffer(index, true).updateSignature(signature);
     }
 
-    /** Emits the authoritative end of a reasoning block. */
+    /** Emits the authoritative end of a reasoning block, reusing the cached block when unchanged. */
     public synchronized void endThinking(int index) {
-        ThinkingContent block = block(index, ThinkingContent.class);
+        TextBuffer buffer = textBuffer(index, true);
+        ThinkingContent block = (ThinkingContent) buffer.materialize();
+        content.set(index, block);
         emit(new AssistantMessageEvent.ThinkingEnd(index, block.thinking(), snapshot(false)));
     }
 
@@ -160,6 +165,7 @@ public final class AssistantMessageAccumulator {
                 internalId,
                 internalName,
                 io.github.kongweiguang.ja.ai.json.JsonObject.empty()));
+        textBuffers.add(null);
         int index = content.size() - 1;
         // P1-05C: Never emit placeholder sentinels in the event — pass empty strings for
         // unresolved identity fields so no subscriber can observe the internal sentinels.
@@ -371,18 +377,30 @@ public final class AssistantMessageAccumulator {
      * produced the snapshot.
      */
     private AssistantMessage snapshot(boolean terminal) {
-        List<ContentBlock> safeContent = new ArrayList<>(content.size());
-        for (ContentBlock block : content) {
-            if (block instanceof ToolCall call
-                    && (PENDING_TOOL_CALL_ID.equals(call.id())
-                            || PENDING_TOOL_CALL_NAME.equals(call.name()))) {
-                // Drop any tool call whose identity was never authentically resolved.
-                continue;
+        boolean hasPendingToolCall = false;
+        for (int i = 0, size = content.size(); i < size; i++) {
+            ContentBlock block = materializeBlock(i);
+            if (isPendingToolCall(block)) {
+                hasPendingToolCall = true;
             }
-            safeContent.add(block);
+        }
+        // AssistantMessage defensively runs List.copyOf(content), so passing content directly when
+        // unfiltered avoids an extra intermediate ArrayList copy on every streaming delta.
+        List<ContentBlock> safeContent;
+        if (!hasPendingToolCall) {
+            safeContent = content;
+        } else {
+            List<ContentBlock> filtered = new ArrayList<>(content.size() - 1);
+            for (int i = 0, size = content.size(); i < size; i++) {
+                ContentBlock block = content.get(i);
+                if (!isPendingToolCall(block)) {
+                    filtered.add(block);
+                }
+            }
+            safeContent = filtered;
         }
         return new AssistantMessage(
-                List.copyOf(safeContent),
+                safeContent,
                 request.model().api(),
                 request.model().provider(),
                 request.model().model(),
@@ -394,11 +412,85 @@ public final class AssistantMessageAccumulator {
                 terminal ? Duration.ofNanos(Math.max(0, System.nanoTime() - startedNanos)) : Duration.ZERO);
     }
 
+    /** Returns whether a block is a placeholder tool call whose identity has not resolved yet. */
+    private static boolean isPendingToolCall(ContentBlock block) {
+        return block instanceof ToolCall call
+                && (PENDING_TOOL_CALL_ID.equals(call.id())
+                        || PENDING_TOOL_CALL_NAME.equals(call.name()));
+    }
+
+    /** Materializes a dirty text or thinking buffer into {@link #content}, reusing clean blocks. */
+    private ContentBlock materializeBlock(int index) {
+        TextBuffer buffer = textBuffers.get(index);
+        if (buffer != null) {
+            ContentBlock materialized = buffer.materialize();
+            content.set(index, materialized);
+            return materialized;
+        }
+        return content.get(index);
+    }
+
+    /** Returns the incremental buffer for a text or thinking slot or reports an adapter bug. */
+    private TextBuffer textBuffer(int index, boolean thinking) {
+        if (index < 0 || index >= textBuffers.size()) {
+            throw JaException.internalError("Invalid content block index " + index, null);
+        }
+        TextBuffer buffer = textBuffers.get(index);
+        if (buffer == null || buffer.thinking != thinking) {
+            throw JaException.internalError("Invalid content block index " + index, null);
+        }
+        return buffer;
+    }
+
     /** Returns a correctly typed block or identifies an adapter bug as an internal failure. */
     private <T> T block(int index, Class<T> type) {
         if (index < 0 || index >= content.size() || !type.isInstance(content.get(index))) {
             throw JaException.internalError("Invalid content block index " + index, null);
         }
         return type.cast(content.get(index));
+    }
+
+    /** Tracks incremental text or thinking growth and lazily caches its immutable content block. */
+    private static final class TextBuffer {
+        private final StringBuilder builder = new StringBuilder();
+        private final boolean thinking;
+        private final boolean redacted;
+        private String signature;
+        private ContentBlock materialized;
+        private boolean dirty;
+
+        /** Initializes a buffer paired with its initial empty immutable block. */
+        private TextBuffer(boolean thinking, String signature, boolean redacted, ContentBlock initial) {
+            this.thinking = thinking;
+            this.signature = signature;
+            this.redacted = redacted;
+            this.materialized = initial;
+        }
+
+        /** Appends a fragment in O(1) amortized time and marks the cached block stale. */
+        private void append(String delta) {
+            builder.append(delta);
+            dirty = true;
+        }
+
+        /** Updates opaque replay signature and invalidates the cache only when it changes. */
+        private void updateSignature(String newSignature) {
+            if (!Objects.equals(signature, newSignature)) {
+                signature = newSignature;
+                dirty = true;
+            }
+        }
+
+        /** Rebuilds the immutable block only when mutated since the previous materialization. */
+        private ContentBlock materialize() {
+            if (dirty) {
+                String text = builder.toString();
+                materialized = thinking
+                        ? new ThinkingContent(text, signature, redacted)
+                        : new TextContent(text, signature);
+                dirty = false;
+            }
+            return materialized;
+        }
     }
 }

@@ -17,6 +17,7 @@ import io.micrometer.core.instrument.Timer;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
@@ -38,6 +39,8 @@ import org.slf4j.LoggerFactory;
  */
 public final class MicrometerAgentMetrics implements OperationalMetrics {
     private static final Logger LOGGER = LoggerFactory.getLogger(MicrometerAgentMetrics.class);
+    /** Hard cap on cached meter handles to bound memory even under broad tag allowlists. */
+    private static final int MAX_CACHED_METERS = 2048;
 
     /** Counter of terminal runs tagged by outcome. */
     public static final String RUN = "ja.agent.run";
@@ -124,6 +127,8 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
     private final GaugeState activeSseSubscriptions = new GaugeState();
     private final GaugeState activeMcpSessions = new GaugeState();
     private final GaugeState activeSandboxContainers = new GaugeState();
+    private final ConcurrentHashMap<MeterKey, Counter> counterCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<MeterKey, Timer> timerCache = new ConcurrentHashMap<>();
 
     /** Creates the metric facade using the secure default options. */
     public MicrometerAgentMetrics(MeterRegistry registry) {
@@ -236,16 +241,13 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                 return;
             }
             String normalizedOutcome = tags.outcome(outcome);
-            Counter.builder(RUN)
-                    .tag("outcome", normalizedOutcome)
-                    .description("Terminal agent runs by outcome")
-                    .register(registry)
-                    .increment();
-            timerBuilder(RUN_DURATION)
-                    .tag("outcome", normalizedOutcome)
-                    .description("Active agent run execution time excluding suspension waits")
-                    .register(registry)
-                    .record(nonNegative(duration));
+            incrementCounter(
+                    MeterKey.of(RUN, "outcome", normalizedOutcome),
+                    "Terminal agent runs by outcome");
+            recordTimer(
+                    MeterKey.of(RUN_DURATION, "outcome", normalizedOutcome),
+                    "Active agent run execution time excluding suspension waits",
+                    duration);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja run metrics", failure);
         }
@@ -258,16 +260,13 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                 return;
             }
             String normalizedOutcome = tags.outcome(outcome);
-            Counter.builder(TURN)
-                    .tag("outcome", normalizedOutcome)
-                    .description("Completed agent turns by outcome")
-                    .register(registry)
-                    .increment();
-            timerBuilder(TURN_DURATION)
-                    .tag("outcome", normalizedOutcome)
-                    .description("Agent turn execution time")
-                    .register(registry)
-                    .record(nonNegative(duration));
+            incrementCounter(
+                    MeterKey.of(TURN, "outcome", normalizedOutcome),
+                    "Completed agent turns by outcome");
+            recordTimer(
+                    MeterKey.of(TURN_DURATION, "outcome", normalizedOutcome),
+                    "Agent turn execution time",
+                    duration);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja turn metrics", failure);
         }
@@ -293,28 +292,27 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             String normalizedProvider = tags.provider(provider);
             String normalizedApi = tags.api(api);
             String normalizedOutcome = tags.outcome(outcome);
-            Counter.builder(MODEL_CALL)
-                    .tags(
+            incrementCounter(
+                    MeterKey.of(
+                            MODEL_CALL,
                             "provider",
                             normalizedProvider,
                             "api",
                             normalizedApi,
                             "outcome",
-                            normalizedOutcome)
-                    .description("Logical model calls by provider, api, and outcome")
-                    .register(registry)
-                    .increment();
-            timerBuilder(MODEL_DURATION)
-                    .tags(
+                            normalizedOutcome),
+                    "Logical model calls by provider, api, and outcome");
+            recordTimer(
+                    MeterKey.of(
+                            MODEL_DURATION,
                             "provider",
                             normalizedProvider,
                             "api",
                             normalizedApi,
                             "outcome",
-                            normalizedOutcome)
-                    .description("Logical model call duration")
-                    .register(registry)
-                    .record(nonNegative(duration));
+                            normalizedOutcome),
+                    "Logical model call duration",
+                    duration);
             if (usage != null) {
                 recordToken(normalizedProvider, "input", usage.inputTokens());
                 recordToken(normalizedProvider, "output", usage.outputTokens());
@@ -334,11 +332,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(DRAFT_RESET)
-                    .tag("reason", tags.draftResetReason(reason))
-                    .description("Model draft resets before retry attempts by reason bucket")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(DRAFT_RESET, "reason", tags.draftResetReason(reason)),
+                    "Model draft resets before retry attempts by reason bucket");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja draft reset metrics", failure);
         }
@@ -350,11 +346,10 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             return;
         }
         try {
-            Counter.builder(MODEL_TOKENS)
-                    .tags("provider", provider, "kind", kind)
-                    .description("Model tokens by provider and usage kind")
-                    .register(registry)
-                    .increment((double) amount);
+            incrementCounter(
+                    MeterKey.of(MODEL_TOKENS, "provider", provider, "kind", kind),
+                    "Model tokens by provider and usage kind",
+                    (double) amount);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja token metric", failure);
         }
@@ -368,16 +363,13 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             }
             String normalizedTool = tags.tool(toolName);
             String normalizedOutcome = tags.outcome(outcome);
-            Counter.builder(TOOL_CALL)
-                    .tags("tool", normalizedTool, "outcome", normalizedOutcome)
-                    .description("Tool calls by allowlisted tool and outcome")
-                    .register(registry)
-                    .increment();
-            timerBuilder(TOOL_DURATION)
-                    .tags("tool", normalizedTool, "outcome", normalizedOutcome)
-                    .description("Tool call duration")
-                    .register(registry)
-                    .record(nonNegative(duration));
+            incrementCounter(
+                    MeterKey.of(TOOL_CALL, "tool", normalizedTool, "outcome", normalizedOutcome),
+                    "Tool calls by allowlisted tool and outcome");
+            recordTimer(
+                    MeterKey.of(TOOL_DURATION, "tool", normalizedTool, "outcome", normalizedOutcome),
+                    "Tool call duration",
+                    duration);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja tool metrics", failure);
         }
@@ -389,11 +381,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(TOOL_OUTCOME_UNKNOWN)
-                    .tag("tool", tags.tool(toolName))
-                    .description("Tool calls entering OUTCOME_UNKNOWN by allowlisted tool")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(TOOL_OUTCOME_UNKNOWN, "tool", tags.tool(toolName)),
+                    "Tool calls entering OUTCOME_UNKNOWN by allowlisted tool");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja unknown tool outcome metrics", failure);
         }
@@ -405,11 +395,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(TOOL_OUTCOME_RESOLVED)
-                    .tag("disposition", tags.disposition(disposition))
-                    .description("Resolved unknown tool outcomes by disposition")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(TOOL_OUTCOME_RESOLVED, "disposition", tags.disposition(disposition)),
+                    "Resolved unknown tool outcomes by disposition");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja resolved tool outcome metrics", failure);
         }
@@ -421,11 +409,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(SUSPENSION_OPENED)
-                    .tag("kind", tags.suspensionKind(kind))
-                    .description("Opened suspension items by kind")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(SUSPENSION_OPENED, "kind", tags.suspensionKind(kind)),
+                    "Opened suspension items by kind");
             if (kind == SuspensionKind.APPROVAL) {
                 recordApprovalRequested(approvalToolName);
             }
@@ -452,16 +438,23 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             String normalizedKind = tags.suspensionKind(kind);
             String normalizedDecision = tags.decision(kind, state);
             Duration boundedWait = nonNegative(waitDuration);
-            Counter.builder(SUSPENSION_RESOLVED)
-                    .tags("kind", normalizedKind, "decision", normalizedDecision)
-                    .description("Resolved suspension items by kind and decision")
-                    .register(registry)
-                    .increment();
-            timerBuilder(SUSPENSION_WAIT_DURATION)
-                    .tags("kind", normalizedKind, "decision", normalizedDecision)
-                    .description("Suspension item wait duration by kind and decision")
-                    .register(registry)
-                    .record(boundedWait);
+            incrementCounter(
+                    MeterKey.of(
+                            SUSPENSION_RESOLVED,
+                            "kind",
+                            normalizedKind,
+                            "decision",
+                            normalizedDecision),
+                    "Resolved suspension items by kind and decision");
+            recordTimer(
+                    MeterKey.of(
+                            SUSPENSION_WAIT_DURATION,
+                            "kind",
+                            normalizedKind,
+                            "decision",
+                            normalizedDecision),
+                    "Suspension item wait duration by kind and decision",
+                    boundedWait);
             if (kind == SuspensionKind.APPROVAL) {
                 recordApprovalResolved(normalizedDecision, boundedWait);
             }
@@ -476,11 +469,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(APPROVAL_REQUESTED)
-                    .tag("tool", tags.tool(toolName))
-                    .description("Approval requests by allowlisted tool")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(APPROVAL_REQUESTED, "tool", tags.tool(toolName)),
+                    "Approval requests by allowlisted tool");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja approval request metrics", failure);
         }
@@ -493,16 +484,13 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                 return;
             }
             String normalizedDecision = tags.decision(decision);
-            Counter.builder(APPROVAL_RESOLVED)
-                    .tag("decision", normalizedDecision)
-                    .description("Resolved approvals by decision")
-                    .register(registry)
-                    .increment();
-            timerBuilder(APPROVAL_WAIT_DURATION)
-                    .tag("decision", normalizedDecision)
-                    .description("Approval wait duration by decision")
-                    .register(registry)
-                    .record(nonNegative(waitDuration));
+            incrementCounter(
+                    MeterKey.of(APPROVAL_RESOLVED, "decision", normalizedDecision),
+                    "Resolved approvals by decision");
+            recordTimer(
+                    MeterKey.of(APPROVAL_WAIT_DURATION, "decision", normalizedDecision),
+                    "Approval wait duration by decision",
+                    waitDuration);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja approval resolution metrics", failure);
         }
@@ -520,18 +508,18 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(BUDGET_UPDATED)
-                    .tag("unknown_usage", Boolean.toString(unknownUsagePresent))
-                    .description("Run budget accounting updates by unknown usage presence")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(
+                            BUDGET_UPDATED,
+                            "unknown_usage",
+                            Boolean.toString(unknownUsagePresent)),
+                    "Run budget accounting updates by unknown usage presence");
             if (currency != null && costDelta != null && costDelta.signum() > 0) {
-                Counter.builder(BUDGET_COST)
-                        .tag("currency", tags.currency(currency))
-                        .baseUnit("major")
-                        .description("Estimated run cost in major currency units")
-                        .register(registry)
-                        .increment(costDelta.doubleValue());
+                incrementCounter(
+                        MeterKey.of(BUDGET_COST, "currency", tags.currency(currency)),
+                        "Estimated run cost in major currency units",
+                        "major",
+                        costDelta.doubleValue());
             }
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja budget metrics", failure);
@@ -544,11 +532,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(LOOP_GUARD_TRIGGERED)
-                    .tag("action", tags.loopGuardAction(action))
-                    .description("LoopGuard interventions by action")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(LOOP_GUARD_TRIGGERED, "action", tags.loopGuardAction(action)),
+                    "LoopGuard interventions by action");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja loop guard metrics", failure);
         }
@@ -560,15 +546,14 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(OUTPUT_CORRECTION)
-                    .tags(
+            incrementCounter(
+                    MeterKey.of(
+                            OUTPUT_CORRECTION,
                             "strategy",
                             tags.strategy(strategy),
                             "reason",
-                            tags.reason(reason))
-                    .description("Structured output corrections by strategy and reason bucket")
-                    .register(registry)
-                    .increment();
+                            tags.reason(reason)),
+                    "Structured output corrections by strategy and reason bucket");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja output correction metrics", failure);
         }
@@ -580,11 +565,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(SUBRUN)
-                    .tag("outcome", tags.outcome(outcome))
-                    .description("Delegated child runs by outcome")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(SUBRUN, "outcome", tags.outcome(outcome)),
+                    "Delegated child runs by outcome");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja subrun metrics", failure);
         }
@@ -672,30 +655,37 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             }
             String normalizedTrigger = tags.compactionTrigger(trigger);
             String normalizedStrategy = tags.compactionStrategy(strategy);
-            Counter.builder(COMPACTIONS_TOTAL)
-                    .tags(
+            incrementCounter(
+                    MeterKey.of(
+                            COMPACTIONS_TOTAL,
                             "trigger",
                             normalizedTrigger,
                             "strategy",
                             normalizedStrategy,
                             "outcome",
-                            normalizedOutcome)
-                    .description("Context compaction attempts by trigger, strategy, and outcome")
-                    .register(registry)
-                    .increment();
+                            normalizedOutcome),
+                    "Context compaction attempts by trigger, strategy, and outcome");
             if (applied) {
-                Counter.builder(COMPACTIONS_TOKENS_SAVED)
-                        .tags("trigger", normalizedTrigger, "strategy", normalizedStrategy)
-                        .description("Estimated tokens saved by applied context compactions")
-                        .register(registry)
-                        .increment((double) Math.max(0L, tokensSaved));
+                incrementCounter(
+                        MeterKey.of(
+                                COMPACTIONS_TOKENS_SAVED,
+                                "trigger",
+                                normalizedTrigger,
+                                "strategy",
+                                normalizedStrategy),
+                        "Estimated tokens saved by applied context compactions",
+                        (double) Math.max(0L, tokensSaved));
             }
             if (duration != null) {
-                timerBuilder(COMPACTIONS_DURATION)
-                        .tags("trigger", normalizedTrigger, "strategy", normalizedStrategy)
-                        .description("Context compaction duration")
-                        .register(registry)
-                        .record(nonNegative(duration));
+                recordTimer(
+                        MeterKey.of(
+                                COMPACTIONS_DURATION,
+                                "trigger",
+                                normalizedTrigger,
+                                "strategy",
+                                normalizedStrategy),
+                        "Context compaction duration",
+                        duration);
             }
             if (summaryUsage != null) {
                 recordCompactionSummaryToken(
@@ -786,13 +776,97 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             return;
         }
         try {
-            Counter.builder(COMPACTIONS_SUMMARY_TOKENS)
-                    .tags("trigger", trigger, "strategy", strategy, "kind", kind)
-                    .description("Tokens consumed by compaction summarization")
-                    .register(registry)
-                    .increment((double) amount);
+            incrementCounter(
+                    MeterKey.of(
+                            COMPACTIONS_SUMMARY_TOKENS,
+                            "trigger",
+                            trigger,
+                            "strategy",
+                            strategy,
+                            "kind",
+                            kind),
+                    "Tokens consumed by compaction summarization",
+                    (double) amount);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja compaction summary token metric", failure);
+        }
+    }
+
+    /**
+     * Resolves a cached {@link Counter} or registers it outside any map lock so broken registries
+     * never poison the cache.
+     */
+    private Counter counter(MeterKey key, String description, String baseUnit) {
+        Counter cached = counterCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Counter.Builder builder = Counter.builder(key.name()).description(description);
+        if (baseUnit != null) {
+            builder.baseUnit(baseUnit);
+        }
+        key.applyTo(builder);
+        Counter registered = builder.register(registry);
+        if (registered != null && counterCache.size() < MAX_CACHED_METERS) {
+            Counter existing = counterCache.putIfAbsent(key, registered);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        return registered;
+    }
+
+    /** Increments a cached counter by 1 and evicts the entry if the handle itself fails. */
+    private void incrementCounter(MeterKey key, String description) {
+        incrementCounter(key, description, null, 1.0);
+    }
+
+    /** Increments a cached counter by {@code amount} and evicts the entry if the handle fails. */
+    private void incrementCounter(MeterKey key, String description, double amount) {
+        incrementCounter(key, description, null, amount);
+    }
+
+    /** Increments a cached counter with optional base unit, evicting the handle on failure. */
+    private void incrementCounter(
+            MeterKey key, String description, String baseUnit, double amount) {
+        Counter counter = counter(key, description, baseUnit);
+        try {
+            counter.increment(amount);
+        } catch (RuntimeException failure) {
+            counterCache.remove(key, counter);
+            throw failure;
+        }
+    }
+
+    /**
+     * Resolves a cached {@link Timer} or registers it outside any map lock so broken registries
+     * never poison the cache.
+     */
+    private Timer timer(MeterKey key, String description) {
+        Timer cached = timerCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Timer.Builder builder = timerBuilder(key.name()).description(description);
+        key.applyTo(builder);
+        Timer registered = builder.register(registry);
+        if (registered != null && timerCache.size() < MAX_CACHED_METERS) {
+            Timer existing = timerCache.putIfAbsent(key, registered);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        return registered;
+    }
+
+    /** Records a non-negative duration on a cached timer and evicts the handle on failure. */
+    private void recordTimer(MeterKey key, String description, Duration duration) {
+        Timer timer = timer(key, description);
+        try {
+            timer.record(nonNegative(duration));
+        } catch (RuntimeException failure) {
+            timerCache.remove(key, timer);
+            throw failure;
         }
     }
 
@@ -830,10 +904,9 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            Counter.builder(LEASE_RENEW_FAILURES)
-                    .description("Failed execution lease renewal attempts")
-                    .register(registry)
-                    .increment();
+            incrementCounter(
+                    MeterKey.of(LEASE_RENEW_FAILURES),
+                    "Failed execution lease renewal attempts");
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja lease renewal failure metric", failure);
         }
@@ -878,10 +951,10 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            timerBuilder(RECOVERY_SCAN_DURATION)
-                    .description("Run recovery scan pass duration")
-                    .register(registry)
-                    .record(nonNegative(duration));
+            recordTimer(
+                    MeterKey.of(RECOVERY_SCAN_DURATION),
+                    "Run recovery scan pass duration",
+                    duration);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja recovery scan metric", failure);
         }
@@ -944,11 +1017,10 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (!metricsEnabled) {
                 return;
             }
-            timerBuilder(ADMISSION_WAIT)
-                    .tag("outcome", boundedOutcome)
-                    .description("Time spent waiting for execution admission by outcome")
-                    .register(registry)
-                    .record(nonNegative(duration));
+            recordTimer(
+                    MeterKey.of(ADMISSION_WAIT, "outcome", boundedOutcome),
+                    "Time spent waiting for execution admission by outcome",
+                    duration);
         } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja admission wait metric", failure);
         }
@@ -1020,6 +1092,60 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
     /** Returns a lowercase snapshot useful for assertions and diagnostics. */
     public String normalizedProvider(String provider) {
         return tags.provider(provider).toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Fixed-arity meter cache key holding the metric name and up to three normalized tag pairs so
+     * hot-path lookups avoid building {@link Counter.Builder}/{@link Timer.Builder} instances.
+     */
+    private record MeterKey(
+            String name,
+            String k1,
+            String v1,
+            String k2,
+            String v2,
+            String k3,
+            String v3) {
+        static MeterKey of(String name) {
+            return new MeterKey(name, null, null, null, null, null, null);
+        }
+
+        static MeterKey of(String name, String k1, String v1) {
+            return new MeterKey(name, k1, v1, null, null, null, null);
+        }
+
+        static MeterKey of(String name, String k1, String v1, String k2, String v2) {
+            return new MeterKey(name, k1, v1, k2, v2, null, null);
+        }
+
+        static MeterKey of(
+                String name, String k1, String v1, String k2, String v2, String k3, String v3) {
+            return new MeterKey(name, k1, v1, k2, v2, k3, v3);
+        }
+
+        void applyTo(Counter.Builder builder) {
+            if (k1 != null) {
+                builder.tag(k1, v1);
+            }
+            if (k2 != null) {
+                builder.tag(k2, v2);
+            }
+            if (k3 != null) {
+                builder.tag(k3, v3);
+            }
+        }
+
+        void applyTo(Timer.Builder builder) {
+            if (k1 != null) {
+                builder.tag(k1, v1);
+            }
+            if (k2 != null) {
+                builder.tag(k2, v2);
+            }
+            if (k3 != null) {
+                builder.tag(k3, v3);
+            }
+        }
     }
 
     /**

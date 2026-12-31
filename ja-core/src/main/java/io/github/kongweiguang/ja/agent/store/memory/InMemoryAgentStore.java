@@ -3,8 +3,10 @@ package io.github.kongweiguang.ja.agent.store.memory;
 
 import io.github.kongweiguang.ja.agent.execution.RunCheckpoint;
 import io.github.kongweiguang.ja.agent.execution.intent.ToolIntent;
+import io.github.kongweiguang.ja.agent.governance.MoneyAmount;
 import io.github.kongweiguang.ja.agent.run.ExecutionFence;
 import io.github.kongweiguang.ja.agent.run.RunKey;
+import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.store.AgentStore;
 import io.github.kongweiguang.ja.agent.store.CancelRequest;
 import io.github.kongweiguang.ja.agent.store.CancelResult;
@@ -15,6 +17,7 @@ import io.github.kongweiguang.ja.agent.store.RetentionBatchResult;
 import io.github.kongweiguang.ja.agent.store.RunCommand;
 import io.github.kongweiguang.ja.agent.store.RunCommandAck;
 import io.github.kongweiguang.ja.agent.store.RunCommandKind;
+import io.github.kongweiguang.ja.agent.store.RunStateSummary;
 import io.github.kongweiguang.ja.agent.store.RunStatus;
 import io.github.kongweiguang.ja.agent.store.command.ChildRunAdmission;
 import io.github.kongweiguang.ja.agent.store.command.CommitResult;
@@ -38,6 +41,7 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionKind;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -46,11 +50,14 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -81,6 +88,7 @@ public final class InMemoryAgentStore implements AgentStore {
     private final Clock clock;
     private final ConcurrentHashMap<SessionKey, SessionState> sessions = new ConcurrentHashMap<>();
     private final Object[] admissionLocks = createLocks();
+    private final AtomicLongArray admissionEpochs = new AtomicLongArray(LOCK_STRIPES);
 
     /** Creates an empty in-memory agent store using the UTC system clock. */
     public InMemoryAgentStore() {
@@ -201,6 +209,22 @@ public final class InMemoryAgentStore implements AgentStore {
     @Override
     public CommitResult start(StartRunCommand command) {
         Objects.requireNonNull(command, "command");
+        String parentSessionId = command.run().parentSessionId();
+        if (parentSessionId != null) {
+            // Serialize runs referencing a parent with retention purges on the parent's stripe so
+            // admissionEpochs captures every newly introduced parent-child edge.
+            SessionKey sessionKey = command.sessionKey();
+            SessionKey parentKey = new SessionKey(
+                    sessionKey.tenantId(), sessionKey.userId(), parentSessionId);
+            int stripe = stripeFor(parentKey);
+            synchronized (admissionLocks[stripe]) {
+                CommitResult result = mutate(sessionKey, state -> state.start(command).result());
+                if (!result.idempotentReplay()) {
+                    admissionEpochs.incrementAndGet(stripe);
+                }
+                return result;
+            }
+        }
         return mutate(command.sessionKey(), state -> state.start(command).result());
     }
 
@@ -397,6 +421,7 @@ public final class InMemoryAgentStore implements AgentStore {
                 throw new SessionConflictException(
                         childKey.sessionId(), 0L, prior.snapshot().version());
             }
+            admissionEpochs.incrementAndGet(stripeFor(admission.parentKey()));
             return Optional.of(new CommitResult(
                     built.state().snapshot(),
                     admission.initialRun(),
@@ -604,9 +629,46 @@ public final class InMemoryAgentStore implements AgentStore {
     }
 
     /**
+     * Summarizes active, waiting, and unknown-outcome run counts along with per-currency
+     * estimated costs in a single O(S + R) pass directly over {@code sessions.values()}, avoiding
+     * the default paged {@link #listAllSessions(int, int)} scan.
+     */
+    @Override
+    public RunStateSummary summarizeRunStates() {
+        int active = 0;
+        int waiting = 0;
+        int unknown = 0;
+        Map<String, BigDecimal> costByCurrency = new TreeMap<>();
+        for (SessionState session : sessions.values()) {
+            for (StoredRun run : session.runs()) {
+                RunState state = run.effectiveState();
+                if (state == RunState.SUSPENDED || state == RunState.PAUSED) {
+                    waiting++;
+                } else if (state == RunState.OUTCOME_UNKNOWN) {
+                    unknown++;
+                } else if (!state.isTerminal()) {
+                    active++;
+                }
+                MoneyAmount estimated = run.accounting().estimatedCost();
+                if (estimated != null && estimated.amount() != null) {
+                    String currency = estimated.currency() == null || estimated.currency().isBlank()
+                            ? "USD"
+                            : estimated.currency().strip().toUpperCase(Locale.ROOT);
+                    costByCurrency.merge(currency, estimated.amount(), BigDecimal::add);
+                }
+            }
+        }
+        return new RunStateSummary(active, waiting, unknown, costByCurrency);
+    }
+
+    /**
      * Safely purges up to {@code batchSize} sessions archived strictly before {@code cutoff},
      * skipping sessions with non-terminal runs, open suspensions, {@code OUTCOME_UNKNOWN} intents,
      * or non-terminal/unarchived child references.
+     *
+     * <p>Snapshots per-stripe {@code admissionEpochs} before the single O(S) pass so the lock
+     * re-check skips rescanning all sessions unless a concurrent child-referencing insertion
+     * raced on that parent's stripe.
      */
     @Override
     public RetentionBatchResult purgeArchivedSessionsBefore(Instant cutoff, int batchSize) {
@@ -616,6 +678,10 @@ public final class InMemoryAgentStore implements AgentStore {
         }
         if (batchSize == 0) {
             return RetentionBatchResult.EMPTY;
+        }
+        long[] scanEpochs = new long[LOCK_STRIPES];
+        for (int index = 0; index < LOCK_STRIPES; index++) {
+            scanEpochs[index] = admissionEpochs.get(index);
         }
         List<SessionSnapshot> candidates = new ArrayList<>();
         Set<SessionKey> protectedParents = new HashSet<>();
@@ -644,8 +710,12 @@ public final class InMemoryAgentStore implements AgentStore {
                 continue;
             }
             boolean removed;
-            synchronized (admissionLocks[stripeFor(candidateKey)]) {
-                if (hasProtectedChild(candidateKey, cutoff)) {
+            int stripe = stripeFor(candidateKey);
+            synchronized (admissionLocks[stripe]) {
+                // Only re-scan when a new child-referencing run committed on this stripe after the
+                // initial snapshot pass; otherwise the O(S) pass already observed every edge.
+                boolean childAddedSinceScan = admissionEpochs.get(stripe) != scanEpochs[stripe];
+                if (childAddedSinceScan && hasProtectedChild(candidateKey, cutoff)) {
                     removed = false;
                 } else {
                     boolean[] deleted = {false};

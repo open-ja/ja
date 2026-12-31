@@ -2,17 +2,20 @@
 package io.github.kongweiguang.ja.ai.json;
 
 import com.fasterxml.jackson.core.JacksonException;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import java.util.Iterator;
+import java.io.IOException;
+import java.io.StringWriter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -25,6 +28,8 @@ public final class JacksonJsonCodec implements JsonCodec {
     private static final int STRICT_MAX_NESTING_DEPTH = 64;
     private static final int STRICT_MAX_NUMBER_LENGTH = 256;
     private static final int STRICT_MAX_STRING_LENGTH = 16_777_216;
+    private static final JsonArray EMPTY_ARRAY = new JsonArray(List.of());
+    private static final JacksonJsonCodec SHARED = new JacksonJsonCodec();
 
     private final ObjectMapper objectMapper;
     private final ObjectMapper strictObjectMapper;
@@ -46,25 +51,43 @@ public final class JacksonJsonCodec implements JsonCodec {
         this.strictObjectMapper = strictObjectMapper(this.objectMapper);
     }
 
-    /** Serializes any domain JSON value without exposing a Jackson node. */
+    /** Returns the shared thread-safe default codec instance. */
+    public static JacksonJsonCodec shared() {
+        return SHARED;
+    }
+
+    /** Serializes any domain JSON value directly through a streaming generator with no JsonNode tree. */
     @Override
     public String toJson(JsonValue value) {
         Objects.requireNonNull(value, "value");
-        try {
-            return objectMapper.writeValueAsString(toNode(value));
-        } catch (JacksonException error) {
+        StringWriter writer = new StringWriter(128);
+        try (JsonGenerator generator = objectMapper.getFactory().createGenerator(writer)) {
+            writeValue(generator, value);
+        } catch (IOException error) {
             throw JaException.internalError("Failed to serialize JSON value", error);
         }
+        return writer.toString();
     }
 
-    /** Parses malformed input as a third-party protocol failure. */
+    /** Parses malformed input as a third-party protocol failure without allocating a JsonNode tree. */
     @Override
     public JsonValue parse(String json) {
         Objects.requireNonNull(json, "json");
-        try {
-            return fromNode(objectMapper.readTree(json));
-        } catch (JacksonException error) {
-            throw JaException.protocolError("Invalid JSON: " + error.getOriginalMessage(), error);
+        try (JsonParser parser = objectMapper.getFactory().createParser(json)) {
+            JsonToken first = parser.nextToken();
+            if (first == null) {
+                throw JaException.protocolError("Invalid JSON: empty input");
+            }
+            JsonValue value = readValue(parser);
+            if (objectMapper.isEnabled(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)) {
+                JsonToken trailing = parser.nextToken();
+                if (trailing != null) {
+                    throw JaException.protocolError("Invalid JSON: trailing token " + trailing);
+                }
+            }
+            return value;
+        } catch (IOException error) {
+            throw JaException.protocolError("Invalid JSON: " + errorMessage(error), error);
         }
     }
 
@@ -83,19 +106,26 @@ public final class JacksonJsonCodec implements JsonCodec {
      *
      * <p>Strict parsing happens at the first raw JSON boundary so duplicate fields cannot collapse
      * and trailing tokens cannot be discarded before a structured-output fallback sees the value.
-     * The thrown protocol error retains only parser diagnostics, never re-serialized partial input.
+     * Streaming directly from {@link JsonParser} avoids allocating an intermediate {@code JsonNode}
+     * tree while retaining parser diagnostics only, never re-serialized partial input.
      */
     @Override
     public JsonObject parseStrictObject(String json) {
         Objects.requireNonNull(json, "json");
-        try {
-            JsonNode node = strictObjectMapper.readValue(json, JsonNode.class);
-            if (node == null || !node.isObject()) {
+        try (JsonParser parser = strictObjectMapper.getFactory().createParser(json)) {
+            JsonToken first = parser.nextToken();
+            if (first != JsonToken.START_OBJECT) {
                 throw JaException.protocolError("Expected a JSON object root");
             }
-            return (JsonObject) fromNode(node);
-        } catch (JacksonException error) {
-            String detail = error.getOriginalMessage();
+            JsonObject result = readObject(parser);
+            JsonToken trailing = parser.nextToken();
+            if (trailing != null) {
+                throw JaException.protocolError(
+                        "Invalid strict JSON object: trailing token " + trailing);
+            }
+            return result;
+        } catch (IOException error) {
+            String detail = errorMessage(error);
             throw JaException.protocolError(
                     "Invalid strict JSON object: "
                             + (detail == null || detail.isBlank() ? "malformed JSON" : detail),
@@ -156,63 +186,100 @@ public final class JacksonJsonCodec implements JsonCodec {
         return mapper;
     }
 
-    /** Converts domain values to private Jackson nodes recursively. */
-    private JsonNode toNode(JsonValue value) {
-        if (value instanceof JsonNull) {
-            return JsonNodeFactory.instance.nullNode();
+    /** Extracts Jackson's concise parser message without including raw input fragments. */
+    private static String errorMessage(IOException error) {
+        if (error instanceof JacksonException jacksonError) {
+            return jacksonError.getOriginalMessage();
         }
-        if (value instanceof JsonBoolean bool) {
-            return JsonNodeFactory.instance.booleanNode(bool.value());
-        }
-        if (value instanceof JsonNumber number) {
-            return JsonNodeFactory.instance.numberNode(number.value());
-        }
-        if (value instanceof JsonString string) {
-            return JsonNodeFactory.instance.textNode(string.value());
-        }
-        if (value instanceof JsonArray array) {
-            ArrayNode node = JsonNodeFactory.instance.arrayNode();
-            array.values().forEach(item -> node.add(toNode(item)));
-            return node;
-        }
-        if (value instanceof JsonObject object) {
-            ObjectNode node = JsonNodeFactory.instance.objectNode();
-            object.fields().forEach((key, item) -> node.set(key, toNode(item)));
-            return node;
-        }
-        throw JaException.internalError("Unsupported JSON value: " + value.getClass().getName(), null);
+        return error.getMessage();
     }
 
-    /** Converts private Jackson nodes to immutable domain values recursively. */
-    private JsonValue fromNode(JsonNode node) {
-        if (node == null || node.isNull()) {
-            return JsonNull.INSTANCE;
-        }
-        if (node.isBoolean()) {
-            return JsonBoolean.of(node.booleanValue());
-        }
-        if (node.isNumber()) {
-            return new JsonNumber(node.decimalValue());
-        }
-        if (node.isTextual()) {
-            return new JsonString(node.textValue());
-        }
-        if (node.isArray()) {
-            JsonValue[] values = new JsonValue[node.size()];
-            for (int index = 0; index < node.size(); index++) {
-                values[index] = fromNode(node.get(index));
+    /** Streams domain values directly to Jackson's generator without creating intermediate nodes. */
+    private void writeValue(JsonGenerator generator, JsonValue value) throws IOException {
+        switch (value) {
+            case JsonNull ignored -> generator.writeNull();
+            case JsonBoolean bool -> generator.writeBoolean(bool.value());
+            case JsonNumber number -> generator.writeNumber(number.value());
+            case JsonString string -> generator.writeString(string.value());
+            case JsonArray array -> {
+                generator.writeStartArray();
+                List<JsonValue> values = array.values();
+                for (int index = 0, size = values.size(); index < size; index++) {
+                    writeValue(generator, values.get(index));
+                }
+                generator.writeEndArray();
             }
-            return new JsonArray(java.util.Arrays.asList(values));
-        }
-        if (node.isObject()) {
-            JsonObject.Builder builder = JsonObject.builder();
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                builder.put(field.getKey(), fromNode(field.getValue()));
+            case JsonObject object -> {
+                generator.writeStartObject();
+                for (Map.Entry<String, JsonValue> entry : object.fields().entrySet()) {
+                    generator.writeFieldName(entry.getKey());
+                    writeValue(generator, entry.getValue());
+                }
+                generator.writeEndObject();
             }
-            return builder.build();
         }
-        throw JaException.protocolError("Unsupported JSON node type: " + node.getNodeType());
+    }
+
+    /** Reads the value at the parser's current token directly into immutable domain types. */
+    private JsonValue readValue(JsonParser parser) throws IOException {
+        JsonToken token = parser.currentToken();
+        if (token == null) {
+            throw JaException.protocolError("Unexpected end of JSON input");
+        }
+        return switch (token) {
+            case START_OBJECT -> readObject(parser);
+            case START_ARRAY -> readArray(parser);
+            case VALUE_STRING -> new JsonString(parser.getText());
+            case VALUE_NUMBER_INT -> {
+                JsonParser.NumberType numberType = parser.getNumberType();
+                if (numberType == JsonParser.NumberType.INT
+                        || numberType == JsonParser.NumberType.LONG) {
+                    yield JsonNumber.of(parser.getLongValue());
+                }
+                yield JsonNumber.of(parser.getDecimalValue());
+            }
+            case VALUE_NUMBER_FLOAT -> JsonNumber.of(parser.getDecimalValue());
+            case VALUE_TRUE -> JsonBoolean.TRUE;
+            case VALUE_FALSE -> JsonBoolean.FALSE;
+            case VALUE_NULL -> JsonNull.INSTANCE;
+            default -> throw JaException.protocolError("Unsupported JSON token: " + token);
+        };
+    }
+
+    /** Reads an object starting at {@link JsonToken#START_OBJECT} and hands ownership directly to {@link JsonObject}. */
+    private JsonObject readObject(JsonParser parser) throws IOException {
+        LinkedHashMap<String, JsonValue> fields = new LinkedHashMap<>();
+        while (true) {
+            JsonToken token = parser.nextToken();
+            if (token == null) {
+                throw JaException.protocolError("Unexpected end of JSON input");
+            }
+            if (token == JsonToken.END_OBJECT) {
+                return JsonObject.ofTrusted(fields);
+            }
+            if (token != JsonToken.FIELD_NAME) {
+                throw JaException.protocolError("Expected JSON field name");
+            }
+            String key = parser.currentName();
+            if (parser.nextToken() == null) {
+                throw JaException.protocolError("Unexpected end of JSON input");
+            }
+            fields.put(key, readValue(parser));
+        }
+    }
+
+    /** Reads an array starting at {@link JsonToken#START_ARRAY} into an immutable domain array. */
+    private JsonArray readArray(JsonParser parser) throws IOException {
+        List<JsonValue> items = new ArrayList<>();
+        while (true) {
+            JsonToken token = parser.nextToken();
+            if (token == null) {
+                throw JaException.protocolError("Unexpected end of JSON input");
+            }
+            if (token == JsonToken.END_ARRAY) {
+                return items.isEmpty() ? EMPTY_ARRAY : new JsonArray(items);
+            }
+            items.add(readValue(parser));
+        }
     }
 }

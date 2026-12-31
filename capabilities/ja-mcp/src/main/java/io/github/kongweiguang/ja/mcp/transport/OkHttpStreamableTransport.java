@@ -118,11 +118,9 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(cancellation, "cancellation");
         Map<String, String> effectiveHeaders = headers == null ? Map.of() : headers;
-        HttpRequestSpec spec = new HttpRequestSpec(
-                config.endpoint(), "POST", effectiveHeaders, codec.toJson(request));
         final Long requestId;
         try {
-            requestId = requestId(spec);
+            requestId = extractRequestId(request);
         } catch (JaException error) {
             throw McpTransportException.notSent(error);
         }
@@ -130,7 +128,9 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
             throw McpTransportException.notSent(
                     JaException.invalidArgument("MCP request envelope is missing a numeric id"));
         }
-        HttpResponseSpec response = execute(spec, cancellation);
+        HttpRequestSpec spec = new HttpRequestSpec(
+                config.endpoint(), "POST", effectiveHeaders, codec.toJson(request));
+        HttpResponseSpec response = executeWithId(spec, requestId, cancellation);
         if (!response.isSuccessful()) {
             throw classifyHttpError(
                     response.statusCode(),
@@ -149,9 +149,17 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
         Objects.requireNonNull(notification, "notification");
         Objects.requireNonNull(cancellation, "cancellation");
         Map<String, String> effectiveHeaders = headers == null ? Map.of() : headers;
+        final Long requestId;
+        try {
+            cancellation.throwIfCancelled();
+            validateEndpoint(config.endpoint());
+            requestId = extractRequestId(notification);
+        } catch (JaException error) {
+            throw McpTransportException.notSent(error);
+        }
         HttpRequestSpec spec = new HttpRequestSpec(
                 config.endpoint(), "POST", effectiveHeaders, codec.toJson(notification));
-        HttpResponseSpec response = execute(spec, cancellation);
+        HttpResponseSpec response = executeWithId(spec, requestId, cancellation);
         if (!response.isSuccessful()) {
             throw classifyHttpError(
                     response.statusCode(),
@@ -179,9 +187,31 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
             throw McpTransportException.notSent(error);
         }
         final Long requestId;
-        final Request okHttpRequest;
         try {
             requestId = requestId(request);
+        } catch (JaException error) {
+            throw McpTransportException.notSent(error);
+        }
+        return executePrepared(request, requestId, cancellation);
+    }
+
+    /** Validates cancellation and endpoint policy before executing with a pre-extracted request id. */
+    private HttpResponseSpec executeWithId(
+            HttpRequestSpec request, Long requestId, CancellationToken cancellation) {
+        try {
+            cancellation.throwIfCancelled();
+            validateEndpoint(request.uri());
+        } catch (JaException error) {
+            throw McpTransportException.notSent(error);
+        }
+        return executePrepared(request, requestId, cancellation);
+    }
+
+    /** Dispatches a validated request with a pre-extracted id so callers never re-parse serialized JSON. */
+    private HttpResponseSpec executePrepared(
+            HttpRequestSpec request, Long requestId, CancellationToken cancellation) {
+        final Request okHttpRequest;
+        try {
             okHttpRequest = toOkHttpRequest(request);
         } catch (JaException error) {
             throw McpTransportException.notSent(error);
@@ -328,7 +358,11 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
 
     /** Extracts the numeric request id, using null only for a JSON-RPC notification. */
     private Long requestId(HttpRequestSpec request) {
-        JsonObject payload = codec.parseObject(request.body());
+        return extractRequestId(codec.parseObject(request.body()));
+    }
+
+    /** Extracts the numeric request id directly from an envelope object, using null only for notifications. */
+    private static Long extractRequestId(JsonObject payload) {
         if (!payload.containsKey("id")) {
             return null;
         }

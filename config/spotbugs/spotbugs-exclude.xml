@@ -19,6 +19,28 @@
         <Method name="&lt;init&gt;"/>
         <Bug pattern="SING_SINGLETON_HAS_NONPRIVATE_CONSTRUCTOR"/>
     </Match>
+    <!-- JsonObject wraps every field map in Collections.unmodifiableMap; TrustedFieldsMap skips double copying. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.json.JsonObject"/>
+        <Method name="fields"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.json.JsonObject"/>
+        <Method name="values"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <!-- JacksonJsonCodec.shared() returns a thread-safe immutable-after-construction default codec. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.json.JacksonJsonCodec"/>
+        <Method name="shared"/>
+        <Bug pattern="MS_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="io.github.kongweiguang.ja.ai.json.JacksonJsonCodec"/>
+        <Method name="&lt;init&gt;"/>
+        <Bug pattern="SING_SINGLETON_HAS_NONPRIVATE_CONSTRUCTOR"/>
+    </Match>
 
     <!-- Terminal events intentionally preserve the original Throwable type, stack, and cause chain. -->
     <Match>

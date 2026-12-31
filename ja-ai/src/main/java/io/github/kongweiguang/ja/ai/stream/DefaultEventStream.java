@@ -5,7 +5,6 @@ import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.error.SlowSubscriberException;
 import java.time.Instant;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -43,6 +42,7 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
     private final Runnable cancellationAction;
     private final ArrayDeque<SequencedEvent<E>> history = new ArrayDeque<>();
     private final LinkedHashMap<Long, Subscription> subscribers = new LinkedHashMap<>();
+    private volatile List<Subscription> subscriberSnapshot = List.of();
     private final CompletableFuture<R> result = new CompletableFuture<>();
 
     private long nextSequence;
@@ -102,7 +102,7 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
                 return false;
             }
             SequencedEvent<E> sequenced = appendHistory(event);
-            for (Subscription subscription : new ArrayList<>(subscribers.values())) {
+            for (Subscription subscription : subscriberSnapshot) {
                 offerOrIsolate(subscription, sequenced);
             }
             return true;
@@ -131,7 +131,7 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
             SequencedEvent<E> sequenced = terminalEvent == null ? null : appendHistory(terminalEvent);
             terminated = true;
             terminalComplete = true;
-            for (Subscription subscription : new ArrayList<>(subscribers.values())) {
+            for (Subscription subscription : subscriberSnapshot) {
                 if (sequenced != null && !offerOrIsolate(subscription, sequenced)) {
                     continue;
                 }
@@ -166,7 +166,7 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
             terminated = true;
             terminalComplete = false;
             terminalError = error;
-            for (Subscription subscription : new ArrayList<>(subscribers.values())) {
+            for (Subscription subscription : subscriberSnapshot) {
                 if (sequenced != null && !offerOrIsolate(subscription, sequenced)) {
                     continue;
                 }
@@ -193,6 +193,7 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
             long id = ++nextSubscriberId;
             subscription = new Subscription(id, subscriber, subscriberCapacity);
             subscribers.put(id, subscription);
+            refreshSubscriberSnapshotLocked();
             for (SequencedEvent<E> event : history) {
                 if (!offerOrIsolate(subscription, event)) {
                     break;
@@ -249,8 +250,9 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
         cancel("Stream closed");
         List<Subscription> remaining;
         synchronized (lock) {
-            remaining = new ArrayList<>(subscribers.values());
+            remaining = subscriberSnapshot;
             subscribers.clear();
+            subscriberSnapshot = List.of();
         }
         remaining.forEach(Subscription::close);
     }
@@ -297,7 +299,9 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
         SlowSubscriberException error = new SlowSubscriberException(
                 "Subscriber " + subscription.id + " exceeded queue capacity " + subscriberCapacity);
         synchronized (lock) {
-            subscribers.remove(subscription.id);
+            if (subscribers.remove(subscription.id) != null) {
+                refreshSubscriberSnapshotLocked();
+            }
         }
         subscription.isolate(error);
         return false;
@@ -306,7 +310,9 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
     /** Removes and interrupts one subscription without sending a terminal callback. */
     private void unsubscribe(Subscription subscription) {
         synchronized (lock) {
-            subscribers.remove(subscription.id);
+            if (subscribers.remove(subscription.id) != null) {
+                refreshSubscriberSnapshotLocked();
+            }
         }
         subscription.close();
     }
@@ -314,8 +320,15 @@ public final class DefaultEventStream<E, R> implements EventStream<E, R> {
     /** Removes a subscription whose own callback failed. */
     private void removeFailedSubscription(Subscription subscription) {
         synchronized (lock) {
-            subscribers.remove(subscription.id);
+            if (subscribers.remove(subscription.id) != null) {
+                refreshSubscriberSnapshotLocked();
+            }
         }
+    }
+
+    /** Replaces the immutable snapshot after any mutation to {@link #subscribers} under {@link #lock}. */
+    private void refreshSubscriberSnapshotLocked() {
+        subscriberSnapshot = subscribers.isEmpty() ? List.of() : List.copyOf(subscribers.values());
     }
 
     /** Terminal delivery marker stored independently from the bounded event queue. */

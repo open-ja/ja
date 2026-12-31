@@ -65,9 +65,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -82,6 +85,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -126,6 +130,8 @@ public final class JsonlAgentStore implements AgentStore {
     private final Path locksDirectory;
     private final DirectorySyncer directorySyncer;
     private final Clock clock;
+    private final boolean useAtomicRewrite;
+    private final ConcurrentHashMap<Path, CachedLog> logCache = new ConcurrentHashMap<>();
 
     /** Creates a store rooted at the supplied path string, creating the directory if absent. */
     public JsonlAgentStore(String directory) {
@@ -134,7 +140,7 @@ public final class JsonlAgentStore implements AgentStore {
 
     /** Creates a store rooted at the supplied directory, creating it if absent. */
     public JsonlAgentStore(Path directory) {
-        this(directory, JsonlAgentStore::forceDirectory, Clock.systemUTC());
+        this(directory, JsonlAgentStore::forceDirectory, Clock.systemUTC(), false);
     }
 
     /**
@@ -142,19 +148,28 @@ public final class JsonlAgentStore implements AgentStore {
      * expiry checks so it stays aligned with the owning {@code AgentRuntime} clock.
      */
     public JsonlAgentStore(Path directory, Clock clock) {
-        this(directory, JsonlAgentStore::forceDirectory, clock);
+        this(directory, JsonlAgentStore::forceDirectory, clock, false);
     }
 
     /** Creates a store with an injectable directory syncer for durability fault testing. */
     JsonlAgentStore(Path directory, DirectorySyncer directorySyncer) {
-        this(directory, directorySyncer, Clock.systemUTC());
+        this(directory, directorySyncer, Clock.systemUTC(), true);
     }
 
     /** Creates a store with injectable directory syncer and clock for deterministic testing. */
     JsonlAgentStore(Path directory, DirectorySyncer directorySyncer, Clock clock) {
+        this(directory, directorySyncer, clock, true);
+    }
+
+    private JsonlAgentStore(
+            Path directory,
+            DirectorySyncer directorySyncer,
+            Clock clock,
+            boolean useAtomicRewrite) {
         Objects.requireNonNull(directory, "directory");
         this.directorySyncer = Objects.requireNonNull(directorySyncer, "directorySyncer");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.useAtomicRewrite = useAtomicRewrite;
         try {
             this.directory = LocalAtomicFiles.ensureDirectory(directory);
             this.locksDirectory = LocalAtomicFiles.ensureDirectory(
@@ -196,7 +211,9 @@ public final class JsonlAgentStore implements AgentStore {
                 throw new SessionConflictException(key.sessionId(), 0L, actualVersion);
             }
             SessionState state = SessionState.create(key, title, metadata, clock);
-            writeLog(path, List.of(SessionStoreJson.sessionLine(state.snapshot())));
+            List<String> lines = new ArrayList<>(1);
+            lines.add(SessionStoreJson.sessionLine(state.snapshot()));
+            writeLog(path, state, lines);
             return state.snapshot();
         });
     }
@@ -238,7 +255,7 @@ public final class JsonlAgentStore implements AgentStore {
             SessionSnapshot before = log.state().snapshot();
             SessionSnapshot after = log.state().branch(expectedVersion, targetEntryId);
             if (!before.equals(after)) {
-                writeLog(path, append(log.lines(), SessionStoreJson.snapshotLine(after)));
+                appendOrRewrite(path, log, SessionStoreJson.snapshotLine(after));
             }
             return after;
         });
@@ -252,7 +269,7 @@ public final class JsonlAgentStore implements AgentStore {
         return withLock(path, () -> {
             Log log = readRequiredLog(path, key);
             SessionSnapshot after = log.state().updateMetadata(expectedVersion, title, metadata);
-            writeLog(path, append(log.lines(), SessionStoreJson.snapshotLine(after)));
+            appendOrRewrite(path, log, SessionStoreJson.snapshotLine(after));
             return after;
         });
     }
@@ -313,10 +330,12 @@ public final class JsonlAgentStore implements AgentStore {
                     }
                     Files.deleteIfExists(path);
                 }
+                logCache.remove(path);
                 deleteDirectoryRecursively(attachmentDirectory(path));
                 cleanupOrphanedLogTemps(path);
                 return null;
             } catch (IOException error) {
+                logCache.remove(path);
                 throw new SessionStorageException("Cannot delete session file: " + path, error);
             }
         });
@@ -368,11 +387,13 @@ public final class JsonlAgentStore implements AgentStore {
                 if (!refs.isEmpty()) {
                     entriesLine.put("attachments", toRefArray(refs));
                 }
-                writeLog(path, List.of(
-                        SessionStoreJson.sessionLine(header),
-                        SessionStoreJson.toJson(entriesLine.build())));
+                List<String> lines = new ArrayList<>(2);
+                lines.add(SessionStoreJson.sessionLine(header));
+                lines.add(SessionStoreJson.toJson(entriesLine.build()));
+                writeLog(path, seeded.state(), lines);
                 cleanupAttachmentBackups(written);
             } catch (RuntimeException error) {
+                logCache.remove(path);
                 rollbackAttachments(written, error);
                 throw error;
             }
@@ -391,7 +412,13 @@ public final class JsonlAgentStore implements AgentStore {
             if (delta.result().idempotentReplay()) {
                 return delta.result();
             }
-            AttachmentWrite written = writeAttachments(path, command.initialBatch().attachments());
+            AttachmentWrite written;
+            try {
+                written = writeAttachments(path, command.initialBatch().attachments());
+            } catch (RuntimeException error) {
+                logCache.remove(path);
+                throw error;
+            }
             try {
                 String line = SessionStoreJson.runStartLine(
                         delta.result().session(),
@@ -402,9 +429,10 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.result().run(),
                         delta.result().checkpoint(),
                         delta.journalEvents());
-                writeLog(path, append(log.lines(), line));
+                appendOrRewrite(path, log, line);
                 cleanupAttachmentBackups(written);
             } catch (RuntimeException error) {
+                logCache.remove(path);
                 rollbackAttachments(written, error);
                 throw error;
             }
@@ -428,7 +456,7 @@ public final class JsonlAgentStore implements AgentStore {
             if (claimed.isEmpty()) {
                 return Optional.empty();
             }
-            writeLog(path, append(log.lines(), SessionStoreJson.runLeaseLine("run-claim", claimed.get())));
+            appendOrRewrite(path, log, SessionStoreJson.runLeaseLine("run-claim", claimed.get()));
             return Optional.of(claimed.get().fence());
         });
     }
@@ -451,7 +479,7 @@ public final class JsonlAgentStore implements AgentStore {
             if (!outcome.result().isOwned()) {
                 return RenewResult.fenceLost();
             }
-            writeLog(path, append(log.lines(), SessionStoreJson.runLeaseLine("run-renew", outcome.updatedRun())));
+            appendOrRewrite(path, log, SessionStoreJson.runRenewLine(outcome.updatedRun()));
             return outcome.result();
         });
     }
@@ -474,7 +502,7 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.clearCheckpoint(),
                         delta.suspensions(),
                         delta.journalEvents());
-                writeLog(path, append(log.lines(), line));
+                appendOrRewrite(path, log, line);
             }
             return delta.result();
         }));
@@ -564,7 +592,13 @@ public final class JsonlAgentStore implements AgentStore {
                 return delta.result();
             }
             List<StoredAttachment> attachments = attachmentsOf(commit);
-            AttachmentWrite written = writeAttachments(path, attachments);
+            AttachmentWrite written;
+            try {
+                written = writeAttachments(path, attachments);
+            } catch (RuntimeException error) {
+                logCache.remove(path);
+                throw error;
+            }
             try {
                 // Embed consumed durable commands directly inside the single run-commit JSONL line
                 // so crash tail truncation can never split a commit from its command consumption.
@@ -582,9 +616,10 @@ public final class JsonlAgentStore implements AgentStore {
                         delta.resolutionFingerprint(),
                         delta.consumedCommandIds(),
                         delta.result().run().updatedAt());
-                writeLog(path, append(log.lines(), line));
+                appendOrRewrite(path, log, line);
                 cleanupAttachmentBackups(written);
             } catch (RuntimeException error) {
+                logCache.remove(path);
                 rollbackAttachments(written, error);
                 throw error;
             }
@@ -797,20 +832,21 @@ public final class JsonlAgentStore implements AgentStore {
             return withLock(childPath, () -> {
                 AttachmentWrite written = writeAttachments(childPath, admission.initialBatch().attachments());
                 try {
-                    List<String> lines = List.of(
-                            SessionStoreJson.sessionLine(header),
-                            SessionStoreJson.runStartLine(
-                                    finalSnapshot,
-                                    built.entries(),
-                                    refs,
-                                    admission.operationKey(),
-                                    admission.requestFingerprint(),
-                                    admission.initialRun(),
-                                    admission.initialCheckpoint(),
-                                    built.journalEvents()));
-                    writeLog(childPath, lines);
+                    List<String> lines = new ArrayList<>(2);
+                    lines.add(SessionStoreJson.sessionLine(header));
+                    lines.add(SessionStoreJson.runStartLine(
+                            finalSnapshot,
+                            built.entries(),
+                            refs,
+                            admission.operationKey(),
+                            admission.requestFingerprint(),
+                            admission.initialRun(),
+                            admission.initialCheckpoint(),
+                            built.journalEvents()));
+                    writeLog(childPath, built.state(), lines);
                     cleanupAttachmentBackups(written);
                 } catch (RuntimeException error) {
+                    logCache.remove(childPath);
                     rollbackAttachments(written, error);
                     throw error;
                 }
@@ -866,7 +902,7 @@ public final class JsonlAgentStore implements AgentStore {
             Log log = readRequiredLog(path, runKey.sessionKey());
             SuspensionSubmitResult result = log.state().submit(runKey, batchId, submission, now);
             if (!result.idempotentReplay()) {
-                writeLog(path, append(log.lines(), SessionStoreJson.suspensionSubmitLine(result.batch())));
+                appendOrRewrite(path, log, SessionStoreJson.suspensionSubmitLine(result.batch()));
             }
             return result;
         });
@@ -887,7 +923,7 @@ public final class JsonlAgentStore implements AgentStore {
             verifyHeaderKey(log.state(), runKey.sessionKey(), path);
             Optional<SuspensionBatch> cancelled = log.state().cancelOpen(runKey, actor, reason, now);
             if (cancelled.isPresent()) {
-                writeLog(path, append(log.lines(), SessionStoreJson.suspensionCancelLine(cancelled.get())));
+                appendOrRewrite(path, log, SessionStoreJson.suspensionCancelLine(cancelled.get()));
             }
             return cancelled;
         });
@@ -963,7 +999,7 @@ public final class JsonlAgentStore implements AgentStore {
             Log log = readRequiredLog(path, command.runKey().sessionKey());
             RunCommandAck ack = log.state().enqueueCommand(command);
             if (!ack.duplicate()) {
-                writeLog(path, append(log.lines(), SessionStoreJson.runCommandLine(ack.command())));
+                appendOrRewrite(path, log, SessionStoreJson.runCommandLine(ack.command()));
             }
             return ack;
         });
@@ -1004,12 +1040,11 @@ public final class JsonlAgentStore implements AgentStore {
             List<RunCommand> updated = log.state().markCommandsConsumed(runKey, fence, commandIds, now);
             if (!updated.isEmpty()) {
                 List<String> updatedIds = updated.stream().map(RunCommand::commandId).toList();
-                writeLog(
+                appendOrRewrite(
                         path,
-                        append(
-                                log.lines(),
-                                SessionStoreJson.runCommandsConsumedLine(
-                                        runKey.runId(), updatedIds, updated.getFirst().consumedAt())));
+                        log,
+                        SessionStoreJson.runCommandsConsumedLine(
+                                runKey.runId(), updatedIds, updated.getFirst().consumedAt()));
             }
             return null;
         });
@@ -1121,7 +1156,7 @@ public final class JsonlAgentStore implements AgentStore {
             SessionSnapshot before = log.state().snapshot();
             SessionSnapshot after = log.state().archive(now);
             if (!before.equals(after)) {
-                writeLog(path, append(log.lines(), SessionStoreJson.snapshotLine(after)));
+                appendOrRewrite(path, log, SessionStoreJson.snapshotLine(after));
             }
             return after;
         });
@@ -1202,10 +1237,12 @@ public final class JsonlAgentStore implements AgentStore {
                             return false;
                         }
                         Files.deleteIfExists(path);
+                        logCache.remove(path);
                         deleteDirectoryRecursively(attachmentDirectory(path));
                         cleanupOrphanedLogTemps(path);
                         return true;
                     } catch (IOException error) {
+                        logCache.remove(path);
                         throw new SessionStorageException("Cannot purge session file: " + path, error);
                     }
                 });
@@ -1243,27 +1280,40 @@ public final class JsonlAgentStore implements AgentStore {
     }
 
     /**
-     * Replays all non-blank log lines into a fresh {@link SessionState}.
+     * Replays all non-blank log lines into a {@link SessionState}, reusing the in-memory cache
+     * whenever the file's {@code (fileSize, lastModifiedTime)} still matches the last verified
+     * read or write under this store instance.
      *
      * <p>If only the final non-blank line fails JSON syntax parsing after a valid header has been
-     * replayed, it is treated as a truncated crash tail, logged, and excluded from the returned
-     * line snapshot so subsequent atomic writes heal the file cleanly. Corrupt headers, mid-file
-     * corruption, or invalid domain transitions always fail fast with {@link SessionStorageException}.
+     * replayed, it is treated as a truncated crash tail, logged, and marked {@code requiresRewrite}
+     * so the next mutation heals the file with a full atomic rewrite instead of appending behind
+     * the corrupt fragment. Corrupt headers, mid-file corruption, or invalid domain transitions
+     * always fail fast with {@link SessionStorageException}.
      */
     private Log readLog(Path path) {
+        BasicFileAttributes attrs;
         try {
-            if (!Files.exists(path)) {
-                return new Log(null, List.of());
-            }
-            List<String> rawLines = Files.readAllLines(path, StandardCharsets.UTF_8);
-            List<String> nonBlank = new ArrayList<>(rawLines.size());
-            for (String line : rawLines) {
-                if (!line.isBlank()) {
-                    nonBlank.add(line);
-                }
-            }
+            attrs = Files.readAttributes(path, BasicFileAttributes.class);
+        } catch (NoSuchFileException missing) {
+            logCache.remove(path);
+            return Log.empty();
+        } catch (IOException error) {
+            logCache.remove(path);
+            throw new SessionStorageException("Cannot stat session file: " + path, error);
+        }
+        CachedLog hit = logCache.get(path);
+        if (hit != null
+                && hit.fileSize == attrs.size()
+                && hit.lastModifiedTime.equals(attrs.lastModifiedTime())) {
+            return new Log(hit.state, hit.lines, hit.requiresRewrite);
+        }
+        try {
+            byte[] raw = Files.readAllBytes(path);
+            boolean missingTrailingNewline = raw.length > 0 && raw[raw.length - 1] != '\n';
+            List<String> nonBlank = readNonBlankLines(new String(raw, StandardCharsets.UTF_8));
             List<String> validLines = new ArrayList<>(nonBlank.size());
             SessionState state = null;
+            boolean tailCorrupted = false;
             for (int index = 0; index < nonBlank.size(); index++) {
                 String line = nonBlank.get(index);
                 JsonObject object;
@@ -1276,6 +1326,7 @@ public final class JsonlAgentStore implements AgentStore {
                                 "Truncating corrupt trailing JSONL line {} in {}",
                                 index + 1,
                                 path);
+                        tailCorrupted = true;
                         break;
                     }
                     throw parseError;
@@ -1283,14 +1334,60 @@ public final class JsonlAgentStore implements AgentStore {
                 state = replayLine(state, object, path, clock);
                 validLines.add(line);
             }
-            return new Log(state, List.copyOf(validLines));
+            boolean requiresRewrite = tailCorrupted || missingTrailingNewline;
+            if (state != null) {
+                logCache.put(
+                        path,
+                        new CachedLog(
+                                state,
+                                validLines,
+                                attrs.size(),
+                                attrs.lastModifiedTime(),
+                                requiresRewrite));
+            } else {
+                logCache.remove(path);
+            }
+            return new Log(state, validLines, requiresRewrite);
         } catch (IOException error) {
+            logCache.remove(path);
             throw new SessionStorageException("Cannot read session file: " + path, error);
         } catch (RuntimeException error) {
+            logCache.remove(path);
             if (error instanceof SessionStorageException storageException) {
                 throw storageException;
             }
             throw new SessionStorageException("Cannot replay session file: " + path, error);
+        }
+    }
+
+    private static List<String> readNonBlankLines(String text) {
+        List<String> nonBlank = new ArrayList<>();
+        int length = text.length();
+        int start = 0;
+        for (int index = 0; index < length; index++) {
+            char ch = text.charAt(index);
+            if (ch == '\n' || ch == '\r') {
+                if (index > start) {
+                    addIfNotBlank(nonBlank, text, start, index);
+                }
+                if (ch == '\r' && index + 1 < length && text.charAt(index + 1) == '\n') {
+                    index++;
+                }
+                start = index + 1;
+            }
+        }
+        if (start < length) {
+            addIfNotBlank(nonBlank, text, start, length);
+        }
+        return nonBlank;
+    }
+
+    private static void addIfNotBlank(List<String> target, String text, int start, int end) {
+        for (int index = start; index < end; index++) {
+            if (!Character.isWhitespace(text.charAt(index))) {
+                target.add(text.substring(start, end));
+                return;
+            }
         }
     }
 
@@ -1331,9 +1428,50 @@ public final class JsonlAgentStore implements AgentStore {
                         SessionStoreJson.optionalJournalEvents(object));
                 yield current;
             }
-            case "run-claim", "run-renew" -> {
+            case "run-claim" -> {
                 SessionState current = requireReplayState(state, path);
                 current.replayRunLease(StoreRecordCodec.runFromJson(object.get("run")));
+                yield current;
+            }
+            case "run-renew" -> {
+                SessionState current = requireReplayState(state, path);
+                JsonValue fullRun = object.get("run");
+                if (fullRun != null && !(fullRun instanceof JsonNull)) {
+                    current.replayRunLease(StoreRecordCodec.runFromJson(fullRun));
+                } else {
+                    String runId = SessionStoreJson.requiredString(object, "runId");
+                    StoredRun existing = current.findRun(runId)
+                            .orElseThrow(() -> JaException.protocolError(
+                                    "Unknown run '" + runId + "' in run-renew record of " + path));
+                    JsonValue fenceValue = object.get("fence");
+                    ExecutionFence fence = (fenceValue == null || fenceValue instanceof JsonNull)
+                            ? null
+                            : StoreRecordCodec.executionFenceFromJson(fenceValue);
+                    Instant updatedAt = Instant.parse(SessionStoreJson.requiredString(object, "updatedAt"));
+                    StoredRun updated = new StoredRun(
+                            existing.key(),
+                            existing.state(),
+                            existing.phase(),
+                            existing.revision(),
+                            fence,
+                            existing.firstEntryId(),
+                            existing.finalEntryId(),
+                            existing.profile(),
+                            existing.accounting(),
+                            existing.outputContractId(),
+                            existing.outputContractFingerprint(),
+                            existing.parentSessionId(),
+                            existing.parentRunId(),
+                            existing.subrunDepth(),
+                            existing.errorCode(),
+                            existing.errorMessage(),
+                            existing.terminalResultJson(),
+                            existing.createdAt(),
+                            updatedAt,
+                            existing.completedAt(),
+                            existing.cancellation());
+                    current.replayRunLease(updated);
+                }
                 yield current;
             }
             case "run-commit" -> {
@@ -1736,7 +1874,51 @@ public final class JsonlAgentStore implements AgentStore {
         }
     }
 
-    private void writeLog(Path path, List<String> lines) {
+    /**
+     * Appends a single JSONL record directly via {@link FileChannel} on the common hot path, or
+     * falls back to a full atomic rewrite when a custom {@link DirectorySyncer} was injected for
+     * fault testing or when {@code log} needs tail/newline repair.
+     */
+    private void appendOrRewrite(Path path, Log log, String line) {
+        if (useAtomicRewrite || log.requiresRewrite()) {
+            List<String> updated = new ArrayList<>(log.lines().size() + 1);
+            updated.addAll(log.lines());
+            updated.add(line);
+            writeLog(path, log.state(), updated);
+            return;
+        }
+        appendLine(path, line, log.state(), log.lines());
+    }
+
+    private void appendLine(Path path, String line, SessionState state, List<String> lines) {
+        byte[] bytes = (line + '\n').getBytes(StandardCharsets.UTF_8);
+        try {
+            try (FileChannel channel = FileChannel.open(
+                    path,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.APPEND)) {
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(false);
+            }
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            lines.add(line);
+            logCache.put(
+                    path,
+                    new CachedLog(state, lines, attrs.size(), attrs.lastModifiedTime(), false));
+        } catch (IOException error) {
+            logCache.remove(path);
+            throw new SessionStorageException("Cannot append session file: " + path, error);
+        } catch (RuntimeException error) {
+            logCache.remove(path);
+            throw error;
+        }
+    }
+
+    private void writeLog(Path path, SessionState state, List<String> lines) {
         cleanupOrphanedLogTemps(path);
         cleanupAttachmentTemps(attachmentDirectory(path));
         Path temporary = null;
@@ -1744,8 +1926,28 @@ public final class JsonlAgentStore implements AgentStore {
             temporary = Files.createTempFile(directory, requiredFileName(path), ".tmp");
             writeBytesDurably(temporary, encodeLines(lines));
             moveAtomically(temporary, path);
+            if (state != null) {
+                BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                List<String> cachedLines = lines instanceof ArrayList<String> mutable
+                        ? mutable
+                        : new ArrayList<>(lines);
+                logCache.put(
+                        path,
+                        new CachedLog(
+                                state,
+                                cachedLines,
+                                attrs.size(),
+                                attrs.lastModifiedTime(),
+                                false));
+            } else {
+                logCache.remove(path);
+            }
         } catch (IOException error) {
+            logCache.remove(path);
             throw new SessionStorageException("Cannot write session file: " + path, error);
+        } catch (RuntimeException error) {
+            logCache.remove(path);
+            throw error;
         } finally {
             if (temporary != null) {
                 try {
@@ -1910,13 +2112,6 @@ public final class JsonlAgentStore implements AgentStore {
         }
     }
 
-    private static List<String> append(List<String> lines, String line) {
-        List<String> updated = new ArrayList<>(lines.size() + 1);
-        updated.addAll(lines);
-        updated.add(line);
-        return List.copyOf(updated);
-    }
-
     private static String requiredFileName(Path path) {
         Objects.requireNonNull(path, "path");
         return Objects.requireNonNull(path.getFileName(), "Path must include a file name").toString();
@@ -1926,7 +2121,18 @@ public final class JsonlAgentStore implements AgentStore {
         return value == null || value.isBlank() ? fallback : value;
     }
 
-    private record Log(SessionState state, List<String> lines) {
+    private record Log(SessionState state, List<String> lines, boolean requiresRewrite) {
+        private static Log empty() {
+            return new Log(null, new ArrayList<>(), false);
+        }
+    }
+
+    private record CachedLog(
+            SessionState state,
+            List<String> lines,
+            long fileSize,
+            FileTime lastModifiedTime,
+            boolean requiresRewrite) {
     }
 
     private record AttachmentWrite(

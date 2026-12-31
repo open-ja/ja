@@ -199,12 +199,17 @@ public final class MicrometerAgentObservation {
         private final Map<String, Observation> modelObservations = new HashMap<>();
         private final Map<String, Observation> toolObservations = new HashMap<>();
 
+        private volatile boolean hasOpenObservation;
+
         /** Creation is internal to {@link MicrometerAgentObservation#newRunObservation()}. */
         private RunObservation() {
         }
 
         /** Starts the explicit root run segment with no implicit thread-local parent. */
         public void onRunStarted() {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (runObservation != null) {
@@ -212,6 +217,9 @@ public final class MicrometerAgentObservation {
                     }
                     previousSegment = null;
                     runObservation = startObservation(RUN, null, runKeyValues(), null);
+                    if (runObservation != null) {
+                        hasOpenObservation = true;
+                    }
                 }
             } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja run observation", failure);
@@ -220,6 +228,9 @@ public final class MicrometerAgentObservation {
 
         /** Starts one child turn observation under the current run segment. */
         public void onTurnStarted(int turnIndex) {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (activeTurnIndex != null && activeTurnIndex == turnIndex) {
@@ -230,6 +241,7 @@ public final class MicrometerAgentObservation {
                     }
                     activeTurnIndex = turnIndex;
                     turnObservation = startObservation(TURN, runObservation, null, null);
+                    hasOpenObservation = true;
                 }
             } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja turn observation", failure);
@@ -238,6 +250,9 @@ public final class MicrometerAgentObservation {
 
         /** Finishes the active turn observation with a low-cardinality outcome. */
         public void onTurnEnded(int turnIndex, String outcome) {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (activeTurnIndex == null || activeTurnIndex != turnIndex) {
@@ -258,6 +273,9 @@ public final class MicrometerAgentObservation {
                 String provider,
                 String api,
                 String model) {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (key == null) {
@@ -272,6 +290,7 @@ public final class MicrometerAgentObservation {
                             MODEL, parent, modelKeyValues(provider, api, model), null);
                     if (observation != null) {
                         modelObservations.put(key, observation);
+                        hasOpenObservation = true;
                     }
                 }
             } catch (RuntimeException failure) {
@@ -289,6 +308,9 @@ public final class MicrometerAgentObservation {
          * usage strictly as high-cardinality (span-only) key-values.
          */
         public void onModelEnded(String key, String outcome, String stopReason, Usage usage) {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (key == null) {
@@ -324,6 +346,9 @@ public final class MicrometerAgentObservation {
 
         /** Starts one tool observation as a child of the active turn (or run fallback). */
         public void onToolStarted(String toolCallId, String toolName) {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (toolCallId == null || toolObservations.containsKey(toolCallId)) {
@@ -338,6 +363,7 @@ public final class MicrometerAgentObservation {
                             TOOL, parent, toolKeyValues(toolName), highCardinality);
                     if (observation != null) {
                         toolObservations.put(toolCallId, observation);
+                        hasOpenObservation = true;
                     }
                 }
             } catch (RuntimeException failure) {
@@ -347,6 +373,9 @@ public final class MicrometerAgentObservation {
 
         /** Stops a tool observation with its low-cardinality outcome. */
         public void onToolEnded(String toolCallId, String outcome) {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (toolCallId == null) {
@@ -371,6 +400,9 @@ public final class MicrometerAgentObservation {
 
         /** Starts a suspension observation with a bounded low-cardinality kind attribute. */
         private void onSuspensionOpened(String observationName, String kind) {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (suspensionObservation != null) {
@@ -381,6 +413,9 @@ public final class MicrometerAgentObservation {
                     values.put("kind", normalizeSuspensionKind(kind));
                     suspensionObservation =
                             startObservation(observationName, parent, values, null);
+                    if (suspensionObservation != null) {
+                        hasOpenObservation = true;
+                    }
                 }
             } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja suspension observation", failure);
@@ -404,6 +439,9 @@ public final class MicrometerAgentObservation {
 
         /** Starts a compaction observation under the active turn (or run fallback). */
         public void onCompactionStarted(String trigger) {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (compactionObservation != null) {
@@ -416,6 +454,9 @@ public final class MicrometerAgentObservation {
                             LowCardinalityTags.GEN_AI_OPERATION_NAME,
                             tags.operationName("compaction"));
                     compactionObservation = startObservation(COMPACTION, parent, values, null);
+                    if (compactionObservation != null) {
+                        hasOpenObservation = true;
+                    }
                 }
             } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja compaction observation", failure);
@@ -432,6 +473,9 @@ public final class MicrometerAgentObservation {
                 String strategy,
                 CompactionStatus status,
                 String reason) {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     Observation observation = compactionObservation;
@@ -460,6 +504,9 @@ public final class MicrometerAgentObservation {
          */
         public void onCompactionEnded(
                 String trigger, String strategy, String outcome, Boolean recoverable) {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     Observation observation = compactionObservation;
@@ -494,6 +541,9 @@ public final class MicrometerAgentObservation {
          * stopped run segment as the parent for the resumed segment.
          */
         public void onSuspended() {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     stopOpenChildren(null);
@@ -513,6 +563,9 @@ public final class MicrometerAgentObservation {
          * reopens a turn span when a turn was logically in progress at suspension time.
          */
         public void onResumed() {
+            if (!isActive()) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     if (runObservation != null) {
@@ -524,6 +577,9 @@ public final class MicrometerAgentObservation {
                     if (activeTurnIndex != null) {
                         turnObservation = startObservation(TURN, runObservation, null, null);
                     }
+                    if (runObservation != null || turnObservation != null) {
+                        hasOpenObservation = true;
+                    }
                 }
             } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to resume Ja run observation", failure);
@@ -532,6 +588,9 @@ public final class MicrometerAgentObservation {
 
         /** Stops all remaining observations and attaches the terminal outcome to open spans. */
         public void onTerminal(String outcome) {
+            if (!isActive() && !hasOpenObservation) {
+                return;
+            }
             try {
                 synchronized (lock) {
                     stopOpenChildren(outcome);
@@ -545,6 +604,7 @@ public final class MicrometerAgentObservation {
                     previousSegment = null;
                     modelObservations.clear();
                     toolObservations.clear();
+                    hasOpenObservation = false;
                 }
             } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja run observation", failure);

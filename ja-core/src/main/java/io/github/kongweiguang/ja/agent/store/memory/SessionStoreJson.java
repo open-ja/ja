@@ -98,11 +98,27 @@ public final class SessionStoreJson {
         return toJson(builder.build());
     }
 
-    /** Builds a {@code run-lease} line persisting claim or renew updates. */
+    /** Builds a {@code run-lease} line persisting claim or legacy full-run renew updates. */
     public static String runLeaseLine(String kind, StoredRun run) {
         return toJson(JsonObject.builder()
                 .put("kind", kind)
                 .put("run", StoreRecordCodec.runToJson(run))
+                .build());
+    }
+
+    /**
+     * Builds a compact {@code run-renew} line carrying only the run identifier, updated lease
+     * fence, and timestamp so heartbeats do not re-encode the immutable {@code RunProfileSnapshot}.
+     */
+    public static String runRenewLine(StoredRun run) {
+        Objects.requireNonNull(run, "run");
+        return toJson(JsonObject.builder()
+                .put("kind", "run-renew")
+                .put("runId", run.runId())
+                .put("fence", run.fence() == null
+                        ? JsonNull.INSTANCE
+                        : StoreRecordCodec.executionFenceToJson(run.fence()))
+                .put("updatedAt", run.updatedAt().toString())
                 .build());
     }
 

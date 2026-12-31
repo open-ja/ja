@@ -310,17 +310,18 @@ public final class JdbcRunCommitExecutor {
                 connection, session, session.version(), session.tipEntryId(), c.entries().entries());
         List<ToolIntent> sortedIntents = RunTransitionRules.validateIntentsForRun(run.key(), c.intents());
         RunTransitionRules.verifyPrepareToolBatch(run, c, sortedIntents);
-        Set<String> checkedBatchIds = new HashSet<>();
-        for (ToolIntent intent : sortedIntents) {
-            if (checkedBatchIds.add(intent.batchId())
-                    && !intentDao.findBatch(connection, run.key(), intent.batchId()).isEmpty()) {
+        if (!sortedIntents.isEmpty()) {
+            String batchId = sortedIntents.getFirst().batchId();
+            if (intentDao.hasBatch(connection, run.key(), batchId)) {
                 throw JaException.invalidArgument(
-                        "ToolIntent batch '" + intent.batchId() + "' is already prepared for run '"
+                        "ToolIntent batch '" + batchId + "' is already prepared for run '"
                                 + run.runId() + "'");
             }
-            if (intentDao.isExecutionKeyOwnedByOther(connection, intent)) {
+            Optional<String> conflictingKey = intentDao.findConflictingExecutionKey(
+                    connection, session.key(), sortedIntents);
+            if (conflictingKey.isPresent()) {
                 throw JaException.invalidArgument(
-                        "Duplicate tool intent executionKey: " + intent.executionKey());
+                        "Duplicate tool intent executionKey: " + conflictingKey.get());
             }
         }
         entryDao.insertEntries(connection, session.key(), entries);
@@ -331,9 +332,7 @@ public final class JdbcRunCommitExecutor {
         if (!updatedSession.equals(session)) {
             sessionDao.updateHeader(connection, updatedSession);
         }
-        for (ToolIntent intent : sortedIntents) {
-            intentDao.upsert(connection, intent, now);
-        }
+        intentDao.insertBatch(connection, sortedIntents, now);
         if (openingSuspension) {
             suspensionDao.insertBatch(connection, c.suspension(), now);
         }

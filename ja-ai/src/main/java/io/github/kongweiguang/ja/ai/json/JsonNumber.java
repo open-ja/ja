@@ -11,6 +11,10 @@ import java.util.Objects;
  * @param value exact decimal value
  */
 public record JsonNumber(BigDecimal value) implements JsonValue {
+    private static final int CACHE_MIN = -1;
+    private static final int CACHE_MAX = 1024;
+    private static final JsonNumber[] SMALL_INT_CACHE = createSmallIntCache();
+
     /** Rejects null and non-finite numeric representations at the domain boundary. */
     public JsonNumber {
         Objects.requireNonNull(value, "value");
@@ -35,9 +39,26 @@ public record JsonNumber(BigDecimal value) implements JsonValue {
         }
     }
 
+    /** Returns a cached instance for common small integers, otherwise allocates a new number. */
+    public static JsonNumber of(long value) {
+        if (value >= CACHE_MIN && value <= CACHE_MAX) {
+            return SMALL_INT_CACHE[(int) (value - CACHE_MIN)];
+        }
+        return new JsonNumber(value);
+    }
+
     /** Creates a number from an exact decimal. */
     public static JsonNumber of(BigDecimal value) {
         return new JsonNumber(value);
+    }
+
+    /** Pre-populates cached instances for {@code -1..1024} to avoid repeated small-integer allocations. */
+    private static JsonNumber[] createSmallIntCache() {
+        JsonNumber[] cache = new JsonNumber[CACHE_MAX - CACHE_MIN + 1];
+        for (int i = 0; i < cache.length; i++) {
+            cache[i] = new JsonNumber(BigDecimal.valueOf(CACHE_MIN + i));
+        }
+        return cache;
     }
 
     /** Returns this value as an int, rejecting fractional or overflowing values. */

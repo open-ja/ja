@@ -21,6 +21,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Attachment policy enforcing strict base64 decoding, structural validation, capability negotiation,
@@ -33,6 +34,10 @@ import java.util.Objects;
  * @author kongweiguang
  */
 public final class AttachmentPolicy {
+    private static final int MAX_VALIDATED_CACHE = 256;
+    private static final ConcurrentHashMap<ValidatedCacheKey, Integer> VALIDATED_CACHE =
+            new ConcurrentHashMap<>();
+
     private final AttachmentLimits limits;
 
     /**
@@ -163,7 +168,7 @@ public final class AttachmentPolicy {
                 boolean collectDecoded = validatedCollector != null;
                 DecodedAttachment decoded =
                         validateAttachment(attachment, effectiveLimits, mimeType, collectDecoded);
-                totalDecodedBytes = checkedAdd(totalDecodedBytes, decoded.decodedBytes().length);
+                totalDecodedBytes = checkedAdd(totalDecodedBytes, decoded.decodedLength());
                 totalEncodedBytes = checkedAdd(totalEncodedBytes, attachment.base64Data().length());
                 if (totalDecodedBytes > effectiveLimits.maxRequestBytes()) {
                     throw JaException.attachmentTooLarge(
@@ -208,10 +213,28 @@ public final class AttachmentPolicy {
             throw JaException.invalidAttachment(
                     "Attachment modality does not match its MIME type: " + mimeType);
         }
+        String fileName = null;
         if (attachment instanceof DocumentContent document) {
-            MediaFormatInspector.validateFileName(document.fileName());
+            fileName = document.fileName();
+            MediaFormatInspector.validateFileName(fileName);
         }
-        byte[] decodedBytes = decodeStrictBase64(attachment.base64Data(), effectiveLimits.maxFileBytes());
+        String base64Data = attachment.base64Data();
+        ValidatedCacheKey cacheKey = base64Data == null
+                ? null
+                : new ValidatedCacheKey(mimeType, fileName, base64Data);
+        if (!computeDigest && cacheKey != null) {
+            Integer cachedLength = VALIDATED_CACHE.get(cacheKey);
+            if (cachedLength != null) {
+                if (cachedLength > effectiveLimits.maxFileBytes()) {
+                    throw JaException.attachmentTooLarge(
+                            "Attachment exceeds the maximum allowed size of "
+                                    + effectiveLimits.maxFileBytes()
+                                    + " bytes");
+                }
+                return new DecodedAttachment(null, cachedLength, null);
+            }
+        }
+        byte[] decodedBytes = decodeStrictBase64(base64Data, effectiveLimits.maxFileBytes());
         if (decodedBytes.length > effectiveLimits.maxFileBytes()) {
             throw JaException.attachmentTooLarge(
                     "Attachment exceeds the maximum allowed size of "
@@ -219,8 +242,19 @@ public final class AttachmentPolicy {
                             + " bytes");
         }
         MediaFormatInspector.validate(mimeType, decodedBytes);
+        if (cacheKey != null) {
+            cacheValidatedLength(cacheKey, decodedBytes.length);
+        }
         String digest = computeDigest ? sha256Hex(decodedBytes) : null;
-        return new DecodedAttachment(decodedBytes, digest);
+        return new DecodedAttachment(decodedBytes, decodedBytes.length, digest);
+    }
+
+    /** Caches only the validated decoded length under a bounded map, never retaining raw bytes. */
+    private static void cacheValidatedLength(ValidatedCacheKey key, int decodedLength) {
+        if (!VALIDATED_CACHE.containsKey(key) && VALIDATED_CACHE.size() >= MAX_VALIDATED_CACHE) {
+            VALIDATED_CACHE.clear();
+        }
+        VALIDATED_CACHE.putIfAbsent(key, decodedLength);
     }
 
     /** Computes the lowercase SHA-256 hex digest of already-validated decoded bytes. */
@@ -378,7 +412,11 @@ public final class AttachmentPolicy {
         }
     }
 
-    /** Decoded bytes and optional digest produced by one validation pass. */
-    private record DecodedAttachment(byte[] decodedBytes, String sha256Hex) {
+    /** Key for validated attachment metadata; never retains decoded byte arrays. */
+    private record ValidatedCacheKey(String mimeType, String fileName, String base64Data) {
+    }
+
+    /** Decoded bytes (null on metadata-only cache hits), length, and optional digest. */
+    private record DecodedAttachment(byte[] decodedBytes, int decodedLength, String sha256Hex) {
     }
 }

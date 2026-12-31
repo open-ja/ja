@@ -79,12 +79,50 @@ public final class SensitiveDataSanitizer {
         if (text == null) {
             return null;
         }
+        if (!mayContainSecret(text)) {
+            return text;
+        }
         String sanitized = replaceJsonSecrets(text);
         sanitized = replaceAuthorizationSchemes(sanitized);
         sanitized = replaceSkKeys(sanitized);
         sanitized = replaceUrlCredentials(sanitized);
         sanitized = replaceKeyValueSecrets(sanitized);
         return sanitized.replace(PLACEHOLDER, REDACTED);
+    }
+
+    /**
+     * Single-pass zero-allocation pre-scan proving none of the five redaction passes or the final
+     * placeholder replacement can match when this returns {@code false}.
+     *
+     * <p>Necessary conditions checked across all passes (ASCII case-insensitive, matching the
+     * non-unicode {@code (?i)} flags on the compiled patterns):
+     * <ul>
+     *   <li>{@code replaceJsonSecrets}: requires {@code "} and {@code :} (covered by {@code :})</li>
+     *   <li>{@code replaceAuthorizationSchemes}: requires {@code bearer} or {@code basic} followed by whitespace</li>
+     *   <li>{@code replaceSkKeys}: requires {@code sk-}</li>
+     *   <li>{@code replaceUrlCredentials}: requires {@code ://} and {@code @} (covered by {@code :})</li>
+     *   <li>{@code replaceKeyValueSecrets}: requires {@code :} or {@code =}</li>
+     *   <li>final placeholder replacement: requires {@code \u0001}</li>
+     * </ul>
+     */
+    private static boolean mayContainSecret(String text) {
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char c = text.charAt(i);
+            if (c == ':' || c == '=' || c == '\u0001') {
+                return true;
+            }
+            if ((c == 's' || c == 'S')
+                    && i + 2 < length
+                    && (text.charAt(i + 1) == 'k' || text.charAt(i + 1) == 'K')
+                    && text.charAt(i + 2) == '-') {
+                return true;
+            }
+            if ((c == 'b' || c == 'B') && startsWithAuthorizationScheme(text, i)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -183,11 +221,14 @@ public final class SensitiveDataSanitizer {
     /** Keeps the Bearer or Basic scheme marker but removes the credential value. */
     private static String replaceAuthorizationSchemes(String text) {
         Matcher matcher = AUTHORIZATION_SCHEME.matcher(text);
-        StringBuffer output = new StringBuffer();
-        while (matcher.find()) {
+        if (!matcher.find()) {
+            return text;
+        }
+        StringBuilder output = new StringBuilder(text.length());
+        do {
             String replacement = matcher.group(1) + " " + PLACEHOLDER;
             matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
-        }
+        } while (matcher.find());
         matcher.appendTail(output);
         return output.toString();
     }
@@ -195,10 +236,13 @@ public final class SensitiveDataSanitizer {
     /** Removes bare upstream API keys beginning with the standard {@code sk-} prefix. */
     private static String replaceSkKeys(String text) {
         Matcher matcher = SK_KEY.matcher(text);
-        StringBuffer output = new StringBuffer();
-        while (matcher.find()) {
-            matcher.appendReplacement(output, Matcher.quoteReplacement(PLACEHOLDER));
+        if (!matcher.find()) {
+            return text;
         }
+        StringBuilder output = new StringBuilder(text.length());
+        do {
+            matcher.appendReplacement(output, Matcher.quoteReplacement(PLACEHOLDER));
+        } while (matcher.find());
         matcher.appendTail(output);
         return output.toString();
     }
@@ -209,11 +253,14 @@ public final class SensitiveDataSanitizer {
      */
     private static String replaceUrlCredentials(String text) {
         Matcher matcher = URL_CREDENTIAL.matcher(text);
-        StringBuffer output = new StringBuffer();
-        while (matcher.find()) {
+        if (!matcher.find()) {
+            return text;
+        }
+        StringBuilder output = new StringBuilder(text.length());
+        do {
             String replacement = matcher.group(1) + PLACEHOLDER + "@";
             matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
-        }
+        } while (matcher.find());
         matcher.appendTail(output);
         return output.toString();
     }

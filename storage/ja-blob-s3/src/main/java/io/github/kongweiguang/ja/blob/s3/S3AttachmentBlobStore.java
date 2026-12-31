@@ -145,7 +145,8 @@ public final class S3AttachmentBlobStore implements AttachmentBlobStore {
                 .metadata(Map.of(SHA256_METADATA_KEY, actualSha256))
                 .build();
         try {
-            s3Client.putObject(request, RequestBody.fromBytes(content.clone()));
+            // RequestBody.fromBytes already copies internally; avoid a redundant clone of large payloads.
+            s3Client.putObject(request, RequestBody.fromBytes(content));
             return storageKey;
         } catch (SdkException error) {
             throw sanitizedFailure("put", storageKey, error);

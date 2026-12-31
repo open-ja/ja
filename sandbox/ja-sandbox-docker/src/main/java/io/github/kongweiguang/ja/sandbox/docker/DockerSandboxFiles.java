@@ -51,7 +51,7 @@ public final class DockerSandboxFiles implements SandboxFiles {
                     + "if [ ! -e \"$target\" ] && [ ! -L \"$target\" ]; then exit 44; fi\n"
                     + "real=$(readlink -f -- \"$target\" 2>/dev/null) || exit 45\n"
                     + "case \"$real\" in \"$root\"|\"$root\"/*) ;; *) exit 45 ;; esac\n"
-                    + "if [ -d \"$target\" ]; then kind=D; size=0; elif [ -p \"$target\" ] || [ ! -f \"$target\" ]; then exit 46; else kind=F; size=$(wc -c < \"$target\" | tr -d ' '); fi\n"
+                    + "if [ -d \"$target\" ]; then kind=D; size=0; elif [ -p \"$target\" ] || [ ! -f \"$target\" ]; then exit 46; else kind=F; size=$(stat -L -c %s -- \"$target\" 2>/dev/null || wc -c < \"$target\" | tr -d ' '); fi\n"
                     + "mtime=$(stat -c %Y -- \"$target\" 2>/dev/null || date -r \"$target\" +%s 2>/dev/null || echo 0)\n"
                     + "printf '%s\\t%s\\t%s\\n' \"$kind\" \"$size\" \"$mtime\"\n";
 
@@ -199,7 +199,7 @@ public final class DockerSandboxFiles implements SandboxFiles {
                     + "if [ -p \"$target\" ] || [ ! -f \"$target\" ]; then exit 46; fi\n"
                     + "real_target=$(readlink -f -- \"$target\" 2>/dev/null) || exit 45\n"
                     + "case \"$real_target\" in \"$root\"|\"$root\"/*) ;; *) exit 45 ;; esac\n"
-                    + "size=$(wc -c < \"$target\" | tr -d ' ')\n"
+                    + "size=$(stat -L -c %s -- \"$target\" 2>/dev/null || wc -c < \"$target\" | tr -d ' ')\n"
                     + "if [ \"$size\" -gt \"$max_bytes\" ]; then exit 47; fi\n"
                     + "cat -- \"$target\"\n";
 

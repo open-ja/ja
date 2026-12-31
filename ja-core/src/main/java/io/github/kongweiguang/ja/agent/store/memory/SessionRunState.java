@@ -174,16 +174,23 @@ final class SessionRunState {
         if (events == null || events.isEmpty()) {
             return List.of();
         }
-        List<JournalEvent> page = new ArrayList<>();
-        for (JournalEvent event : events) {
-            if (event.cursor() > afterCursor) {
-                page.add(event);
-                if (page.size() >= limit) {
-                    break;
-                }
+        // Binary search lower-bound relies on strictly monotonic cursors enforced by
+        // appendJournalDrafts and replayJournalEvents.
+        int lo = 0;
+        int hi = events.size();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (events.get(mid).cursor() <= afterCursor) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        return List.copyOf(page);
+        if (lo >= events.size()) {
+            return List.of();
+        }
+        int end = (int) Math.min(events.size(), (long) lo + limit);
+        return List.copyOf(events.subList(lo, end));
     }
 
     Optional<SessionState.OperationBinding> findOperation(String operationKey) {

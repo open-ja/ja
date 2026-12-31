@@ -38,12 +38,13 @@ import org.slf4j.LoggerFactory;
  */
 public final class ClasspathSkillSource implements SkillSource {
     private static final Logger LOGGER = LoggerFactory.getLogger(ClasspathSkillSource.class);
+    /** Shared thread-safe parser so each source instance reuses a single YAML ObjectMapper. */
+    private static final SkillMarkdownParser SHARED_PARSER = new SkillMarkdownParser();
 
     private final String sourceId;
     private final String classpathPrefix;
     private final int priority;
     private final ClassLoader classLoader;
-    private final SkillMarkdownParser parser;
     private final List<String> skillNames;
     private volatile Map<String, ResourceRef> resources = Map.of();
     private volatile boolean discovered;
@@ -95,7 +96,6 @@ public final class ClasspathSkillSource implements SkillSource {
         this.classpathPrefix = normalizePrefix(classpathPrefix);
         this.priority = priority;
         this.classLoader = Objects.requireNonNull(classLoader, "classLoader");
-        this.parser = new SkillMarkdownParser();
         Objects.requireNonNull(skillNames, "skillNames");
         this.skillNames = List.copyOf(new LinkedHashSet<>(skillNames));
     }
@@ -139,7 +139,7 @@ public final class ClasspathSkillSource implements SkillSource {
             return Optional.empty();
         }
         try (InputStream input = resource.opener().open()) {
-            SkillDocument document = parser.parse(sourceId, resource.location(), input);
+            SkillDocument document = SHARED_PARSER.parse(sourceId, resource.location(), input);
             if (!document.descriptor().name().equals(validName)) {
                 throw new SkillValidationException(
                         "Skill resource name changed from '" + validName + "' to '"
@@ -210,7 +210,7 @@ public final class ClasspathSkillSource implements SkillSource {
         }
         ResourceRef reference = new ResourceRef(location, () -> openResource(candidate.resourceName()));
         try (InputStream input = reference.opener().open()) {
-            SkillDocument document = parser.parse(sourceId, location, input);
+            SkillDocument document = SHARED_PARSER.parse(sourceId, location, input);
             addDescriptor(document.descriptor(), reference, discovery, diagnostics);
         } catch (SkillValidationException error) {
             diagnostics.add(SkillDiagnostic.error(sourceId, location, safeMessage(error)));
@@ -259,7 +259,7 @@ public final class ClasspathSkillSource implements SkillSource {
             URL root, Discovery discovery, List<SkillDiagnostic> diagnostics) {
         try {
             Path directory = Path.of(root.toURI()).toRealPath();
-            FileSystemSkillSource files = new FileSystemSkillSource(sourceId, directory, priority, parser);
+            FileSystemSkillSource files = new FileSystemSkillSource(sourceId, directory, priority, SHARED_PARSER);
             for (SkillDescriptor descriptor : files.list(diagnostics)) {
                 addExplodedDescriptor(directory, descriptor, discovery, diagnostics);
             }

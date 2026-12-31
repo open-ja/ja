@@ -8,6 +8,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolOutputSlice;
 import io.github.kongweiguang.ja.agent.tool.ToolOutputStore;
 import io.github.kongweiguang.ja.store.local.internal.LocalAtomicFiles;
 import io.github.kongweiguang.ja.store.local.internal.LocalPathHasher;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -75,7 +76,7 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
 
         String outputId = "out-" + UUID.randomUUID();
         byte[] utf8Bytes = content.getBytes(StandardCharsets.UTF_8);
-        int totalLines = splitLines(content).size();
+        int totalLines = countLines(content);
         Path sessionDir = LocalPathHasher.sessionDirectory(rootDir, sessionKey);
         Path target = resolveOutputFile(sessionDir, outputId);
 
@@ -117,28 +118,50 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
         if (maxLines < 1) {
             throw new IllegalArgumentException("maxLines must be at least 1");
         }
-        LoadedOutput loaded = loadOwnedOutput(sessionKey, outputId);
-        if (loaded == null) {
+        OwnedOutput owned = resolveOwnedOutput(sessionKey, outputId);
+        if (owned == null) {
             return Optional.empty();
         }
-        List<String> lines = loaded.lines();
-        if (lines.isEmpty() || startLine > lines.size()) {
-            return Optional.of(new ToolOutputSlice(
-                    outputId, "", 0, 0, lines.size(), loaded.totalBytes(), false, 0));
-        }
-        int fromIndex = startLine - 1;
-        int toIndex = (int) Math.min((long) lines.size(), (long) fromIndex + (long) maxLines);
-        String sliceText = String.join("\n", lines.subList(fromIndex, toIndex));
-        boolean truncated = toIndex < lines.size();
-        return Optional.of(new ToolOutputSlice(
-                outputId,
-                sliceText,
-                startLine,
-                toIndex,
-                lines.size(),
-                loaded.totalBytes(),
-                truncated,
-                0));
+        long endLineLimit = (long) startLine + (long) maxLines - 1L;
+        return LocalAtomicFiles.withStripeLock(owned.sessionDir(), () -> {
+            ensureOpen();
+            if (!Files.isRegularFile(owned.target())) {
+                return Optional.empty();
+            }
+            try {
+                long totalBytes = Files.size(owned.target());
+                List<String> sliceLines = new ArrayList<>();
+                int[] totalLines = new int[1];
+                try (BufferedReader reader =
+                        Files.newBufferedReader(owned.target(), StandardCharsets.UTF_8)) {
+                    streamLines(reader, (lineNumber, line) -> {
+                        totalLines[0] = lineNumber;
+                        if (lineNumber >= startLine && lineNumber <= endLineLimit) {
+                            sliceLines.add(line);
+                        }
+                    });
+                }
+                int lineCount = totalLines[0];
+                if (lineCount == 0 || startLine > lineCount) {
+                    return Optional.of(new ToolOutputSlice(
+                            outputId, "", 0, 0, lineCount, totalBytes, false, 0));
+                }
+                int endLine = startLine + sliceLines.size() - 1;
+                boolean truncated = endLine < lineCount;
+                return Optional.of(new ToolOutputSlice(
+                        outputId,
+                        String.join("\n", sliceLines),
+                        startLine,
+                        endLine,
+                        lineCount,
+                        totalBytes,
+                        truncated,
+                        0));
+            } catch (IOException error) {
+                throw new SessionStorageException(
+                        "Cannot read local tool output: " + owned.safeId(), error);
+            }
+        });
     }
 
     /**
@@ -159,44 +182,57 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
         if (maxMatches < 1) {
             throw new IllegalArgumentException("maxMatches must be at least 1");
         }
-        LoadedOutput loaded = loadOwnedOutput(sessionKey, outputId);
-        if (loaded == null) {
+        OwnedOutput owned = resolveOwnedOutput(sessionKey, outputId);
+        if (owned == null) {
             return Optional.empty();
         }
         String needle = query.toLowerCase(Locale.ROOT);
-        List<String> lines = loaded.lines();
-        List<String> matched = new ArrayList<>();
-        int totalMatches = 0;
-        int firstMatchedLine = 0;
-        int lastReturnedLine = 0;
-        for (int index = 0; index < lines.size(); index++) {
-            String line = lines.get(index);
-            if (!line.toLowerCase(Locale.ROOT).contains(needle)) {
-                continue;
+        return LocalAtomicFiles.withStripeLock(owned.sessionDir(), () -> {
+            ensureOpen();
+            if (!Files.isRegularFile(owned.target())) {
+                return Optional.empty();
             }
-            totalMatches++;
-            if (matched.size() < maxMatches) {
-                int lineNumber = index + 1;
-                if (firstMatchedLine == 0) {
-                    firstMatchedLine = lineNumber;
+            try {
+                long totalBytes = Files.size(owned.target());
+                List<String> matched = new ArrayList<>();
+                int[] counters = new int[4];
+                try (BufferedReader reader =
+                        Files.newBufferedReader(owned.target(), StandardCharsets.UTF_8)) {
+                    streamLines(reader, (lineNumber, line) -> {
+                        counters[0] = lineNumber;
+                        if (!line.toLowerCase(Locale.ROOT).contains(needle)) {
+                            return;
+                        }
+                        counters[1]++;
+                        if (matched.size() < maxMatches) {
+                            if (counters[2] == 0) {
+                                counters[2] = lineNumber;
+                            }
+                            counters[3] = lineNumber;
+                            matched.add(lineNumber + ": " + line);
+                        }
+                    });
                 }
-                lastReturnedLine = lineNumber;
-                matched.add(lineNumber + ": " + line);
+                int lineCount = counters[0];
+                int totalMatches = counters[1];
+                if (totalMatches == 0) {
+                    return Optional.of(new ToolOutputSlice(
+                            outputId, "", 0, 0, lineCount, totalBytes, false, 0));
+                }
+                return Optional.of(new ToolOutputSlice(
+                        outputId,
+                        String.join("\n", matched),
+                        counters[2],
+                        counters[3],
+                        lineCount,
+                        totalBytes,
+                        totalMatches > maxMatches,
+                        totalMatches));
+            } catch (IOException error) {
+                throw new SessionStorageException(
+                        "Cannot read local tool output: " + owned.safeId(), error);
             }
-        }
-        if (totalMatches == 0) {
-            return Optional.of(new ToolOutputSlice(
-                    outputId, "", 0, 0, lines.size(), loaded.totalBytes(), false, 0));
-        }
-        return Optional.of(new ToolOutputSlice(
-                outputId,
-                String.join("\n", matched),
-                firstMatchedLine,
-                lastReturnedLine,
-                lines.size(),
-                loaded.totalBytes(),
-                totalMatches > maxMatches,
-                totalMatches));
+        });
     }
 
     /** Recursively removes all stored tool outputs belonging to {@code sessionKey}. */
@@ -229,7 +265,7 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
         }
     }
 
-    private LoadedOutput loadOwnedOutput(SessionKey sessionKey, String outputId) {
+    private OwnedOutput resolveOwnedOutput(SessionKey sessionKey, String outputId) {
         if (outputId == null) {
             return null;
         }
@@ -242,20 +278,7 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
         }
         Path sessionDir = LocalPathHasher.sessionDirectory(rootDir, sessionKey);
         Path target = resolveOutputFile(sessionDir, safeId);
-        return LocalAtomicFiles.withStripeLock(sessionDir, () -> {
-            ensureOpen();
-            if (!Files.isRegularFile(target)) {
-                return null;
-            }
-            try {
-                byte[] raw = Files.readAllBytes(target);
-                String text = new String(raw, StandardCharsets.UTF_8);
-                return new LoadedOutput(raw.length, splitLines(text));
-            } catch (IOException error) {
-                throw new SessionStorageException(
-                        "Cannot read local tool output: " + safeId, error);
-            }
-        });
+        return new OwnedOutput(safeId, sessionDir, target);
     }
 
     private static Path resolveOutputFile(Path sessionDir, String safeId) {
@@ -266,12 +289,74 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
         return target;
     }
 
-    /** Splits text on Unicode line breaks, returning an empty list for empty content. */
-    private static List<String> splitLines(String text) {
-        if (text.isEmpty()) {
-            return List.of();
+    /**
+     * Streams lines from a UTF-8 reader matching {@code text.split("\\R", -1)} semantics without
+     * materializing the full file into memory.
+     */
+    private static void streamLines(BufferedReader reader, LineConsumer consumer) throws IOException {
+        char[] buffer = new char[8192];
+        StringBuilder current = new StringBuilder();
+        boolean sawAnyChar = false;
+        boolean endedWithBreak = false;
+        boolean pendingLf = false;
+        int lineNumber = 0;
+        int read;
+        while ((read = reader.read(buffer)) != -1) {
+            for (int i = 0; i < read; i++) {
+                char ch = buffer[i];
+                if (pendingLf) {
+                    pendingLf = false;
+                    if (ch == '\n') {
+                        continue;
+                    }
+                }
+                sawAnyChar = true;
+                if (isLineBreak(ch)) {
+                    lineNumber++;
+                    consumer.accept(lineNumber, current.toString());
+                    current.setLength(0);
+                    endedWithBreak = true;
+                    pendingLf = ch == '\r';
+                } else {
+                    current.append(ch);
+                    endedWithBreak = false;
+                }
+            }
         }
-        return List.of(text.split("\\R", -1));
+        if (sawAnyChar) {
+            // Matches split("\\R", -1): a trailing line terminator emits a final empty line.
+            lineNumber++;
+            consumer.accept(lineNumber, endedWithBreak ? "" : current.toString());
+        }
+    }
+
+    /** Counts lines matching {@code text.split("\\R", -1).length} without allocating a line list. */
+    private static int countLines(String text) {
+        if (text.isEmpty()) {
+            return 0;
+        }
+        int lines = 1;
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char ch = text.charAt(i);
+            if (isLineBreak(ch)) {
+                lines++;
+                if (ch == '\r' && i + 1 < length && text.charAt(i + 1) == '\n') {
+                    i++;
+                }
+            }
+        }
+        return lines;
+    }
+
+    private static boolean isLineBreak(int ch) {
+        return ch == '\n'
+                || ch == '\r'
+                || ch == '\u000B'
+                || ch == '\u000C'
+                || ch == '\u0085'
+                || ch == '\u2028'
+                || ch == '\u2029';
     }
 
     private static void requireNonBlank(String value, String name) {
@@ -280,6 +365,11 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
         }
     }
 
-    private record LoadedOutput(long totalBytes, List<String> lines) {
+    private record OwnedOutput(String safeId, Path sessionDir, Path target) {
+    }
+
+    @FunctionalInterface
+    private interface LineConsumer {
+        void accept(int lineNumber, String line);
     }
 }

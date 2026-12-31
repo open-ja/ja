@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,7 +41,8 @@ import redis.clients.jedis.JedisPool;
  */
 public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(RedisExecutionAdmission.class);
-    private static final long POLL_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(25L);
+    private static final long INITIAL_BACKOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(5L);
+    private static final long MAX_BACKOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(80L);
     private static final long PEXPIRE_GRACE_MS = 5_000L;
     private static final long CLOSE_AWAIT_SECONDS = 1L;
 
@@ -500,10 +502,13 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     }
 
     /**
-     * Polls Redis in short slices until acquired, cancelled, closed, or deadline expires.
+     * Polls Redis with bounded exponential backoff and equal jitter until acquired, cancelled,
+     * closed, or deadline expires.
      *
      * <p>The lifecycle read lock is acquired only per Redis attempt and registration, never across
-     * {@code sleep()}, so {@link #close()} is never stalled by waiting callers.
+     * {@code sleep()}, so {@link #close()} is never stalled by waiting callers. Equal jitter
+     * across {@code [backoff/2, backoff]} (5ms to 80ms cap) prevents synchronized {@code EVALSHA}
+     * thundering herds under contention while avoiding zero-length spins.
      */
     private void acquireLease(
             ActiveLease lease,
@@ -516,6 +521,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             boolean incrementLocalTool,
             Runnable onRegistered) {
         boolean attempted = false;
+        long backoffNanos = INITIAL_BACKOFF_NANOS;
         while (true) {
             if (cancellation.isCancelled()) {
                 throw JaException.cancelled(cancellationReason(cancellation, scope));
@@ -542,7 +548,8 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
             if (remainingNanos <= 0L) {
                 throwTimeoutOrClosed(scope, budgetBound);
             }
-            long sleepNanos = Math.min(remainingNanos, POLL_SLICE_NANOS);
+            long sleepNanos = computeBackoffSleepNanos(backoffNanos, remainingNanos);
+            backoffNanos = Math.min(backoffNanos * 2L, MAX_BACKOFF_NANOS);
             try {
                 TimeUnit.NANOSECONDS.sleep(sleepNanos);
             } catch (InterruptedException interrupted) {
@@ -552,6 +559,23 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                         interrupted);
             }
         }
+    }
+
+    /**
+     * Computes an equal-jittered sleep duration in {@code [backoff/2, backoff]} clamped to
+     * {@code remainingNanos} so contending callers disperse Redis polls without oversleeping.
+     */
+    static long computeBackoffSleepNanos(long backoffNanos, long remainingNanos) {
+        if (remainingNanos <= 0L) {
+            return 0L;
+        }
+        long bounded = Math.min(Math.max(1L, backoffNanos), MAX_BACKOFF_NANOS);
+        long half = bounded / 2L;
+        if (half == 0L) {
+            return Math.min(remainingNanos, bounded);
+        }
+        long jitter = ThreadLocalRandom.current().nextLong(bounded - half + 1L);
+        return Math.min(remainingNanos, half + jitter);
     }
 
     /** Throws the appropriate closed, budget-exceeded, or admission-timeout error. */

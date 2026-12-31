@@ -16,9 +16,7 @@ import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.mcp.McpRequestContext;
 import io.github.kongweiguang.ja.mcp.McpServerConfig;
 import io.github.kongweiguang.ja.mcp.McpTransport;
-import java.io.BufferedInputStream;
 import java.io.BufferedWriter;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
@@ -28,6 +26,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HexFormat;
@@ -112,7 +111,7 @@ public final class StdioMcpTransport implements McpTransport {
                 Map.of(),
                 null,
                 McpServerConfig.DEFAULT_TIMEOUT,
-                new JacksonJsonCodec());
+                JacksonJsonCodec.shared());
     }
 
     /**
@@ -130,7 +129,7 @@ public final class StdioMcpTransport implements McpTransport {
             Map<String, String> environment,
             Path workingDirectory,
             Duration timeout) {
-        this(serverId, command, environment, workingDirectory, timeout, new JacksonJsonCodec());
+        this(serverId, command, environment, workingDirectory, timeout, JacksonJsonCodec.shared());
     }
 
     /**
@@ -152,7 +151,7 @@ public final class StdioMcpTransport implements McpTransport {
                 environment,
                 workingDirectory,
                 timeout,
-                new JacksonJsonCodec(),
+                JacksonJsonCodec.shared(),
                 environmentRevision);
     }
 
@@ -1523,57 +1522,111 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Byte-bounded line reader preventing OOM from newline-less stdout or stderr floods. */
     private static final class BoundedLineReader implements AutoCloseable {
-        private final BufferedInputStream input;
+        private static final int READ_BUFFER_SIZE = 8192;
+        private static final int INITIAL_LINE_CAPACITY = 256;
+
+        private final InputStream input;
         private final int maxBytes;
-        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
+        private final byte[] buf = new byte[READ_BUFFER_SIZE];
+        private int bufPos;
+        private int bufLen;
+        private byte[] lineBuf;
+        private int lineLen;
 
         /** Wraps a subprocess stream with a hard per-frame byte cap. */
         private BoundedLineReader(InputStream input, int maxBytes) {
-            this.input = new BufferedInputStream(input, 8192);
+            this.input = input;
             this.maxBytes = maxBytes;
+            this.lineBuf = new byte[Math.min(INITIAL_LINE_CAPACITY, maxBytes)];
         }
 
         /**
          * Reads one LF/CRLF-delimited frame without allocating past {@code maxBytes}.
+         *
+         * <p>Reads into an internal 8 KiB byte buffer and appends contiguous non-newline spans to
+         * an unsynchronized growable line array to avoid per-byte {@code BufferedInputStream} and
+         * {@code ByteArrayOutputStream} synchronization overhead.
          *
          * @param discardOverflowToNewline when {@code true}, discards excess bytes until newline so
          *     stderr stays drained; when {@code false}, returns overflow immediately for fail-fast
          *     stdout protection even on infinite newline-less floods
          */
         private FrameRead readFrame(boolean discardOverflowToNewline) throws IOException {
-            buffer.reset();
+            lineLen = 0;
             boolean overflowed = false;
-            int value;
-            while ((value = input.read()) != -1) {
-                if (value == '\n') {
+            while (true) {
+                if (bufPos >= bufLen) {
+                    bufPos = 0;
+                    bufLen = input.read(buf);
+                    if (bufLen <= 0) {
+                        if (bufLen == -1) {
+                            if (lineLen == 0 && !overflowed) {
+                                return FrameRead.endOfFile();
+                            }
+                            return FrameRead.line(decodeBuffer(), overflowed);
+                        }
+                        continue;
+                    }
+                }
+                int scanStart = bufPos;
+                int newlineIndex = -1;
+                for (int i = scanStart; i < bufLen; i++) {
+                    if (buf[i] == '\n') {
+                        newlineIndex = i;
+                        break;
+                    }
+                }
+                if (newlineIndex >= 0) {
+                    int chunkLen = newlineIndex - scanStart;
+                    bufPos = newlineIndex + 1;
+                    if (!overflowed) {
+                        overflowed = appendBounded(buf, scanStart, chunkLen);
+                        if (overflowed && !discardOverflowToNewline) {
+                            return FrameRead.overflow();
+                        }
+                    }
                     return FrameRead.line(decodeBuffer(), overflowed);
                 }
-                if (buffer.size() < maxBytes) {
-                    buffer.write(value);
-                } else {
-                    overflowed = true;
-                    if (!discardOverflowToNewline) {
+                int chunkLen = bufLen - scanStart;
+                bufPos = bufLen;
+                if (!overflowed) {
+                    overflowed = appendBounded(buf, scanStart, chunkLen);
+                    if (overflowed && !discardOverflowToNewline) {
                         return FrameRead.overflow();
                     }
                 }
             }
-            if (buffer.size() == 0 && !overflowed) {
-                return FrameRead.endOfFile();
+        }
+
+        /** Appends up to {@code maxBytes - lineLen} bytes and reports whether truncation occurred. */
+        private boolean appendBounded(byte[] src, int offset, int length) {
+            int remaining = maxBytes - lineLen;
+            int toCopy = Math.min(length, remaining);
+            if (toCopy > 0) {
+                int needed = lineLen + toCopy;
+                if (needed > lineBuf.length) {
+                    int doubled = lineBuf.length > Integer.MAX_VALUE / 2
+                            ? maxBytes
+                            : lineBuf.length * 2;
+                    int nextCapacity = Math.min(maxBytes, Math.max(needed, doubled));
+                    lineBuf = Arrays.copyOf(lineBuf, nextCapacity);
+                }
+                System.arraycopy(src, offset, lineBuf, lineLen, toCopy);
+                lineLen = needed;
             }
-            return FrameRead.line(decodeBuffer(), overflowed);
+            return length > remaining;
         }
 
         /** Decodes accumulated bytes as UTF-8 while stripping a single trailing CR byte. */
         private String decodeBuffer() {
-            byte[] bytes = buffer.toByteArray();
-            int length = bytes.length;
-            if (length > 0 && bytes[length - 1] == '\r') {
+            int length = lineLen;
+            if (length > 0 && lineBuf[length - 1] == '\r') {
                 length--;
             }
-            return new String(bytes, 0, length, StandardCharsets.UTF_8);
+            return new String(lineBuf, 0, length, StandardCharsets.UTF_8);
         }
 
-        /** Closes the underlying buffered subprocess stream. */
+        /** Closes the underlying subprocess stream. */
         @Override
         public void close() throws IOException {
             input.close();
