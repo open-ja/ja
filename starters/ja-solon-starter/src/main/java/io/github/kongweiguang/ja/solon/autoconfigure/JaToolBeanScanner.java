@@ -7,6 +7,7 @@ import io.github.kongweiguang.ja.agent.tool.Tools;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,8 @@ import org.noear.solon.core.BeanWrap;
 public final class JaToolBeanScanner {
     private final Object lock = new Object();
     private final Map<String, List<AgentTool>> toolsByBean = new LinkedHashMap<>();
+    private final Map<Object, List<AgentTool>> toolsByIdentity = new IdentityHashMap<>();
+    private final List<List<AgentTool>> orderedTools = new ArrayList<>();
 
     /**
      * Scans all beans currently registered in the Solon {@link AppContext}.
@@ -53,22 +56,32 @@ public final class JaToolBeanScanner {
         return scanBeanWrap(wrap, wrapKey(wrap));
     }
 
-    /** Scans a bean wrapper using a stable deduplication key. */
+    /** Scans a bean wrapper using object identity for singletons to prevent hash collisions. */
     private List<AgentTool> scanBeanWrap(BeanWrap wrap, String preferredKey) {
         Class<?> targetClass = wrap.rawClz() != null ? wrap.rawClz() : wrap.clz();
         if (targetClass == null || isInfrastructureType(targetClass) || !hasJaToolMethods(targetClass)) {
             return List.of();
         }
-        String key = canonicalKey(wrap, preferredKey);
+        Object identity = wrap.singleton() ? wrap.get(true) : wrap.raw();
         synchronized (lock) {
-            List<AgentTool> existing = toolsByBean.get(key);
-            if (existing != null) {
-                return existing;
+            if (identity != null) {
+                List<AgentTool> existingById = toolsByIdentity.get(identity);
+                if (existingById != null) {
+                    return existingById;
+                }
+            }
+            String key = wrap.name() != null && !wrap.name().isBlank()
+                    ? "name:" + wrap.name()
+                    : preferredKey;
+            if (identity == null) {
+                List<AgentTool> existing = toolsByBean.get(key);
+                if (existing != null) {
+                    return existing;
+                }
             }
             Object bean = wrap.get();
             if (bean == null) {
-                toolsByBean.put(key, List.of());
-                return List.of();
+                return record(identity, identity == null ? key : null, List.of());
             }
             List<AgentTool> scanned = Tools.fromObject(bean);
             Object unproxied = wrap.singleton() ? wrap.get(true) : null;
@@ -77,20 +90,30 @@ public final class JaToolBeanScanner {
             }
             if (scanned.isEmpty() && wrap.proxy() != null && !wrap.singleton()) {
                 // Do not capture non-singleton target objects or register an empty proxy.
-                toolsByBean.put(key, List.of());
-                return List.of();
+                return record(identity, identity == null ? key : null, List.of());
             }
-            List<AgentTool> immutable = List.copyOf(scanned);
-            toolsByBean.put(key, immutable);
-            return immutable;
+            return record(identity, identity == null ? key : null, List.copyOf(scanned));
         }
     }
 
-    /** Scans one object directly, useful for non-container composition and focused tests. */
+    /** Scans one object directly using reference identity instead of 32-bit hash codes. */
     public List<AgentTool> scan(Object bean) {
         Objects.requireNonNull(bean, "bean");
-        String key = "manual:" + bean.getClass().getName() + ":" + System.identityHashCode(bean);
-        return scanBean(bean, key);
+        synchronized (lock) {
+            List<AgentTool> existing = toolsByIdentity.get(bean);
+            if (existing != null) {
+                return existing;
+            }
+            Class<?> targetClass = bean.getClass();
+            if (isInfrastructureType(targetClass) || !hasJaToolMethods(targetClass)) {
+                return record(bean, null, List.of());
+            }
+            List<AgentTool> scanned = Tools.fromObject(bean);
+            if (scanned.isEmpty() && Proxy.isProxyClass(targetClass)) {
+                return record(bean, null, List.of());
+            }
+            return record(bean, null, List.copyOf(scanned));
+        }
     }
 
     /**
@@ -110,17 +133,13 @@ public final class JaToolBeanScanner {
             }
             Class<?> targetClass = bean.getClass();
             if (isInfrastructureType(targetClass) || !hasJaToolMethods(targetClass)) {
-                toolsByBean.put(beanName, List.of());
-                return List.of();
+                return record(null, beanName, List.of());
             }
             List<AgentTool> scanned = Tools.fromObject(bean);
             if (scanned.isEmpty() && Proxy.isProxyClass(targetClass)) {
-                toolsByBean.put(beanName, List.of());
-                return List.of();
+                return record(null, beanName, List.of());
             }
-            List<AgentTool> immutable = List.copyOf(scanned);
-            toolsByBean.put(beanName, immutable);
-            return immutable;
+            return record(null, beanName, List.copyOf(scanned));
         }
     }
 
@@ -128,21 +147,22 @@ public final class JaToolBeanScanner {
     public List<AgentTool> tools() {
         synchronized (lock) {
             List<AgentTool> tools = new ArrayList<>();
-            toolsByBean.values().forEach(tools::addAll);
+            orderedTools.forEach(tools::addAll);
             return List.copyOf(tools);
         }
     }
 
-    /** Builds a deduplication key preferring the unproxied singleton identity, then bean name. */
-    private static String canonicalKey(BeanWrap wrap, String preferredKey) {
-        Object identity = wrap.singleton() ? wrap.get(true) : wrap.raw();
+    private List<AgentTool> record(Object identity, String key, List<AgentTool> tools) {
         if (identity != null) {
-            return "raw:" + System.identityHashCode(identity);
+            toolsByIdentity.put(identity, tools);
         }
-        if (wrap.name() != null && !wrap.name().isBlank()) {
-            return "name:" + wrap.name();
+        if (key != null) {
+            toolsByBean.put(key, tools);
         }
-        return preferredKey;
+        if (!tools.isEmpty()) {
+            orderedTools.add(tools);
+        }
+        return tools;
     }
 
     /** Produces a fallback key for wrappers registered only by type. */

@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -635,7 +636,8 @@ public final class StreamableHttpMcpClient
     /** Performs handshake inside the target scope's lock so distinct tenants initialize concurrently. */
     private void initializeScope(ResolvedScope scope, CancellationToken cancellation) {
         ScopeSession session = scope.session();
-        synchronized (session.lock) {
+        session.lock.lock();
+        try {
             ensureOpen();
             cancellation.throwIfCancelled();
             if (session.initialized) {
@@ -660,6 +662,8 @@ public final class StreamableHttpMcpClient
                 }
                 throw error;
             }
+        } finally {
+            session.lock.unlock();
         }
     }
 
@@ -947,7 +951,6 @@ public final class StreamableHttpMcpClient
         try {
             registerActiveRequest(requestCancellation, outcome);
             cancellation.throwIfCancelled();
-            submitted = true;
             executor.execute(() -> {
                 try {
                     outcome.complete(transport.execute(request, requestCancellation));
@@ -955,6 +958,7 @@ public final class StreamableHttpMcpClient
                     outcome.completeExceptionally(error);
                 }
             });
+            submitted = true;
             if (cancellation.isCancelled()) {
                 outcome.cancel(true);
             }
@@ -1297,7 +1301,7 @@ public final class StreamableHttpMcpClient
     private static final class ScopeSession {
         private final SessionScopeKey key;
         private final long generation;
-        private final Object lock = new Object();
+        private final ReentrantLock lock = new ReentrantLock();
         private volatile boolean initialized;
         private volatile String sessionId;
         private volatile String protocolVersion = PROTOCOL_VERSION;

@@ -18,6 +18,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * {@link KubernetesExecTransport} backed by Fabric8 Pod Exec WebSockets with bounded stream capture,
@@ -26,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @author kongweiguang
  */
 final class Fabric8ExecTransport implements KubernetesExecTransport {
+    private static final Logger LOGGER = LoggerFactory.getLogger(Fabric8ExecTransport.class);
     private final KubernetesClient client;
 
     Fabric8ExecTransport(KubernetesClient client) {
@@ -114,7 +117,14 @@ final class Fabric8ExecTransport implements KubernetesExecTransport {
                     exitCode.set(completed);
                 }
             }
+            if (exitCode.get() == -1 && !timedOut && !token.isCancelled()) {
+                // Abnormal WebSocket close (e.g. 1006/1011) without an exit status must surface
+                // as disconnected so callers taint the Pod and raise ToolOutcomeUnknownException.
+                disconnected.set(true);
+            }
         } catch (RuntimeException error) {
+            LOGGER.warn("Kubernetes Pod Exec transport failed for {}/{}: {}",
+                    namespace, podName, error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
             disconnected.set(true);
         } finally {
             closeQuietly(cancelReg);

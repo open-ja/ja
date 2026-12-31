@@ -473,6 +473,7 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                             lease.member());
                     if (!renewed) {
                         activeLeases.remove(entry.getKey(), lease);
+                        lease.evict();
                         LOGGER.warn(
                                 "Admission permit lease was not renewed and was evicted (key={}, member={})",
                                 lease.key(),
@@ -607,6 +608,16 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     private AdmissionPermit runPermit(
             String tenantId, ActiveLease tenantLease, ActiveLease globalLease) {
         AtomicBoolean released = new AtomicBoolean(false);
+        Runnable reconcileLocal = () -> {
+            if (released.compareAndSet(false, true)) {
+                activeLeases.remove(leaseMapKey(globalLease), globalLease);
+                activeLeases.remove(leaseMapKey(tenantLease), tenantLease);
+                decrementCount(activeTenantCounts, tenantId);
+                decrementFloorZero(localActiveRuns);
+            }
+        };
+        tenantLease.onEvicted(reconcileLocal);
+        globalLease.onEvicted(reconcileLocal);
         return () -> {
             if (released.compareAndSet(false, true)) {
                 try {
@@ -627,6 +638,16 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
     private AdmissionPermit toolPermit(
             RunKey runKey, ActiveLease runToolLease, ActiveLease globalToolLease) {
         AtomicBoolean released = new AtomicBoolean(false);
+        Runnable reconcileLocal = () -> {
+            if (released.compareAndSet(false, true)) {
+                activeLeases.remove(leaseMapKey(globalToolLease), globalToolLease);
+                activeLeases.remove(leaseMapKey(runToolLease), runToolLease);
+                decrementCount(activeRunToolCounts, runKey);
+                decrementFloorZero(localActiveTools);
+            }
+        };
+        runToolLease.onEvicted(reconcileLocal);
+        globalToolLease.onEvicted(reconcileLocal);
         return () -> {
             if (released.compareAndSet(false, true)) {
                 try {
@@ -748,6 +769,46 @@ public final class RedisExecutionAdmission implements ExecutionAdmission, AutoCl
                 : failure.getClass().getSimpleName() + ": " + message;
     }
 
-    private record ActiveLease(String key, String member, long ttlMs, long pexpireMs) {
+    /** Tracked active Redis lease carrying an optional idempotent eviction callback. */
+    private static final class ActiveLease {
+        private final String key;
+        private final String member;
+        private final long ttlMs;
+        private final long pexpireMs;
+        private volatile Runnable onEvicted;
+
+        private ActiveLease(String key, String member, long ttlMs, long pexpireMs) {
+            this.key = key;
+            this.member = member;
+            this.ttlMs = ttlMs;
+            this.pexpireMs = pexpireMs;
+        }
+
+        private String key() {
+            return key;
+        }
+
+        private String member() {
+            return member;
+        }
+
+        private long ttlMs() {
+            return ttlMs;
+        }
+
+        private long pexpireMs() {
+            return pexpireMs;
+        }
+
+        private void onEvicted(Runnable callback) {
+            this.onEvicted = callback;
+        }
+
+        private void evict() {
+            Runnable callback = this.onEvicted;
+            if (callback != null) {
+                callback.run();
+            }
+        }
     }
 }

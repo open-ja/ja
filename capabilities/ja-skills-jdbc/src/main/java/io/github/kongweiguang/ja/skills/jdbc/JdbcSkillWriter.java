@@ -3,6 +3,7 @@ package io.github.kongweiguang.ja.skills.jdbc;
 
 import io.github.kongweiguang.ja.skills.SkillDescriptor;
 import io.github.kongweiguang.ja.skills.SkillDocument;
+import io.github.kongweiguang.ja.skills.markdown.SkillMarkdownParser;
 import io.github.kongweiguang.ja.skills.SkillScope;
 import io.github.kongweiguang.ja.skills.SkillSourceException;
 import java.sql.Connection;
@@ -38,6 +39,17 @@ public final class JdbcSkillWriter {
                 body = EXCLUDED.body,
                 disable_model_invocation = EXCLUDED.disable_model_invocation,
                 updated_at_ms = EXCLUDED.updated_at_ms
+            """;
+
+    private static final String MYSQL_LEGACY_UPSERT_SQL = """
+            INSERT INTO ja_skill (
+                tenant_id, namespace, name, description, body, disable_model_invocation, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                description = VALUES(description),
+                body = VALUES(body),
+                disable_model_invocation = VALUES(disable_model_invocation),
+                updated_at_ms = VALUES(updated_at_ms)
             """;
 
     private static final String MYSQL_UPSERT_SQL = """
@@ -116,6 +128,13 @@ public final class JdbcSkillWriter {
     public SkillDescriptor save(SkillDocument document) {
         Objects.requireNonNull(document, "document");
         SkillDescriptor input = document.descriptor();
+        if (document.body().getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                > SkillMarkdownParser.MAX_FILE_BYTES) {
+            throw new SkillSourceException(
+                    "Skill body exceeds maximum allowed size of "
+                            + SkillMarkdownParser.MAX_FILE_BYTES + " UTF-8 bytes for '"
+                            + input.name() + "'");
+        }
         long updatedAtMs = clock.instant().toEpochMilli();
         try (Connection connection = dataSource.getConnection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
@@ -194,7 +213,11 @@ public final class JdbcSkillWriter {
     private void upsert(
             Connection connection, SkillDescriptor descriptor, String body, long updatedAtMs)
             throws SQLException {
-        String upsertSql = nativeUpsertSql(connection.getMetaData().getDatabaseProductName());
+        String upsertSql = nativeUpsertSql(
+                connection.getMetaData().getDatabaseProductName(),
+                connection.getMetaData().getDatabaseMajorVersion(),
+                connection.getMetaData().getDatabaseMinorVersion(),
+                connection.getMetaData().getDatabaseProductVersion());
         if (upsertSql != null) {
             executeInsertStyle(connection, upsertSql, descriptor, body, updatedAtMs);
             return;
@@ -204,17 +227,55 @@ public final class JdbcSkillWriter {
 
     /** Selects the native atomic upsert statement for supported dialects, or {@code null}. */
     static String nativeUpsertSql(String productName) {
+        return nativeUpsertSql(productName, 8, 0, "8.0.19");
+    }
+
+    /** Selects the dialect- and version-appropriate atomic upsert statement. */
+    static String nativeUpsertSql(
+            String productName, int majorVersion, int minorVersion, String productVersion) {
         String normalized = productName == null ? "" : productName.toLowerCase(Locale.ROOT);
         if (normalized.contains("postgres")) {
             return POSTGRES_UPSERT_SQL;
         }
         if (JdbcSkillSchema.isMysql(productName)) {
+            boolean isMariaDb = productVersion != null
+                    && productVersion.toLowerCase(Locale.ROOT).contains("mariadb");
+            if (isMariaDb || majorVersion < 8 || (majorVersion == 8 && minorVersion == 0
+                    && !isMysql8019OrLater(productVersion))) {
+                return MYSQL_LEGACY_UPSERT_SQL;
+            }
             return MYSQL_UPSERT_SQL;
         }
         if (normalized.contains("h2")) {
             return H2_UPSERT_SQL;
         }
         return null;
+    }
+
+    private static boolean isMysql8019OrLater(String version) {
+        if (version == null) {
+            return false;
+        }
+        String[] parts = version.split("[^0-9]+");
+        int[] nums = new int[3];
+        int count = 0;
+        for (String part : parts) {
+            if (!part.isEmpty()) {
+                try {
+                    nums[count++] = Integer.parseInt(part);
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+                if (count == 3) {
+                    break;
+                }
+            }
+        }
+        if (count < 3) {
+            return false;
+        }
+        return nums[0] > 8
+                || (nums[0] == 8 && (nums[1] > 0 || nums[2] >= 19));
     }
 
     /** Performs update-then-insert fallback retrying update once only on genuine unique conflicts. */

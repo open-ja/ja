@@ -78,7 +78,7 @@ public final class MicrometerAgentObservation {
         }
         try {
             return !registry.isNoop();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to inspect Ja observation registry", failure);
             return false;
         }
@@ -126,7 +126,7 @@ public final class MicrometerAgentObservation {
             }
             observation.start();
             return observation;
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to start Ja observation {}", name, failure);
             return null;
         }
@@ -142,7 +142,7 @@ public final class MicrometerAgentObservation {
                 observation.lowCardinalityKeyValue("outcome", tags.outcome(outcome));
             }
             observation.stop();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to stop Ja observation", failure);
         }
     }
@@ -213,7 +213,7 @@ public final class MicrometerAgentObservation {
                     previousSegment = null;
                     runObservation = startObservation(RUN, null, runKeyValues(), null);
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja run observation", failure);
             }
         }
@@ -231,7 +231,7 @@ public final class MicrometerAgentObservation {
                     activeTurnIndex = turnIndex;
                     turnObservation = startObservation(TURN, runObservation, null, null);
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja turn observation", failure);
             }
         }
@@ -247,7 +247,7 @@ public final class MicrometerAgentObservation {
                     turnObservation = null;
                     activeTurnIndex = null;
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja turn observation", failure);
             }
         }
@@ -274,7 +274,7 @@ public final class MicrometerAgentObservation {
                         modelObservations.put(key, observation);
                     }
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja model observation", failure);
             }
         }
@@ -317,7 +317,7 @@ public final class MicrometerAgentObservation {
                     }
                     stopObservation(observation, outcome);
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja model observation", failure);
             }
         }
@@ -340,7 +340,7 @@ public final class MicrometerAgentObservation {
                         toolObservations.put(toolCallId, observation);
                     }
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja tool observation", failure);
             }
         }
@@ -354,7 +354,7 @@ public final class MicrometerAgentObservation {
                     }
                     stopObservation(toolObservations.remove(toolCallId), outcome);
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja tool observation", failure);
             }
         }
@@ -378,13 +378,28 @@ public final class MicrometerAgentObservation {
                     }
                     Observation parent = turnObservation != null ? turnObservation : runObservation;
                     Map<String, String> values = new HashMap<>();
-                    values.put("kind", kind == null || kind.isBlank() ? LowCardinalityTags.OTHER : kind);
+                    values.put("kind", normalizeSuspensionKind(kind));
                     suspensionObservation =
                             startObservation(observationName, parent, values, null);
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja suspension observation", failure);
             }
+        }
+
+        /** Normalizes arbitrary public suspension kind strings into bounded low-cardinality tags. */
+        private static String normalizeSuspensionKind(String kind) {
+            if (kind == null || kind.isBlank()) {
+                return LowCardinalityTags.OTHER;
+            }
+            return switch (kind.strip().toLowerCase(java.util.Locale.ROOT)) {
+                case "approval" -> "approval";
+                case "input" -> "input";
+                case "external_call", "external-call" -> "external_call";
+                case "child_wait", "child-wait" -> "child_wait";
+                case "paused", "pause" -> "paused";
+                default -> LowCardinalityTags.OTHER;
+            };
         }
 
         /** Starts a compaction observation under the active turn (or run fallback). */
@@ -402,7 +417,7 @@ public final class MicrometerAgentObservation {
                             tags.operationName("compaction"));
                     compactionObservation = startObservation(COMPACTION, parent, values, null);
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to start Ja compaction observation", failure);
             }
         }
@@ -434,7 +449,7 @@ public final class MicrometerAgentObservation {
                     }
                     observation.stop();
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja compaction observation", failure);
             }
         }
@@ -469,7 +484,7 @@ public final class MicrometerAgentObservation {
                     }
                     observation.stop();
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja compaction observation", failure);
             }
         }
@@ -488,7 +503,7 @@ public final class MicrometerAgentObservation {
                         runObservation = null;
                     }
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to suspend Ja run observation", failure);
             }
         }
@@ -510,7 +525,7 @@ public final class MicrometerAgentObservation {
                         turnObservation = startObservation(TURN, runObservation, null, null);
                     }
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to resume Ja run observation", failure);
             }
         }
@@ -531,7 +546,7 @@ public final class MicrometerAgentObservation {
                     modelObservations.clear();
                     toolObservations.clear();
                 }
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to finish Ja run observation", failure);
             }
         }

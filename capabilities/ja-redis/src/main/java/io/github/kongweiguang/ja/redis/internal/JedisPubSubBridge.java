@@ -59,9 +59,9 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
     private boolean listenerRunning;
     private Thread listenerThread;
 
-    // Guarded by commandLock.
+    // Guarded by commandLock; activeJedis is volatile so close() can break a stalled socket first.
     private JedisPubSub activePubSub;
-    private Jedis activeJedis;
+    private volatile Jedis activeJedis;
     private final Set<String> subscribedChannels = new HashSet<>();
     private final Set<String> pendingInitial = new HashSet<>();
     private volatile ScheduledExecutorService activeWatchdog;
@@ -178,22 +178,17 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
             lifecycleLock.notifyAll();
             toJoin = listenerThread;
         }
-        Jedis jedisToClose;
-        synchronized (commandLock) {
-            if (activePubSub != null && activePubSub.isSubscribed()) {
-                try {
-                    activePubSub.unsubscribe();
-                } catch (RuntimeException failure) {
-                    LOGGER.debug(
-                            "Redis UNSUBSCRIBE during close failed: {}",
-                            safeReason(failure));
-                }
-            }
-            jedisToClose = activeJedis;
-            activeJedis = null;
-        }
+        // Disconnect any stalled socket before taking commandLock so close() cannot deadlock
+        // behind a half-open PING or SUBSCRIBE/UNSUBSCRIBE write holding commandLock.
+        Jedis jedisToClose = activeJedis;
         if (jedisToClose != null) {
             disconnectQuietly(jedisToClose);
+        }
+        synchronized (commandLock) {
+            activeJedis = null;
+            activePubSub = null;
+            subscribedChannels.clear();
+            pendingInitial.clear();
         }
         if (toJoin != null && toJoin != Thread.currentThread()) {
             toJoin.interrupt();
@@ -396,8 +391,12 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
             public void onUnsubscribe(String channel, int subscribedCount) {
                 synchronized (commandLock) {
                     subscribedChannels.remove(channel);
-                    // Handle rapid unsubscribe -> resubscribe before the UNSUBSCRIBE ack arrives.
-                    if (!closed.get()
+                    // Never issue SUBSCRIBE from onUnsubscribe when subscribedCount == 0: Jedis
+                    // exits jedis.subscribe(...) right after this callback returns, which would
+                    // return a Pub/Sub-mode socket with an unread reply back to the pool. The
+                    // outer reconnect loop re-subscribes cleanly on a fresh pooled connection.
+                    if (subscribedCount > 0
+                            && !closed.get()
                             && handlers.containsKey(channel)
                             && subscribedChannels.add(channel)) {
                         try {

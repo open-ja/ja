@@ -5,6 +5,7 @@ import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.agent.tool.Tools;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,8 @@ import org.springframework.util.ClassUtils;
 public final class JaToolBeanScanner implements BeanPostProcessor, Ordered {
     private final Object lock = new Object();
     private final Map<String, List<AgentTool>> toolsByBean = new LinkedHashMap<>();
+    private final Map<Object, List<AgentTool>> toolsByIdentity = new IdentityHashMap<>();
+    private final List<List<AgentTool>> orderedTools = new ArrayList<>();
 
     /** Runs after proxy-creating post-processors so the final bean representation is visible. */
     @Override
@@ -77,18 +80,42 @@ public final class JaToolBeanScanner implements BeanPostProcessor, Ordered {
         }
     }
 
-    /** Scans one object directly, which is useful for non-Spring composition and focused tests. */
+    /** Scans one object directly using reference identity instead of 32-bit hash codes. */
     public List<AgentTool> scan(Object bean) {
         Objects.requireNonNull(bean, "bean");
-        String key = "manual:" + bean.getClass().getName() + ":" + System.identityHashCode(bean);
-        return scanBean(bean, key);
+        synchronized (lock) {
+            List<AgentTool> existing = toolsByIdentity.get(bean);
+            if (existing != null) {
+                return existing;
+            }
+            Class<?> targetClass = AopUtils.getTargetClass(bean);
+            if (isInfrastructureType(targetClass) || !hasJaToolMethods(targetClass)) {
+                toolsByIdentity.put(bean, List.of());
+                return List.of();
+            }
+            Object scanTarget = singletonTarget(bean);
+            List<AgentTool> scanned = Tools.fromObject(bean);
+            if (scanned.isEmpty() && scanTarget != bean) {
+                scanned = Tools.fromObject(scanTarget);
+            }
+            if (scanned.isEmpty() && scanTarget == bean && AopUtils.isAopProxy(bean)) {
+                toolsByIdentity.put(bean, List.of());
+                return List.of();
+            }
+            List<AgentTool> immutableTools = List.copyOf(scanned);
+            toolsByIdentity.put(bean, immutableTools);
+            if (!immutableTools.isEmpty()) {
+                orderedTools.add(immutableTools);
+            }
+            return immutableTools;
+        }
     }
 
     /** Returns a stable snapshot of all discovered tools in bean discovery order. */
     public List<AgentTool> tools() {
         synchronized (lock) {
             List<AgentTool> tools = new ArrayList<>();
-            toolsByBean.values().forEach(tools::addAll);
+            orderedTools.forEach(tools::addAll);
             return List.copyOf(tools);
         }
     }
@@ -126,6 +153,9 @@ public final class JaToolBeanScanner implements BeanPostProcessor, Ordered {
             }
             List<AgentTool> immutableTools = List.copyOf(scanned);
             toolsByBean.put(beanName, immutableTools);
+            if (!immutableTools.isEmpty()) {
+                orderedTools.add(immutableTools);
+            }
             return immutableTools;
         }
     }

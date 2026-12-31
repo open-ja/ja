@@ -340,6 +340,12 @@ public final class DockerCommandExecutor implements CommandExecutor {
                 markTainted();
             }
             future.completeExceptionally(error);
+        } catch (Error error) {
+            if (dispatched) {
+                markTainted();
+            }
+            future.completeExceptionally(error);
+            throw error;
         }
     }
 

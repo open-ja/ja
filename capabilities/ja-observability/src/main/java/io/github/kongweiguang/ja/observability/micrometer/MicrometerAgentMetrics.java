@@ -162,7 +162,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .strongReference(true)
                     .description(name)
                     .register(registry);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to register Ja observability gauge {}", name, failure);
         }
     }
@@ -179,7 +179,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .strongReference(true)
                     .description(description)
                     .register(registry);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to register Ja observability gauge {}", name, failure);
         }
     }
@@ -246,7 +246,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Active agent run execution time excluding suspension waits")
                     .register(registry)
                     .record(nonNegative(duration));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja run metrics", failure);
         }
     }
@@ -268,7 +268,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Agent turn execution time")
                     .register(registry)
                     .record(nonNegative(duration));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja turn metrics", failure);
         }
     }
@@ -323,7 +323,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                 recordToken(normalizedProvider, "reasoning", usage.reasoningTokens());
                 recordToken(normalizedProvider, "total", usage.totalTokens());
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja model metrics", failure);
         }
     }
@@ -339,7 +339,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Model draft resets before retry attempts by reason bucket")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja draft reset metrics", failure);
         }
     }
@@ -355,7 +355,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Model tokens by provider and usage kind")
                     .register(registry)
                     .increment((double) amount);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja token metric", failure);
         }
     }
@@ -378,7 +378,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Tool call duration")
                     .register(registry)
                     .record(nonNegative(duration));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja tool metrics", failure);
         }
     }
@@ -394,7 +394,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Tool calls entering OUTCOME_UNKNOWN by allowlisted tool")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja unknown tool outcome metrics", failure);
         }
     }
@@ -410,7 +410,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Resolved unknown tool outcomes by disposition")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja resolved tool outcome metrics", failure);
         }
     }
@@ -429,7 +429,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (kind == SuspensionKind.APPROVAL) {
                 recordApprovalRequested(approvalToolName);
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja suspension opened metrics", failure);
         }
     }
@@ -465,7 +465,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             if (kind == SuspensionKind.APPROVAL) {
                 recordApprovalResolved(normalizedDecision, boundedWait);
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja suspension resolution metrics", failure);
         }
     }
@@ -481,7 +481,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Approval requests by allowlisted tool")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja approval request metrics", failure);
         }
     }
@@ -503,7 +503,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Approval wait duration by decision")
                     .register(registry)
                     .record(nonNegative(waitDuration));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja approval resolution metrics", failure);
         }
     }
@@ -533,7 +533,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                         .register(registry)
                         .increment(costDelta.doubleValue());
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja budget metrics", failure);
         }
     }
@@ -549,7 +549,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("LoopGuard interventions by action")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja loop guard metrics", failure);
         }
     }
@@ -569,7 +569,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Structured output corrections by strategy and reason bucket")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja output correction metrics", failure);
         }
     }
@@ -585,7 +585,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Delegated child runs by outcome")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja subrun metrics", failure);
         }
     }
@@ -720,7 +720,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                 recordCompactionSummaryToken(
                         normalizedTrigger, normalizedStrategy, "total", summaryUsage.totalTokens());
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja compaction outcome metrics", failure);
         }
     }
@@ -774,7 +774,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Context input token utilization ratio by estimate source")
                     .register(registry)
                     .record(utilizationRatio);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja context usage metrics", failure);
         }
     }
@@ -791,7 +791,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Tokens consumed by compaction summarization")
                     .register(registry)
                     .increment((double) amount);
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja compaction summary token metric", failure);
         }
     }
@@ -834,7 +834,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Failed execution lease renewal attempts")
                     .register(registry)
                     .increment();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja lease renewal failure metric", failure);
         }
     }
@@ -882,7 +882,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Run recovery scan pass duration")
                     .register(registry)
                     .record(nonNegative(duration));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja recovery scan metric", failure);
         }
     }
@@ -949,7 +949,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
                     .description("Time spent waiting for execution admission by outcome")
                     .register(registry)
                     .record(nonNegative(duration));
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to record Ja admission wait metric", failure);
         }
     }
@@ -1053,7 +1053,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
             }
             try {
                 return Math.max(0L, source.getAsLong());
-            } catch (Throwable failure) {
+            } catch (RuntimeException failure) {
                 LOGGER.debug("Failed to read Ja observability gauge supplier", failure);
                 return 0L;
             }

@@ -100,18 +100,28 @@ public final class KubernetesPodSpecBuilder {
      */
     static String buildPodName(
             String prefix, String ownerId, String sessionHash, String uniqueSuffix) {
-        String raw = sanitizeDnsSegment(prefix)
-                + "-" + sanitizeDnsSegment(ownerId)
-                + "-" + sessionHash.substring(0, SESSION_HASH_NAME_PREFIX)
-                + "-" + sanitizeDnsSegment(uniqueSuffix);
+        String safeSuffix = sanitizeDnsSegment(uniqueSuffix);
+        String safeHash = sessionHash.substring(0, SESSION_HASH_NAME_PREFIX);
+        String tail = "-" + safeHash + "-" + safeSuffix;
+        String safePrefix = sanitizeDnsSegment(prefix);
+        String safeOwner = sanitizeDnsSegment(ownerId);
+        String head = safePrefix + "-" + safeOwner;
+        String raw = head + tail;
         if (raw.length() <= MAX_POD_NAME_LENGTH) {
             return raw;
         }
-        String trimmed = raw.substring(0, MAX_POD_NAME_LENGTH);
-        while (trimmed.endsWith("-")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        int maxHead = MAX_POD_NAME_LENGTH - tail.length();
+        if (maxHead <= 0) {
+            String compact = (safeHash + "-" + safeSuffix);
+            return compact.length() <= MAX_POD_NAME_LENGTH
+                    ? compact
+                    : safeSuffix.substring(0, Math.min(safeSuffix.length(), MAX_POD_NAME_LENGTH));
         }
-        return trimmed;
+        String trimmedHead = head.substring(0, maxHead);
+        while (trimmedHead.endsWith("-")) {
+            trimmedHead = trimmedHead.substring(0, trimmedHead.length() - 1);
+        }
+        return trimmedHead.isEmpty() ? tail.substring(1) : trimmedHead + tail;
     }
 
     private static PodSecurityContext buildPodSecurityContext(KubernetesSandboxOptions options) {
@@ -185,10 +195,14 @@ public final class KubernetesPodSpecBuilder {
         return resources;
     }
 
+    private static final String DEFAULT_EMPTY_DIR_SIZE_LIMIT = "512Mi";
+
     private static Volume emptyDirVolume(String name) {
         Volume volume = new Volume();
         volume.setName(name);
-        volume.setEmptyDir(new EmptyDirVolumeSource());
+        EmptyDirVolumeSource source = new EmptyDirVolumeSource();
+        source.setSizeLimit(new Quantity(DEFAULT_EMPTY_DIR_SIZE_LIMIT));
+        volume.setEmptyDir(source);
         return volume;
     }
 

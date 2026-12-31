@@ -31,14 +31,18 @@ import java.util.concurrent.CompletionStage;
 public final class KubernetesCommandExecutor implements CommandExecutor {
     public static final String EXECUTION_KEY_ENV = "JA_EXECUTION_KEY";
 
+    static final String WORK_DIR_ESCAPE_SENTINEL = "__JA_SANDBOX_WORK_DIR_ESCAPE__";
+
     /** Constant POSIX wrapper: verifies cwd stays inside workspace root, then execs raw {@code argv}. */
     static final String EXEC_WRAPPER_SCRIPT =
             "set -eu\n"
                     + "target=\"$1\"\n"
                     + "root=\"$2\"\n"
                     + "shift 2\n"
-                    + "real=$(readlink -f -- \"$target\" 2>/dev/null) || exit 45\n"
-                    + "case \"$real\" in \"$root\"|\"$root\"/*) ;; *) exit 45 ;; esac\n"
+                    + "real=$(readlink -f -- \"$target\" 2>/dev/null) || { echo \""
+                    + WORK_DIR_ESCAPE_SENTINEL + "\" >&2; exit 45; }\n"
+                    + "case \"$real\" in \"$root\"|\"$root\"/*) ;; *) echo \""
+                    + WORK_DIR_ESCAPE_SENTINEL + "\" >&2; exit 45 ;; esac\n"
                     + "cd -- \"$real\"\n"
                     + "exec \"$@\"\n";
 
@@ -49,8 +53,10 @@ public final class KubernetesCommandExecutor implements CommandExecutor {
                     + "root=\"$2\"\n"
                     + "key=\"$3\"\n"
                     + "shift 3\n"
-                    + "real=$(readlink -f -- \"$target\" 2>/dev/null) || exit 45\n"
-                    + "case \"$real\" in \"$root\"|\"$root\"/*) ;; *) exit 45 ;; esac\n"
+                    + "real=$(readlink -f -- \"$target\" 2>/dev/null) || { echo \""
+                    + WORK_DIR_ESCAPE_SENTINEL + "\" >&2; exit 45; }\n"
+                    + "case \"$real\" in \"$root\"|\"$root\"/*) ;; *) echo \""
+                    + WORK_DIR_ESCAPE_SENTINEL + "\" >&2; exit 45 ;; esac\n"
                     + "cd -- \"$real\"\n"
                     + "export JA_EXECUTION_KEY=\"$key\"\n"
                     + "exec \"$@\"\n";
@@ -143,7 +149,8 @@ public final class KubernetesCommandExecutor implements CommandExecutor {
                                 + keySuffix(executionKey)));
                 return;
             }
-            if (result.exitCode() == EXIT_ESCAPE) {
+            if (result.exitCode() == EXIT_ESCAPE
+                    && result.stderrUtf8().contains(WORK_DIR_ESCAPE_SENTINEL)) {
                 future.completeExceptionally(SandboxException.accessDenied(
                         "Working directory escapes workspace root or failed confinement check: " + workDir));
                 return;
@@ -191,6 +198,12 @@ public final class KubernetesCommandExecutor implements CommandExecutor {
                 onTaint.run();
             }
             future.completeExceptionally(error);
+        } catch (Error error) {
+            if (dispatched) {
+                onTaint.run();
+            }
+            future.completeExceptionally(error);
+            throw error;
         }
     }
 

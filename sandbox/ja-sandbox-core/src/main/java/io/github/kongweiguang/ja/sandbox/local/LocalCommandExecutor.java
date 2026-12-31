@@ -166,6 +166,12 @@ final class LocalCommandExecutor implements CommandExecutor {
                 destroyProcessTree(process);
             }
             future.completeExceptionally(error);
+        } catch (Error error) {
+            if (process != null && process.isAlive()) {
+                destroyProcessTree(process);
+            }
+            future.completeExceptionally(error);
+            throw error;
         } finally {
             closeQuietly(cancelRegistration);
         }

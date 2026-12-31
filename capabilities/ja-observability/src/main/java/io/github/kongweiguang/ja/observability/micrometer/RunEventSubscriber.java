@@ -202,7 +202,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
                 default -> {
                 }
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to process Ja observability event", failure);
         }
     }
@@ -212,7 +212,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
     public void onError(Throwable error) {
         try {
             finishTerminal("error");
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to process Ja observability error callback", failure);
         }
     }
@@ -222,7 +222,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
     public void onComplete() {
         try {
             finishTerminal("other");
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to process Ja observability completion callback", failure);
         }
     }
@@ -242,7 +242,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
     public void close() {
         try {
             releaseOnDetach();
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to detach Ja observability run subscriber", failure);
         }
     }
@@ -257,7 +257,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
             synchronized (timingLock) {
                 runTiming = ActiveTiming.started(now);
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to start Ja run timing", failure);
         }
         if (metrics != null) {
@@ -315,7 +315,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
                     synchronized (timingLock) {
                         runTiming = ActiveTiming.started(now);
                     }
-                } catch (Throwable failure) {
+                } catch (RuntimeException failure) {
                     LOGGER.debug("Failed to start restored Ja run timing", failure);
                 }
                 if (metrics != null) {
@@ -815,7 +815,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
                     entry.setValue(entry.getValue().pause(now));
                 }
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to pause Ja active timing", failure);
         }
     }
@@ -830,7 +830,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
                     entry.setValue(entry.getValue().resume(now));
                 }
             }
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             LOGGER.debug("Failed to resume Ja active timing", failure);
         }
     }

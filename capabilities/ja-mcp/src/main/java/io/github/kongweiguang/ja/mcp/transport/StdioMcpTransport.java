@@ -8,6 +8,7 @@ import io.github.kongweiguang.ja.ai.json.JsonNull;
 import io.github.kongweiguang.ja.ai.json.JsonNumber;
 import io.github.kongweiguang.ja.ai.json.JsonObject;
 import io.github.kongweiguang.ja.ai.json.JsonString;
+import io.github.kongweiguang.ja.ai.json.JsonArray;
 import io.github.kongweiguang.ja.ai.json.JsonValue;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
@@ -899,9 +900,21 @@ public final class StdioMcpTransport implements McpTransport {
                             error)));
             return;
         }
-        if (!(parsed instanceof JsonObject object)) {
+        if (parsed instanceof JsonArray batch) {
+            for (JsonValue item : batch.values()) {
+                if (item instanceof JsonObject object) {
+                    handleStdoutObject(target, object);
+                }
+            }
             return;
         }
+        if (parsed instanceof JsonObject object) {
+            handleStdoutObject(target, object);
+        }
+    }
+
+    /** Correlates one parsed JSON-RPC object envelope to its pending request or listener. */
+    private void handleStdoutObject(ProcessGeneration target, JsonObject object) {
         boolean hasResult = object.containsKey("result");
         boolean hasError = object.containsKey("error");
         Long id = optionalId(object.get("id"));
@@ -944,6 +957,10 @@ public final class StdioMcpTransport implements McpTransport {
     private void recordStderrLine(String rawLine) {
         String sanitized = SensitiveDataSanitizer.sanitizeDiagnostic(rawLine, MAX_DIAGNOSTIC_LINE_CHARS);
         int lineBytes = sanitized.getBytes(StandardCharsets.UTF_8).length;
+        if (lineBytes > maxStderrBytes) {
+            // Do not evict existing diagnostic history for a single oversized line that cannot fit.
+            return;
+        }
         synchronized (stderrLock) {
             while (!stderrBuffer.isEmpty()
                     && (stderrBuffer.size() >= maxStderrLines
@@ -951,10 +968,8 @@ public final class StdioMcpTransport implements McpTransport {
                 String removed = stderrBuffer.removeFirst();
                 stderrBytes -= removed.getBytes(StandardCharsets.UTF_8).length;
             }
-            if (lineBytes <= maxStderrBytes) {
-                stderrBuffer.addLast(sanitized);
-                stderrBytes += lineBytes;
-            }
+            stderrBuffer.addLast(sanitized);
+            stderrBytes += lineBytes;
         }
     }
 
@@ -1003,6 +1018,7 @@ public final class StdioMcpTransport implements McpTransport {
         }
         // Cancellation listeners and waiter callbacks must not run under the generation monitor.
         target.initCancellation.cancel(failure.getMessage());
+        target.initCancellation.close();
         target.initFuture.completeExceptionally(initFailure);
         detachGeneration(target);
         terminateGeneration(target, failure);

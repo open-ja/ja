@@ -85,6 +85,7 @@ public final class ProcessDockerCliRunner implements DockerCliRunner {
                 started.waitFor(DESTROY_WAIT_SECONDS, TimeUnit.SECONDS);
             }
 
+            closeProcessStreams(started);
             joinQuietly(stdinThread);
             joinQuietly(stdoutThread);
             joinQuietly(stderrThread);
@@ -185,6 +186,13 @@ public final class ProcessDockerCliRunner implements DockerCliRunner {
             // Best-effort descendant cleanup; proceed to destroy the root process.
         }
         process.destroyForcibly();
+    }
+
+    /** Closes child stdio streams so hung grandchildren cannot pin pipe reader virtual threads. */
+    private static void closeProcessStreams(Process process) {
+        closeQuietly(process.getOutputStream());
+        closeQuietly(process.getInputStream());
+        closeQuietly(process.getErrorStream());
     }
 
     /** Waits briefly for a stream worker so an inherited pipe cannot block teardown indefinitely. */
