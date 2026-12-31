@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.run.RunState;
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
+import io.github.kongweiguang.ja.agent.store.transition.SuspensionTransitionRules;
 import io.github.kongweiguang.ja.agent.tool.AgentTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
@@ -18,6 +20,7 @@ import io.github.kongweiguang.ja.agent.tool.Tools;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JsonMaps;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -218,5 +221,44 @@ class SuspensionDomainTest {
         assertThrows(NullPointerException.class, () -> new DueSuspension(null, "batch-1", pending));
         assertThrows(JaException.class, () -> new DueSuspension(RUN_KEY, " ", pending));
         assertThrows(NullPointerException.class, () -> new DueSuspension(RUN_KEY, "batch-1", null));
+    }
+
+    /** Verifies Set arguments respect redaction floor and numeric idempotency works across representations. */
+    @Test
+    void projectorHandlesSetsAndTransitionRulesUseCanonicalNumericEquality() {
+        ToolCallContext ctx = new ToolCallContext(
+                SESSION_KEY, RUN_KEY, "call-set", "exec-set", 0, null, null);
+        AgentTool tool = Tools.define(
+                "notify", "notify", JsonMaps.of("type", "object"), ToolFlags.defaults(),
+                (c, args, cancel, sink) -> CompletableFuture.completedFuture(ToolResult.text("ok")));
+        Map<String, Object> rawArgs = Map.of(
+                "allowedSet", Set.of("Bearer sk-secret"),
+                "otherSet", Set.of("a", "b"));
+        DefaultApprovalArgumentProjector projector = DefaultApprovalArgumentProjector.withAllowedFields(
+                Map.of("notify", List.of("allowedSet")));
+        Map<String, Object> projected = projector.project(ctx, tool, rawArgs);
+        assertEquals("array", JsonMaps.getString(JsonMaps.getObject(projected, "allowedSet"), "type"));
+        assertEquals("array", JsonMaps.getString(JsonMaps.getObject(projected, "otherSet"), "type"));
+        assertEquals(2L, JsonMaps.getLong(JsonMaps.getObject(projected, "otherSet"), "length"));
+
+        SuspensionItem item = new SuspensionItem(
+                "item-num", 0, null, new InputRequest("Amount", "enter", Map.of()),
+                NOW.plusSeconds(60), ItemState.ANSWERED,
+                new InputSubmission(Map.of("amount", 10L)),
+                "alice", "op-num", NOW);
+        SuspensionBatch batch = new SuspensionBatch(
+                "b-num", RUN_KEY, 1L, SuspensionState.READY, List.of(item), NOW, NOW);
+        SuspensionSubmitResult replayDecimal = SuspensionTransitionRules.applySubmit(
+                RUN_KEY, "b-num", batch,
+                new SuspensionSubmission("item-num", 0L, "op-num", "alice",
+                        new InputSubmission(Map.of("amount", new BigDecimal("10.00")))),
+                NOW);
+        assertTrue(replayDecimal.idempotentReplay());
+        SuspensionSubmitResult replayBigDecimalInt = SuspensionTransitionRules.applySubmit(
+                RUN_KEY, "b-num", batch,
+                new SuspensionSubmission("item-num", 0L, "op-num", "alice",
+                        new InputSubmission(Map.of("amount", BigDecimal.TEN))),
+                NOW);
+        assertTrue(replayBigDecimalInt.idempotentReplay());
     }
 }

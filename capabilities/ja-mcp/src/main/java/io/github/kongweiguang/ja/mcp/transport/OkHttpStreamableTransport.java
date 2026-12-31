@@ -110,17 +110,18 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
         Objects.requireNonNull(cancellation, "cancellation");
         Map<String, String> effectiveHeaders = headers == null ? Map.of() : headers;
         final Long requestId;
+        final String body;
         try {
             requestId = extractRequestId(request);
+            if (requestId == null) {
+                throw JaException.invalidArgument("MCP request envelope is missing a numeric id");
+            }
+            body = codec.toJson(request);
         } catch (JaException error) {
             throw McpTransportException.notSent(error);
         }
-        if (requestId == null) {
-            throw McpTransportException.notSent(
-                    JaException.invalidArgument("MCP request envelope is missing a numeric id"));
-        }
         HttpRequestSpec spec = new HttpRequestSpec(
-                config.endpoint(), "POST", effectiveHeaders, codec.toJson(request));
+                config.endpoint(), "POST", effectiveHeaders, body);
         HttpResponseSpec response = executeWithId(spec, requestId, cancellation);
         if (!response.isSuccessful()) {
             throw classifyHttpError(
@@ -141,15 +142,17 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
         Objects.requireNonNull(cancellation, "cancellation");
         Map<String, String> effectiveHeaders = headers == null ? Map.of() : headers;
         final Long requestId;
+        final String body;
         try {
             cancellation.throwIfCancelled();
             validateEndpoint(config.endpoint());
             requestId = extractRequestId(notification);
+            body = codec.toJson(notification);
         } catch (JaException error) {
             throw McpTransportException.notSent(error);
         }
         HttpRequestSpec spec = new HttpRequestSpec(
-                config.endpoint(), "POST", effectiveHeaders, codec.toJson(notification));
+                config.endpoint(), "POST", effectiveHeaders, body);
         HttpResponseSpec response = executeWithId(spec, requestId, cancellation);
         if (!response.isSuccessful()) {
             throw classifyHttpError(

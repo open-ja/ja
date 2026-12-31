@@ -4,6 +4,7 @@ package io.github.kongweiguang.ja.agent.store.transition;
 import io.github.kongweiguang.ja.agent.run.RunKey;
 import io.github.kongweiguang.ja.agent.store.command.SuspensionSubmitResult;
 import io.github.kongweiguang.ja.agent.suspension.ApprovalAnswer;
+import io.github.kongweiguang.ja.agent.suspension.ChildOutcomeSummary;
 import io.github.kongweiguang.ja.agent.suspension.ChildWaitResult;
 import io.github.kongweiguang.ja.agent.suspension.ExternalCallAnswer;
 import io.github.kongweiguang.ja.agent.suspension.InputSubmission;
@@ -13,7 +14,9 @@ import io.github.kongweiguang.ja.agent.suspension.SuspensionBatch;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionItem;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionState;
 import io.github.kongweiguang.ja.agent.suspension.SuspensionSubmission;
+import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.ai.error.JaException;
+import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -58,7 +61,7 @@ public final class SuspensionTransitionRules {
         for (SuspensionItem existing : batch.items()) {
             if (submission.operationKey().equals(existing.operationKey())) {
                 if (existing.itemId().equals(submission.itemId())
-                        && Objects.equals(existing.answer(), submission.answer())
+                        && answersEqual(existing.answer(), submission.answer())
                         && Objects.equals(existing.actor(), submission.actor())) {
                     return new SuspensionSubmitResult(batch, existing, true, false);
                 }
@@ -117,6 +120,61 @@ public final class SuspensionTransitionRules {
                 allResolved ? SuspensionState.READY : SuspensionState.OPEN,
                 updatedItems, batch.createdAt(), allResolved ? decidedAt : batch.readyAt());
         return new SuspensionSubmitResult(updatedBatch, updatedItem, false, allResolved);
+    }
+
+    /**
+     * Compares suspension answers using canonical JSON numeric equality so retries with
+     * mathematically identical payloads (e.g. {@code 10}, {@code 10.0}, {@code BigDecimal.TEN})
+     * remain idempotent across WAL round-trips.
+     */
+    private static boolean answersEqual(SuspensionAnswer left, SuspensionAnswer right) {
+        if (left == right) {
+            return true;
+        }
+        if (left == null || right == null || left.getClass() != right.getClass()) {
+            return false;
+        }
+        return switch (left) {
+            case InputSubmission a -> JsonMaps.equalsCanonical(
+                    a.values(), ((InputSubmission) right).values());
+            case ExternalCallAnswer a -> toolResultsEqual(
+                    a.result(), ((ExternalCallAnswer) right).result());
+            case ChildWaitResult a -> {
+                ChildWaitResult b = (ChildWaitResult) right;
+                if (a.timedOut() != b.timedOut() || a.outcomes().size() != b.outcomes().size()) {
+                    yield false;
+                }
+                for (int i = 0; i < a.outcomes().size(); i++) {
+                    if (!childOutcomesEqual(a.outcomes().get(i), b.outcomes().get(i))) {
+                        yield false;
+                    }
+                }
+                yield true;
+            }
+            default -> Objects.equals(left, right);
+        };
+    }
+
+    private static boolean toolResultsEqual(ToolResult left, ToolResult right) {
+        if (left == right) {
+            return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        return left.isError() == right.isError()
+                && left.terminate() == right.terminate()
+                && Objects.equals(left.duration(), right.duration())
+                && Objects.equals(left.content(), right.content())
+                && JsonMaps.equalsCanonical(left.details(), right.details());
+    }
+
+    private static boolean childOutcomesEqual(ChildOutcomeSummary left, ChildOutcomeSummary right) {
+        return Objects.equals(left.childKey(), right.childKey())
+                && Objects.equals(left.state(), right.state())
+                && Objects.equals(left.summaryText(), right.summaryText())
+                && Objects.equals(left.errorMessage(), right.errorMessage())
+                && JsonMaps.equalsCanonical(left.structuredValue(), right.structuredValue());
     }
 
     private static int findItemIndex(List<SuspensionItem> items, String itemId) {

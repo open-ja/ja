@@ -425,6 +425,29 @@ class JdbcAttachmentBlobStoreTest {
         assertTrue(blobStore.contains(owner, mediaKey));
     }
 
+    /** Verifies findAttachment fails fast when stored blob bytes have a mismatched size. */
+    @Test
+    void findAttachmentRejectsTruncatedBlob() {
+        JdbcDataSource ds = JdbcTestSupport.dataSource("");
+        JdbcAgentSchema.install(ds);
+        InMemoryBlobStore blobStore = new InMemoryBlobStore();
+        JdbcAgentStore store = new JdbcAgentStore(ds, new JacksonJsonCodec(), FIXED_CLOCK, blobStore);
+
+        SessionKey key = new SessionKey("t1", "u1", "s-truncated");
+        store.create(key, "truncated", Map.of());
+        byte[] bytes = JdbcV1TestFixtures.bytes(1024, 7);
+        StoredAttachment attachment = JdbcV1TestFixtures.imageAttachment("att-truncated", bytes);
+        SessionEntry entry = attachmentEntry(key.sessionId(), "e-1", null, 1L, attachment);
+        startWithEntry(store, key, 0L, null, "r-1", "op-1", entry, List.of(attachment));
+
+        String storageKey = blobStore.writtenKeys.getFirst();
+        blobStore.overwrite(key, storageKey, java.util.Arrays.copyOf(bytes, 512));
+
+        JaException error = assertThrows(
+                JaException.class, () -> store.findAttachment(key, "att-truncated"));
+        assertTrue(error.getMessage().contains("size mismatch"));
+    }
+
     private static CommitResult startWithEntry(
             JdbcAgentStore store,
             SessionKey key,

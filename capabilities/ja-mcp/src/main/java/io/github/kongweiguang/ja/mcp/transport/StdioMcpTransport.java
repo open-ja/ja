@@ -506,17 +506,19 @@ public final class StdioMcpTransport implements McpTransport {
             CancellationToken cancellation) {
         Objects.requireNonNull(notification, "notification");
         Objects.requireNonNull(cancellation, "cancellation");
+        final String body;
         try {
             ensureOpen();
             cancellation.throwIfCancelled();
             ensureGenerationActive(generation);
+            body = codec.toJson(notification);
         } catch (JaException error) {
             throw McpTransportException.notSent(error);
         }
         long deadlineNanos = System.nanoTime() + McpTransportSupport.timeoutNanos(timeout);
         writeLineBounded(
                 generation,
-                codec.toJson(notification),
+                body,
                 deadlineNanos,
                 cancellation,
                 new AtomicReference<>(WriteState.PENDING));

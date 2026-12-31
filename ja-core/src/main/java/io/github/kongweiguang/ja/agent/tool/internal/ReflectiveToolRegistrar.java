@@ -4,6 +4,7 @@ package io.github.kongweiguang.ja.agent.tool.internal;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
@@ -51,7 +52,9 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
         schemaGenerator = new JavaTypeSchemaGenerator();
         objectMapper = new ObjectMapper()
                 .registerModule(new Jdk8Module())
-                .registerModule(new JavaTimeModule());
+                .registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
         codec = new JacksonJsonCodec(objectMapper);
     }
 
@@ -154,7 +157,7 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
         }
         try {
             JavaType javaType = objectMapper.getTypeFactory().constructType(targetType);
-            return objectMapper.readValue(codec.toJson(value), javaType);
+            return objectMapper.convertValue(value, javaType);
         } catch (Exception error) {
             throw new JaException(
                     JaErrorCode.INVALID_ARGUMENT,
@@ -184,10 +187,6 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
         }
         if (value instanceof String text) {
             return ToolResult.text(text);
-        }
-        if (value instanceof Map<?, ?> map) {
-            Map<String, Object> details = JsonMaps.copyObject(map);
-            return ToolResult.of(List.of(TextContent.of(codec.toJson(details))), details, false);
         }
         if (value instanceof ContentBlock block) {
             return ToolResult.of(List.of(block), null, false);

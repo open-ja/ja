@@ -14,6 +14,7 @@ import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -215,7 +216,7 @@ public final class AskUserTool implements AgentTool {
             validateFieldType(node.containsKey("type"), node.get("type"), path, errors);
         }
         Object enumValue = node.get("enum");
-        if (enumValue instanceof List<?> enumArray && enumArray.size() > MAX_ENUM_VALUES) {
+        if (enumValue instanceof Collection<?> enumArray && enumArray.size() > MAX_ENUM_VALUES) {
             errors.add("Enum at " + path + " exceeds maximum of " + MAX_ENUM_VALUES + " entries");
         }
         if (node.containsKey("properties")) {

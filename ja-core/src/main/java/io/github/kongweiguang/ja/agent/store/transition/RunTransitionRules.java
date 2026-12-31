@@ -632,7 +632,7 @@ public final class RunTransitionRules {
         } else if (value instanceof Boolean b) {
             out.append(b);
         } else if (value instanceof Number n) {
-            out.append("n:").append(JsonMaps.toBigDecimal(n));
+            out.append("n:").append(JsonMaps.canonicalNumber(n));
         } else if (value instanceof String s) {
             out.append("s:");
             appendLengthPrefixed(out, s);

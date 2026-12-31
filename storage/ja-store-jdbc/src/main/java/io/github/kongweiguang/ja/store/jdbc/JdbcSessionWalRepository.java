@@ -16,6 +16,8 @@ import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.model.MediaModality;
 import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -24,6 +26,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -244,8 +247,32 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
                                     null);
                         }
                     }
+                    verifyAttachmentIntegrity(ref, bytes);
                     return new StoredAttachment(ref, bytes);
                 }));
+    }
+
+    /** Verifies byte length and SHA-256 digest on read so corrupted payloads fail fast. */
+    private static void verifyAttachmentIntegrity(AttachmentRef ref, byte[] bytes) {
+        if (bytes.length != ref.sizeBytes()) {
+            throw JaException.internalError(
+                    "Attachment size mismatch for " + ref.attachmentId()
+                            + ": expected " + ref.sizeBytes() + " but got " + bytes.length,
+                    null);
+        }
+        String actualSha256 = sha256Hex(bytes);
+        if (!actualSha256.equalsIgnoreCase(ref.sha256())) {
+            throw JaException.internalError(
+                    "Attachment SHA-256 digest mismatch for " + ref.attachmentId(), null);
+        }
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException error) {
+            throw JaException.internalError("SHA-256 is unavailable", error);
+        }
     }
 
     @Override

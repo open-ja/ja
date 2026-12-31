@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.core.JacksonException;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.DeserializationConfig;
 import com.fasterxml.jackson.databind.DeserializationContext;
@@ -30,6 +31,7 @@ import com.fasterxml.jackson.databind.introspect.AnnotatedConstructor;
 import com.fasterxml.jackson.databind.introspect.JacksonAnnotationIntrospector;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.ser.BeanPropertyWriter;
@@ -85,10 +87,12 @@ import io.github.kongweiguang.ja.ai.model.UserMessage;
 import java.io.IOException;
 import java.lang.reflect.RecordComponent;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -122,6 +126,7 @@ public final class JaDomainJackson {
             ToolIntent.class, List.of("origin"),
             CancellationIntent.class, List.of("actor", "operationKey", "reason", "requestedAt"));
 
+    private static final int DEFAULT_MAX_STRING_LENGTH = 100_000_000;
     private static final ObjectMapper MAPPER = createMapper();
 
     private JaDomainJackson() {
@@ -214,13 +219,66 @@ public final class JaDomainJackson {
         }
         requireFields(map, type);
         try {
-            JsonNode node = MAPPER.valueToTree(map);
+            JsonNode node = toExactNode(map);
             return fromJsonNode(node, type, resolver, omitExternalAttachments);
         } catch (JaException error) {
             throw error;
         } catch (RuntimeException error) {
             throw protocolFailure("Invalid " + type.getSimpleName(), error);
         }
+    }
+
+    /**
+     * Converts pure-JDK JSON values into exact Jackson nodes, emitting integral nodes for
+     * {@code scale <= 0} {@link BigDecimal}s so canonicalized maps satisfy strict float-to-int
+     * coercion rejection while real decimals (e.g. {@code 1.5}) remain rejected.
+     */
+    private static JsonNode toExactNode(Object value) {
+        JsonNodeFactory factory = MAPPER.getNodeFactory();
+        if (value == null) {
+            return factory.nullNode();
+        }
+        if (value instanceof Boolean bool) {
+            return factory.booleanNode(bool);
+        }
+        if (value instanceof BigDecimal decimal) {
+            if (decimal.scale() <= 0) {
+                try {
+                    return factory.numberNode(decimal.toBigIntegerExact());
+                } catch (ArithmeticException ignored) {
+                    // Fall through to a decimal node for unexpected non-integral scales.
+                }
+            }
+            return factory.numberNode(decimal);
+        }
+        if (value instanceof BigInteger bigInteger) {
+            return factory.numberNode(bigInteger);
+        }
+        if (value instanceof Integer || value instanceof Long
+                || value instanceof Short || value instanceof Byte) {
+            return factory.numberNode(((Number) value).longValue());
+        }
+        if (value instanceof Number number) {
+            return factory.numberNode(JsonMaps.toBigDecimal(number));
+        }
+        if (value instanceof String string) {
+            return factory.textNode(string);
+        }
+        if (value instanceof Collection<?> collection) {
+            ArrayNode node = factory.arrayNode();
+            for (Object item : collection) {
+                node.add(toExactNode(item));
+            }
+            return node;
+        }
+        if (value instanceof Map<?, ?> map) {
+            ObjectNode node = factory.objectNode();
+            map.forEach((key, item) -> node.set(
+                    String.valueOf(Objects.requireNonNull(key, "JSON object key")),
+                    toExactNode(item)));
+            return node;
+        }
+        throw JaException.protocolError("Unsupported JSON value type: " + value.getClass().getName());
     }
 
     /** Decodes a Jackson {@link JsonNode} into {@code type} enforcing fail-closed required fields. */
@@ -296,6 +354,9 @@ public final class JaDomainJackson {
         mapper.enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
         mapper.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
         mapper.setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
+                .maxStringLength(DEFAULT_MAX_STRING_LENGTH)
+                .build());
         mapper.coercionConfigFor(LogicalType.Integer)
                 .setCoercion(CoercionInputShape.String, CoercionAction.Fail)
                 .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)

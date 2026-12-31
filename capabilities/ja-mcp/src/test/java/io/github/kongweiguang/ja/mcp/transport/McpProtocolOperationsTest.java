@@ -122,6 +122,19 @@ class McpProtocolOperationsTest {
         assertEquals(McpProtocolOperations.MAX_LIST_PAGES, exchange.requestParams.size());
     }
 
+    /** Verifies non-finite numeric arguments fail pre-send as NOT_SENT McpTransportException. */
+    @Test
+    void callToolWrapsNonFiniteArgumentValidationAsNotSent() {
+        FakeExchange exchange = new FakeExchange(count -> result(Map.of()));
+        McpTransportException failure = assertThrows(
+                McpTransportException.class,
+                () -> operations.callTool(
+                        exchange, "srv", "calc", Map.of("x", Double.NaN), CancellationToken.none()));
+        assertEquals(DispatchState.NOT_SENT, failure.dispatchState());
+        assertEquals(JaErrorCode.INVALID_ARGUMENT, failure.errorCode());
+        assertTrue(exchange.events.isEmpty());
+    }
+
     /** Wraps a result object in the already-decoded envelope expected from an exchange. */
     private static Map<String, Object> result(Map<String, Object> result) {
         return JsonMaps.builder().put("result", result).build();

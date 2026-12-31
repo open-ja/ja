@@ -169,7 +169,7 @@ class RunEngineJsonBudgetRecoveryTest {
         assertEquals(RunState.COMPLETED, terminal.get().state());
         ToolResultMessage toolMessage = findToolResultMessages(store, sessionKey).getFirst();
         String wireText = ((TextContent) toolMessage.content().getFirst()).text();
-        assertFalse(wireText.contains("JsonObject["), "Unexpected record AST leakage: " + wireText);
+        assertFalse(wireText.contains("JsonObject["), "Unexpected legacy AST leakage: " + wireText);
         Map<String, Object> parsed = Phase9TestFixtures.jsonCodec().parseObject(wireText);
         assertEquals(note, JsonMaps.getString(parsed, "note"));
         assertEquals(submittedValues, parsed);
@@ -177,7 +177,7 @@ class RunEngineJsonBudgetRecoveryTest {
 
     /**
      * P1-01: verifies {@link ChildWaitResult} summary text is valid parseable JSON with escaped
-     * quotes, newlines, and Chinese text instead of {@code JsonObject.toString()} AST output.
+     * quotes, newlines, and Chinese text instead of record {@code toString()} output.
      */
     @Test
     void childWaitResultSerializesValidJsonSummaryText() {
@@ -246,7 +246,7 @@ class RunEngineJsonBudgetRecoveryTest {
         assertEquals(RunState.COMPLETED, terminal.get().state());
         ToolResultMessage toolMessage = findToolResultMessages(store, sessionKey).getFirst();
         String wireText = ((TextContent) toolMessage.content().getFirst()).text();
-        assertFalse(wireText.contains("JsonObject["), "Unexpected record AST leakage: " + wireText);
+        assertFalse(wireText.contains("JsonObject["), "Unexpected legacy AST leakage: " + wireText);
         Map<String, Object> parsed = Phase9TestFixtures.jsonCodec().parseObject(wireText);
         List<Object> outcomes = JsonMaps.getList(parsed, "outcomes");
         @SuppressWarnings("unchecked")

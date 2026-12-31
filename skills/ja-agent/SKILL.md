@@ -26,7 +26,7 @@ Follow these rules whenever generating, refactoring, or reviewing Java 21 code b
 ### NEVER
 1. **NEVER create a new `AgentRuntime` per request.** Build one shared `AgentRuntime` at startup, call `drain(Duration)` then `close()` on shutdown, and open sessions per request via `runtime.openSession(sessionKey)`.
 2. **NEVER hardcode API keys in `ModelRef` or source code.** Pass a `credentialId` (e.g. `"OPENAI_API_KEY"`, `"DEEPSEEK_API_KEY"`) resolved via `CredentialResolver`.
-3. **NEVER add vendor AI SDKs or Jackson 3.** Maven Enforcer bans `com.openai:*`, `com.anthropic:*`, and `tools.jackson.core:*` transitively. Ja pins **Jackson 2.19.4** behind `JsonCodec` and domain `JsonValue`.
+3. **NEVER add vendor AI SDKs or Jackson 3.** Maven Enforcer bans `com.openai:*`, `com.anthropic:*`, and `tools.jackson.core:*` transitively. Ja pins **Jackson 2.19.4** behind `JsonCodec` and pure-JDK `Map<String, Object>` / `List<Object>` + `JsonMaps`.
 4. **NEVER store session or tenant state in `ThreadLocal`.** Core execution runs on JDK 21 virtual threads; pass `SessionKey`, `ToolCallContext`, and `CancellationToken` explicitly.
 5. **NEVER abort `AgentRun` on SSE disconnect or timeout.** Closing an SSE emitter only releases that subscriber.
 6. **NEVER trust a client-supplied `tenantId` or `sessionId` alone.** Authorize ownership server-side first, then construct `new SessionKey(tenantId, userId, sessionId)`.

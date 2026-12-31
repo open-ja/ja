@@ -32,6 +32,7 @@ import io.github.kongweiguang.ja.agent.store.CancellationIntent;
 import io.github.kongweiguang.ja.agent.store.JournalEventDraft;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.command.StartRunCommand;
+import io.github.kongweiguang.ja.agent.store.memory.SessionStoreJson;
 import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.agent.execution.OutputProgress;
 import io.github.kongweiguang.ja.agent.execution.PendingQueues;
@@ -571,6 +572,40 @@ class StoreCodecTest {
         assertNotEquals(
                 RunFingerprints.callerChild(parent, child),
                 RunFingerprints.callerChild(parent, ChildRunRequest.isolated("task")));
+    }
+
+    /** Verifies integral BigDecimal decoding, writer parity, and SessionStoreJson PROTOCOL_ERROR mapping. */
+    @Test
+    void decodesCanonicalNumericMapsAndReportsProtocolErrorsOnCorruptJsonl() {
+        Usage usage = new Usage(12L, 34L, 5L, 2L, 0L, 46L);
+        Map<String, Object> canonicalUsage = JsonMaps.canonicalObject(MessageCodec.usageToJson(usage));
+        assertEquals(usage, MessageCodec.usageFromJson(canonicalUsage));
+
+        Map<String, Object> fractionalUsage = withField(MessageCodec.usageToJson(usage), "inputTokens", new BigDecimal("1.5"));
+        assertEquals(
+                io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
+                assertThrows(JaException.class, () -> MessageCodec.usageFromJson(fractionalUsage)).errorCode());
+
+        ToolCall call = ToolCall.of("tc-big", "pay", Map.of("amount", BigDecimal.TEN));
+        AssistantMessage msg = new AssistantMessage(
+                List.of(call), "openai", "openai", "gpt-4o", "r1",
+                Usage.ZERO, StopReason.TOOL_USE, null, T0, Duration.ofMillis(10));
+        assertEquals(MessageCodec.toJson(msg), MessageCodec.toJson(msg, ref -> {
+            throw new AssertionError("No attachments expected");
+        }));
+
+        assertEquals(
+                io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
+                assertThrows(JaException.class, () -> SessionStoreJson.requiredLong(
+                        Map.of("seq", new BigDecimal("1.5")), "seq")).errorCode());
+        assertEquals(
+                io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
+                assertThrows(JaException.class, () -> SessionStoreJson.optionalLong(
+                        Map.of("seq", new BigDecimal("2.5")), "seq")).errorCode());
+        assertEquals(
+                io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
+                assertThrows(JaException.class, () -> SessionStoreJson.optionalBoolean(
+                        Map.of("clear", "yes"), "clear")).errorCode());
     }
 
     /** Returns the first object element of a nested JSON array field. */

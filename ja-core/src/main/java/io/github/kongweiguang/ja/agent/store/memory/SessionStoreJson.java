@@ -281,7 +281,11 @@ public final class SessionStoreJson {
         if (!(value instanceof Number number)) {
             throw JaException.protocolError("Expected integer field: " + name);
         }
-        return JsonMaps.toBigDecimal(number).longValueExact();
+        try {
+            return JsonMaps.toBigDecimal(number).longValueExact();
+        } catch (ArithmeticException | JaException error) {
+            throw JaException.protocolError("Expected exact long field: " + name, error);
+        }
     }
 
     /** Reads an optional nullable long field from a parsed JSONL object. */
@@ -296,7 +300,11 @@ public final class SessionStoreJson {
         if (!(value instanceof Number number)) {
             throw JaException.protocolError("Expected nullable integer field: " + name);
         }
-        return JsonMaps.toBigDecimal(number).longValueExact();
+        try {
+            return JsonMaps.toBigDecimal(number).longValueExact();
+        } catch (ArithmeticException | JaException error) {
+            throw JaException.protocolError("Expected exact nullable long field: " + name, error);
+        }
     }
 
     /** Reads a required string field from a parsed JSONL object. */
@@ -321,7 +329,14 @@ public final class SessionStoreJson {
 
     /** Reads an optional boolean field defaulting to {@code false} when absent. */
     public static boolean optionalBoolean(Map<String, Object> object, String name) {
-        return Boolean.TRUE.equals(JsonMaps.getBoolean(object, name));
+        Object value = object.get(name);
+        if (value == null) {
+            return false;
+        }
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        throw JaException.protocolError("Expected nullable boolean field: " + name);
     }
 
     /** Decodes an optional {@code entries} array from a log record. */

@@ -101,7 +101,7 @@ flowchart TB
 | 层级 | 模块 | Maven 坐标 | 根包 | 职责定位 |
 | --- | --- | --- | --- | --- |
 | 核心 | `ja-bom` | `io.github.kongweiguang:ja-bom:0.3.6` | — | 独立 BOM，统一对齐 Ja 全系列模块版本（不覆盖第三方 BOM）。 |
-| 核心 | `ja-ai` | `io.github.kongweiguang:ja-ai:0.3.6` | `io.github.kongweiguang.ja.ai` | 厂商中立模型、消息、多模态附件、领域 JSON、`OkHttpTransportOptions`、`ModelEventSink` 与有界背压 `EventStream`；内置 5 种流式适配器。 |
+| 核心 | `ja-ai` | `io.github.kongweiguang:ja-ai:0.3.6` | `io.github.kongweiguang.ja.ai` | 厂商中立模型、消息、多模态附件、纯 JDK `JsonCodec`/`JsonMaps`（零手写 JSON AST）、`OkHttpTransportOptions`、`ModelEventSink` 与有界背压 `EventStream`；内置 5 种流式适配器。 |
 | 核心 | `ja-core` | `io.github.kongweiguang:ja-core:0.3.6` | `io.github.kongweiguang.ja.agent` | 统一 `RunEngine`、Pi 双层循环、Tree Session + CAS、延迟工具搜索（`tool_search` / `Bm25ToolSearchStrategy`）、`WireEventTranslator`、`TurnContext.latestUserText()`、持久化控制命令、`RunState.PAUSED`、`SuspensionKind.EXTERNAL_CALL`、`AccessScope`、`OutputContract<T>`、子任务、内置守卫、`OffloadingToolOutputProjector`、无状态 `BlobToolOutputStore`、`ReadToolOutputTool` 与 `InMemoryAgentStore`。 |
 | 核心 | `ja-testkit` | `io.github.kongweiguang:ja-testkit:0.3.6` | `io.github.kongweiguang.ja.testkit` | `test` scope 测试 DSL：`ScriptedModelScenario`、`RecordingTool`、`ApprovalScenario`、`ManualClock`、`FaultInjectingStore`、`StoreContract`、`RunCommandStoreContract`、`ExternalSuspensionStoreContract`。 |
 | 存储 | `storage/ja-store-local` | `io.github.kongweiguang:ja-store-local:0.3.6` | `io.github.kongweiguang.ja.store.local` | 单机 `LocalStorageBundle`，统一 `JsonlAgentStore`（`sessions/`）、`LocalFileAttachmentBlobStore`（`blobs/`）与 `LocalFileToolOutputStore`（`tool-outputs/`），采用单层 64 字符 SHA-256 分区目录（兼容 Windows `MAX_PATH`）。 |

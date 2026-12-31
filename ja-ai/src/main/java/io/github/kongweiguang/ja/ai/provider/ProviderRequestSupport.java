@@ -291,7 +291,7 @@ public final class ProviderRequestSupport {
         if (value instanceof Number number) {
             try {
                 return JsonMaps.toBigDecimal(number).longValueExact();
-            } catch (ArithmeticException error) {
+            } catch (ArithmeticException | JaException error) {
                 throw new JaException(
                         io.github.kongweiguang.ja.ai.error.JaErrorCode.PROTOCOL_ERROR,
                         false,

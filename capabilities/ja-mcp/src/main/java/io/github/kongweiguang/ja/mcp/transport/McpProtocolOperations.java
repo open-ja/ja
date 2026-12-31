@@ -114,10 +114,15 @@ final class McpProtocolOperations {
             throw McpTransportException.notSent(
                     JaException.invalidArgument("MCP tool name cannot be blank"));
         }
-        Map<String, Object> params = JsonMaps.builder()
-                .put("name", toolName)
-                .put("arguments", arguments)
-                .build();
+        final Map<String, Object> params;
+        try {
+            params = JsonMaps.builder()
+                    .put("name", toolName)
+                    .put("arguments", arguments)
+                    .build();
+        } catch (JaException error) {
+            throw McpTransportException.notSent(error);
+        }
         Map<String, Object> response = exchange.request("tools/call", params, cancellation);
         try {
             return decoder.callResult(

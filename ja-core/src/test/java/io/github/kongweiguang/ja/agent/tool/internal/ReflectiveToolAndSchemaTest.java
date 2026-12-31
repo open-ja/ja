@@ -18,6 +18,7 @@ import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import io.github.kongweiguang.ja.ai.json.JsonMaps;
 import io.github.kongweiguang.ja.ai.stream.CancellationToken;
 import io.github.kongweiguang.ja.ai.stream.CancellationTokenSource;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -150,6 +151,37 @@ class ReflectiveToolAndSchemaTest {
                 update -> {
                 }).toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertEquals("item:hello:v1", present.text());
+    }
+
+    /** Verifies returning a Map with Record/Instant values normalizes details to pure-JDK JSON. */
+    @Test
+    void mapReturnWithNestedRecordAndInstantNormalizesDetails() throws Exception {
+        ToolCatalog catalog = new ToolCatalog().registerObject(new MapReturnTools());
+        AgentTool tool = catalog.get("snapshot");
+        SessionKey sessionKey = new SessionKey("tenant-a", "user-1", "session-map");
+        RunKey runKey = RunKey.of(sessionKey, "run-map");
+        CancellationTokenSource cancellation = new CancellationTokenSource();
+        ToolCallContext ctx = new ToolCallContext(
+                sessionKey, runKey, "call-map", "ek-map", 1, cancellation, update -> {
+                });
+
+        ToolResult result = tool.execute(ctx, Map.of(), cancellation, update -> {
+        }).toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        String canonical = JsonMaps.canonical(result.details());
+        assertTrue(canonical.contains("\"name\":\"ok\""));
+        assertTrue(canonical.contains("\"at\":\"2026-01-01T00:00:00Z\""));
+    }
+
+    /** Tool returning a Map containing non-JSON Java objects (Record and Instant). */
+    public static final class MapReturnTools {
+        /** Returns a mixed map that must serialize to pure-JDK JSON details. */
+        @JaTool(name = "snapshot", description = "Returns structured map")
+        public Map<String, Object> snapshot() {
+            return Map.of(
+                    "item", new OptionalRequest("ok", Optional.of("detail")),
+                    "at", Instant.parse("2026-01-01T00:00:00Z"));
+        }
     }
 
     /** Builds nested Record arguments with numeric values represented as JSON strings only when requested. */

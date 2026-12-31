@@ -85,7 +85,7 @@ import org.junit.jupiter.api.Test;
  * @author kongweiguang
  */
 class Phase9DemoRegressionTest {
-    /** Typed record verifying {@code terminalResultJson} is persisted for non-JsonObject contracts. */
+    /** Typed record verifying {@code terminalResultJson} is persisted for typed record contracts. */
     record IncidentSummary(String title, String severity) {
     }
 

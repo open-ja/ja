@@ -125,10 +125,10 @@ public final class DefaultApprovalArgumentProjector implements ApprovalArgumentP
             }
             return sanitized;
         }
-        if (value instanceof Map<?, ?> || value instanceof List<?>) {
+        if (value instanceof Map<?, ?> || value instanceof Collection<?>) {
             return metadata(value);
         }
-        return value;
+        return JsonMaps.copyValue(value);
     }
 
     /** Builds a metadata-only placeholder carrying JSON type and a safe structural length. */
@@ -153,7 +153,7 @@ public final class DefaultApprovalArgumentProjector implements ApprovalArgumentP
         if (value instanceof Boolean) {
             return "boolean";
         }
-        if (value instanceof List<?>) {
+        if (value instanceof Collection<?>) {
             return "array";
         }
         if (value instanceof Map<?, ?>) {
@@ -176,7 +176,7 @@ public final class DefaultApprovalArgumentProjector implements ApprovalArgumentP
         if (value instanceof Boolean bool) {
             return bool ? 4L : 5L;
         }
-        if (value instanceof List<?> array) {
+        if (value instanceof Collection<?> array) {
             return array.size();
         }
         if (value instanceof Map<?, ?> object) {

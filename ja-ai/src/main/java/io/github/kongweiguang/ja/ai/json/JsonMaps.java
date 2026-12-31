@@ -96,7 +96,8 @@ public final class JsonMaps {
         if (value instanceof Collection<?> collection) {
             return copyList(collection);
         }
-        return value;
+        throw JaException.invalidArgument(
+                "Unsupported JSON value type: " + value.getClass().getName());
     }
 
     /**
@@ -137,7 +138,23 @@ public final class JsonMaps {
             }
             return Collections.unmodifiableList(copy);
         }
-        return value;
+        throw JaException.invalidArgument(
+                "Unsupported JSON value type: " + value.getClass().getName());
+    }
+
+    /**
+     * Compares two JSON-compatible graphs canonically so equivalent numeric representations
+     * (for example {@code 10}, {@code 10L}, {@code 10.0}, and {@code BigDecimal("10.00")})
+     * evaluate equal.
+     */
+    public static boolean equalsCanonical(Object left, Object right) {
+        if (left == right) {
+            return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        return Objects.equals(canonicalValue(left), canonicalValue(right));
     }
 
     /** Normalizes any finite numeric value to a canonical scale-stripped {@link BigDecimal}. */
@@ -335,19 +352,21 @@ public final class JsonMaps {
             out.append(']');
         } else if (value instanceof Map<?, ?> m) {
             out.append('{');
-            List<String> keys = new ArrayList<>(m.size());
-            for (Object k : m.keySet()) {
-                keys.add(String.valueOf(k));
+            List<Map.Entry<String, Object>> entries = new ArrayList<>(m.size());
+            for (Map.Entry<?, ?> entry : m.entrySet()) {
+                Object rawKey = Objects.requireNonNull(entry.getKey(), "JSON object key");
+                entries.add(new java.util.AbstractMap.SimpleImmutableEntry<>(
+                        String.valueOf(rawKey), entry.getValue()));
             }
-            keys.sort(Comparator.naturalOrder());
-            for (int i = 0; i < keys.size(); i++) {
+            entries.sort(Comparator.comparing(Map.Entry::getKey));
+            for (int i = 0; i < entries.size(); i++) {
                 if (i > 0) {
                     out.append(',');
                 }
-                String key = keys.get(i);
-                appendQuoted(out, key);
+                Map.Entry<String, Object> entry = entries.get(i);
+                appendQuoted(out, entry.getKey());
                 out.append(':');
-                appendCanonical(out, m.get(key));
+                appendCanonical(out, entry.getValue());
             }
             out.append('}');
         } else {
@@ -398,11 +417,30 @@ public final class JsonMaps {
     }
 
     private static Number validateNumber(Number number) {
-        if (number instanceof Long || number instanceof BigDecimal) {
+        if (number instanceof Long) {
             return number;
         }
         if (number instanceof Integer || number instanceof Short || number instanceof Byte) {
             return Long.valueOf(number.longValue());
+        }
+        if (number instanceof BigInteger bigInteger) {
+            // Normalize long-range BigIntegers so WAL round-trips (parsed as Long) stay equal.
+            if (bigInteger.bitLength() <= 63) {
+                return Long.valueOf(bigInteger.longValue());
+            }
+            return new BigDecimal(bigInteger);
+        }
+        if (number instanceof BigDecimal bigDecimal) {
+            // Normalize zero-scale BigDecimals fitting in long while preserving scientific
+            // notation (scale < 0, e.g. 1E+10) and fractional decimals (scale > 0, e.g. 10.0).
+            if (bigDecimal.scale() == 0) {
+                try {
+                    return Long.valueOf(bigDecimal.longValueExact());
+                } catch (ArithmeticException ignored) {
+                    return bigDecimal;
+                }
+            }
+            return bigDecimal;
         }
         return toBigDecimal(number);
     }

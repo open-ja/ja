@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -211,6 +212,41 @@ class JsonValueCodecTest {
         assertThrows(UnsupportedOperationException.class, () -> canonical.put("x", "y"));
         assertThrows(UnsupportedOperationException.class, () -> javaList.add("x"));
         assertEquals("{\"arr\":[42,null,false],\"empty\":null,\"n\":1.5}", JsonMaps.canonical(canonical));
+    }
+
+    /** Verifies non-JSON rejection, integral normalization, canonical equality, non-finite guards, and large strings. */
+    @Test
+    void enforcesHardenedPureJdkJsonBoundaries() {
+        assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
+                JaException.class, () -> JsonMaps.copyValue(new int[] {1, 2})).errorCode());
+        assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
+                JaException.class, () -> JsonMaps.copyValue(new Object())).errorCode());
+        assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
+                JaException.class, () -> JsonMaps.canonicalValue(new Object())).errorCode());
+
+        assertEquals(10L, JsonMaps.copyValue(BigDecimal.TEN));
+        assertEquals(10L, JsonMaps.copyValue(BigInteger.TEN));
+        assertTrue(JsonMaps.copyValue(new BigDecimal("10.0")) instanceof BigDecimal);
+        assertTrue(JsonMaps.equalsCanonical(
+                JsonMaps.of("amount", 10),
+                JsonMaps.of("amount", new BigDecimal("10.00"))));
+        assertFalse(JsonMaps.equalsCanonical(
+                JsonMaps.of("amount", 10),
+                JsonMaps.of("amount", 11)));
+
+        Map<Object, Object> nonStringKey = new LinkedHashMap<>();
+        nonStringKey.put(1, "one");
+        nonStringKey.put("2", 2);
+        assertEquals("{\"1\":\"one\",\"2\":2}", JsonMaps.canonical(nonStringKey));
+
+        assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
+                JaException.class, () -> codec.toJson(Map.of("x", Double.NaN))).errorCode());
+        assertEquals(JaErrorCode.INVALID_ARGUMENT, assertThrows(
+                JaException.class, () -> codec.toJson(Map.of("x", Float.POSITIVE_INFINITY))).errorCode());
+
+        String largePayload = "a".repeat(21_000_000);
+        Map<String, Object> parsedLarge = codec.parseObject("{\"data\":\"" + largePayload + "\"}");
+        assertEquals(21_000_000, JsonMaps.getString(parsedLarge, "data").length());
     }
 
     /** DTO fixture for generic codec verification. */

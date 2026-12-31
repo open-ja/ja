@@ -31,6 +31,8 @@ public final class JacksonJsonCodec implements JsonCodec {
     private static final int STRICT_MAX_NESTING_DEPTH = 64;
     private static final int STRICT_MAX_NUMBER_LENGTH = 256;
     private static final int STRICT_MAX_STRING_LENGTH = 16_777_216;
+    // Matches large base64 attachment payloads (~25 MiB binary -> ~35M chars) on persistence replay.
+    private static final int DEFAULT_MAX_STRING_LENGTH = 100_000_000;
     private static final int DEFAULT_BUFFER_CHARS = 256;
     private static final int MAX_RETAINED_BUFFER_CHARS = 8_192;
     private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
@@ -266,6 +268,9 @@ public final class JacksonJsonCodec implements JsonCodec {
         mapper.registerModule(new JavaTimeModule());
         mapper.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         mapper.setNodeFactory(JsonNodeFactory.withExactBigDecimals(true));
+        mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
+                .maxStringLength(DEFAULT_MAX_STRING_LENGTH)
+                .build());
         return mapper;
     }
 
@@ -281,6 +286,12 @@ public final class JacksonJsonCodec implements JsonCodec {
         } else if (value instanceof Boolean b) {
             target.append(b ? "true" : "false");
         } else if (value instanceof Number n) {
+            if (n instanceof Double d && !Double.isFinite(d)) {
+                throw JaException.invalidArgument("JSON numeric value must be finite");
+            }
+            if (n instanceof Float f && !Float.isFinite(f)) {
+                throw JaException.invalidArgument("JSON numeric value must be finite");
+            }
             target.append(n.toString());
         } else if (value instanceof String s) {
             target.append('"');
