@@ -62,13 +62,45 @@ public final class OkHttpTransport implements HttpTransport, AutoCloseable {
         this(buildClient(Objects.requireNonNull(options, "options")), true);
     }
 
+    private static final long MAX_SYNC_BODY_BYTES = 16L * 1024L * 1024L;
+    private static final long MAX_ERROR_BODY_BYTES = 64L * 1024L;
+
     /**
      * Uses a caller-owned client without shutting it down when this transport closes.
+     *
+     * <p>Preserves the caller's redirect policy while forcing {@code retryOnConnectionFailure(false)}
+     * and stripping credential-bearing headers (via {@link SensitiveDataSanitizer#isSensitiveKeyName})
+     * whenever a redirect crosses origin {@code (scheme, host, port)} so API keys never leak to
+     * third-party hosts.
      *
      * @param client fully configured OkHttp client
      */
     public OkHttpTransport(OkHttpClient client) {
-        this(client, false);
+        this(Objects.requireNonNull(client, "client").newBuilder()
+                .retryOnConnectionFailure(false)
+                .addNetworkInterceptor(OkHttpTransport::stripSensitiveHeadersOnCrossOriginRedirect)
+                .build(), false);
+    }
+
+    /** Strips sensitive headers whenever a redirect hop changes scheme, host, or port. */
+    private static Response stripSensitiveHeadersOnCrossOriginRedirect(
+            okhttp3.Interceptor.Chain chain) throws IOException {
+        Request hop = chain.request();
+        okhttp3.HttpUrl origin = chain.call().request().url();
+        okhttp3.HttpUrl target = hop.url();
+        boolean crossOrigin = !origin.scheme().equalsIgnoreCase(target.scheme())
+                || !origin.host().equalsIgnoreCase(target.host())
+                || origin.port() != target.port();
+        if (!crossOrigin) {
+            return chain.proceed(hop);
+        }
+        Request.Builder sanitized = hop.newBuilder();
+        for (String name : hop.headers().names()) {
+            if (SensitiveDataSanitizer.isSensitiveKeyName(name)) {
+                sanitized.removeHeader(name);
+            }
+        }
+        return chain.proceed(sanitized.build());
     }
 
     /** Creates the transport and its SSE factory from one client. */
@@ -334,8 +366,21 @@ public final class OkHttpTransport implements HttpTransport, AutoCloseable {
             headers.put(name, response.header(name));
         }
         ResponseBody body = response.body();
+        long limit = response.isSuccessful() ? MAX_SYNC_BODY_BYTES : MAX_ERROR_BODY_BYTES;
         return new HttpResponseSpec(
-                response.code(), headers, body == null ? "" : body.string());
+                response.code(), headers, body == null ? "" : readBoundedUtf8(body, limit));
+    }
+
+    private static String readBoundedUtf8(ResponseBody body, long maxBytes) throws IOException {
+        okio.BufferedSource source = body.source();
+        source.request(maxBytes + 1L);
+        okio.Buffer buffer = source.getBuffer();
+        long available = buffer.size();
+        if (available > maxBytes) {
+            throw new IOException("HTTP response body exceeded maximum allowed size of "
+                    + maxBytes + " bytes");
+        }
+        return buffer.readUtf8();
     }
 
     /** Maps an SSE error response while its body is still available inside the callback. */

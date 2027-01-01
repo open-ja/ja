@@ -206,7 +206,7 @@ public final class JaDomainJackson {
         Objects.requireNonNull(json, "json");
         Objects.requireNonNull(type, "type");
         try {
-            JsonNode node = MAPPER.readTree(json);
+            JsonNode node = STRICT_TREE_READER.readTree(json);
             return fromJsonNode(node, type, resolver, omitExternalAttachments);
         } catch (JaException error) {
             throw error;
@@ -615,6 +615,26 @@ public final class JaDomainJackson {
                 return r;
             }
         });
+        module.addDeserializer(SystemMessage.class, new JsonDeserializer<>() {
+            @Override
+            public SystemMessage deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+                Message m = decodeMessageNode(p.readValueAsTree(), ctxt);
+                if (!(m instanceof SystemMessage s)) {
+                    throw JaException.protocolError("Expected SystemMessage");
+                }
+                return s;
+            }
+        });
+        module.addDeserializer(ImageContent.class, new JsonDeserializer<>() {
+            @Override
+            public ImageContent deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+                ContentBlock b = decodeContentBlockNode(p.readValueAsTree(), ctxt);
+                if (!(b instanceof ImageContent img)) {
+                    throw JaException.protocolError("Expected ImageContent");
+                }
+                return img;
+            }
+        });
 
         JsonSerializer<ContentBlock> contentBlockSer = new JsonSerializer<>() {
             @Override
@@ -764,8 +784,13 @@ public final class JaDomainJackson {
                         }
                         yield new ChildWaitResult(outcomes, reqBool(n, "timedOut"));
                     }
-                    case EXTERNAL_CALL -> new ExternalCallAnswer(
-                            MAPPER.treeToValue(n.get("result"), ToolResult.class));
+                    case EXTERNAL_CALL -> {
+                        JsonNode resultNode = n.get("result");
+                        if (resultNode == null || resultNode.isNull() || !resultNode.isObject()) {
+                            throw JaException.protocolError("Expected object field: result");
+                        }
+                        yield new ExternalCallAnswer(MAPPER.treeToValue(resultNode, ToolResult.class));
+                    }
                     default -> throw JaException.protocolError("Unsupported suspension kind: " + kind);
                 };
             }
@@ -896,17 +921,23 @@ public final class JaDomainJackson {
             case "user" -> new UserMessage(
                     decodeContentList(n.get("content"), resolver, omit),
                     Instant.parse(reqText(n, "timestamp")));
-            case "assistant" -> new AssistantMessage(
-                    decodeContentList(n.get("content"), resolver, omit),
-                    reqText(n, "api"),
-                    reqText(n, "provider"),
-                    reqText(n, "model"),
-                    optText(n, "responseId"),
-                    MAPPER.treeToValue(n.get("usage"), Usage.class),
-                    StopReason.valueOf(reqText(n, "stopReason")),
-                    optText(n, "errorMessage"),
-                    Instant.parse(reqText(n, "timestamp")),
-                    Duration.parse(reqText(n, "duration")));
+            case "assistant" -> {
+                JsonNode usageNode = n.get("usage");
+                Usage usage = (usageNode == null || usageNode.isNull())
+                        ? null
+                        : MAPPER.treeToValue(usageNode, Usage.class);
+                yield new AssistantMessage(
+                        decodeContentList(n.get("content"), resolver, omit),
+                        reqText(n, "api"),
+                        reqText(n, "provider"),
+                        reqText(n, "model"),
+                        optText(n, "responseId"),
+                        usage,
+                        StopReason.valueOf(reqText(n, "stopReason")),
+                        optText(n, "errorMessage"),
+                        Instant.parse(reqText(n, "timestamp")),
+                        Duration.parse(reqText(n, "duration")));
+            }
             case "tool-result" -> new ToolResultMessage(
                     reqText(n, "toolCallId"),
                     reqText(n, "toolName"),

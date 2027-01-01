@@ -654,7 +654,7 @@ binary, `-sources.jar`, and `-javadoc.jar` artifacts.
 
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs full `verify` on **Ubuntu,
   Windows, and macOS** with Temurin JDK 21, plus **PostgreSQL 16** and **MySQL 8.4** integration
-  jobs covering `ExternalJdbcDatabaseIT` (`>= 8`), `ExternalJdbcSkillIT` (`>= 3`), and
+  jobs covering `ExternalJdbcDatabaseIT` (`>= 10`), `ExternalJdbcSkillIT` (`>= 3`), and
   `ExternalMysqlSkillCollationIT` (`>= 1`) with `skipped == 0`.
 - **Release** ([`.github/workflows/publish.yml`](.github/workflows/publish.yml)) gates on
   PostgreSQL 16, MySQL 8.4, and **Redis 7** (`ExternalRedisIT >= 1`, `skipped == 0`), verifies

@@ -131,7 +131,8 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
     private volatile LongSupplier liveSequenceSupplier = fallbackLiveSequence::incrementAndGet;
     private volatile Runnable liveSequenceTerminalReleaser;
     private volatile LiveEventPublisher liveEnvelopePublisher;
-    private final Object publishLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock publishLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final Map<String, Deque<Long>> pendingCommittedCursors = new HashMap<>();
     private final Object observerLock = new Object();
     private final List<ObservedSubscription> observedSubscriptions = new ArrayList<>();
@@ -823,7 +824,8 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
         if (appendedEvents == null || appendedEvents.isEmpty()) {
             return;
         }
-        synchronized (publishLock) {
+        publishLock.lock();
+        try {
             if (terminalOutcomeClaimed.get()) {
                 return;
             }
@@ -836,6 +838,8 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                         .computeIfAbsent(key, ignored -> new ArrayDeque<>())
                         .addLast(journalEvent.cursor());
             }
+        } finally {
+            publishLock.unlock();
         }
     }
 
@@ -863,11 +867,14 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
      */
     void emitWithJournalCursor(AgentEvent event, Long explicitJournalCursor) {
         Objects.requireNonNull(event, "event");
-        synchronized (publishLock) {
+        publishLock.lock();
+        try {
             if (terminalOutcomeClaimed.get() || !events.emit(event)) {
                 return;
             }
             publishToLiveChannel(event, explicitJournalCursor);
+        } finally {
+            publishLock.unlock();
         }
     }
 
@@ -908,7 +915,8 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
         forceTerminalState(typedResult.state());
         AgentEvent terminalEvent = terminalEventFor(runKey, typedResult);
         if (publishLive) {
-            synchronized (publishLock) {
+            publishLock.lock();
+            try {
                 publishToLiveChannel(terminalEvent, null);
                 Runnable releaser = liveSequenceTerminalReleaser;
                 if (releaser != null) {
@@ -918,6 +926,8 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                         logFailure("live sequence release", error);
                     }
                 }
+            } finally {
+                publishLock.unlock();
             }
         }
         if (terminalCallback != null) {
@@ -927,9 +937,12 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 logFailure("terminal callback", error);
             }
         }
-        synchronized (publishLock) {
+        publishLock.lock();
+        try {
             pendingCommittedCursors.clear();
             events.complete(terminalEvent, typedResult);
+        } finally {
+            publishLock.unlock();
         }
         return true;
     }
@@ -961,9 +974,12 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
                 logFailure("terminal callback", callbackError);
             }
         }
-        synchronized (publishLock) {
+        publishLock.lock();
+        try {
             pendingCommittedCursors.clear();
             events.fail(error);
+        } finally {
+            publishLock.unlock();
         }
     }
 
@@ -1156,12 +1172,15 @@ final class DefaultAgentRun<T> implements AgentRun<T>, RunEngine.RunHandle {
 
     /** Returns the total number of queued uncommitted live cursors for diagnostics and tests. */
     int pendingCommittedCursorCount() {
-        synchronized (publishLock) {
+        publishLock.lock();
+        try {
             int total = 0;
             for (Deque<Long> cursors : pendingCommittedCursors.values()) {
                 total += cursors.size();
             }
             return total;
+        } finally {
+            publishLock.unlock();
         }
     }
 

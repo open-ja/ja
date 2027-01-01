@@ -43,7 +43,8 @@ public final class ExtensionRegistry {
             Comparator.comparingInt(PromptSection::order).thenComparing(PromptSection::name);
     private static final int MAX_DIAGNOSTIC_CHARS = 256;
 
-    private final Object lock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock lock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final Map<String, RegisteredExtension> extensions = new LinkedHashMap<>();
     private final Map<String, AutoCloseable> snapshotRegistrations = new LinkedHashMap<>();
     private final ConcurrentHashMap<String, ExtensionSnapshot> latestSnapshots =
@@ -77,7 +78,8 @@ public final class ExtensionRegistry {
      */
     public void register(AgentExtension extension) {
         Objects.requireNonNull(extension, "extension");
-        synchronized (lock) {
+        lock.lock();
+        try {
             String extensionId = null;
             try {
                 ensureOpen();
@@ -106,6 +108,8 @@ public final class ExtensionRegistry {
                 }
                 throw error;
             }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -120,13 +124,16 @@ public final class ExtensionRegistry {
      */
     public void refresh(String extensionId) {
         requireNonBlank(extensionId, "extensionId");
-        synchronized (lock) {
+        lock.lock();
+        try {
             ensureOpen();
             RegisteredExtension entry = extensions.get(extensionId);
             if (entry == null) {
                 throw JaException.invalidArgument("Unknown extension: " + extensionId);
             }
             refreshLocked(extensionId, entry);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -148,7 +155,8 @@ public final class ExtensionRegistry {
      * catalogs while in-flight turns keep their frozen {@link CatalogView}.
      */
     private void onExtensionSnapshotChanged(String extensionId) {
-        synchronized (lock) {
+        lock.lock();
+        try {
             if (closed.get()) {
                 return;
             }
@@ -164,6 +172,8 @@ public final class ExtensionRegistry {
                         extensionId,
                         safeMessage(error));
             }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -174,7 +184,8 @@ public final class ExtensionRegistry {
      * @throws JaException when the registry is closed or any refreshed snapshot fails validation
      */
     public void refreshAll() {
-        synchronized (lock) {
+        lock.lock();
+        try {
             ensureOpen();
             if (extensions.isEmpty()) {
                 return;
@@ -194,6 +205,8 @@ public final class ExtensionRegistry {
                 latestSnapshots.put(item.getKey(), item.getValue().snapshot());
             }
             catalogView.set(nextView);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -286,12 +299,15 @@ public final class ExtensionRegistry {
 
     /** Returns an immutable point-in-time list of registered extensions in registration order. */
     public List<AgentExtension> extensions() {
-        synchronized (lock) {
+        lock.lock();
+        try {
             List<AgentExtension> result = new ArrayList<>(extensions.size());
             for (RegisteredExtension entry : extensions.values()) {
                 result.add(entry.extension());
             }
             return List.copyOf(result);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -300,8 +316,11 @@ public final class ExtensionRegistry {
         CatalogView view = catalogView.get();
         boolean active = !closed.get();
         List<RegisteredExtension> snapshotEntries;
-        synchronized (lock) {
+        lock.lock();
+        try {
             snapshotEntries = List.copyOf(extensions.values());
+        } finally {
+            lock.unlock();
         }
         List<RuntimeDescription.ExtensionSummary> result =
                 new ArrayList<>(snapshotEntries.size());
@@ -331,10 +350,13 @@ public final class ExtensionRegistry {
         }
         List<RegisteredExtension> toClose;
         List<AutoCloseable> registrationsToClose;
-        synchronized (lock) {
+        lock.lock();
+        try {
             toClose = List.copyOf(extensions.values());
             registrationsToClose = List.copyOf(snapshotRegistrations.values());
             snapshotRegistrations.clear();
+        } finally {
+            lock.unlock();
         }
         for (AutoCloseable registration : registrationsToClose) {
             try {

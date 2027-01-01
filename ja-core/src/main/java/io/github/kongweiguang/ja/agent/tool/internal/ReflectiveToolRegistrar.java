@@ -20,7 +20,6 @@ import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.agent.tool.ToolCallContext;
 import io.github.kongweiguang.ja.agent.tool.ToolExecutionTarget;
 import io.github.kongweiguang.ja.agent.tool.ToolFlags;
-import io.github.kongweiguang.ja.agent.tool.ToolObjectScanner;
 import io.github.kongweiguang.ja.agent.tool.ToolResult;
 import io.github.kongweiguang.ja.agent.tool.ToolUpdateSink;
 import java.lang.reflect.InvocationTargetException;
@@ -42,29 +41,37 @@ import java.util.concurrent.CompletionStage;
  *
  * @author kongweiguang
  */
-public final class ReflectiveToolRegistrar implements ToolObjectScanner {
-    private final JavaTypeSchemaGenerator schemaGenerator;
-    private final JacksonJsonCodec codec;
-    private final ObjectMapper objectMapper;
+public final class ReflectiveToolRegistrar {
+    private static final ObjectMapper SHARED_OBJECT_MAPPER = new ObjectMapper()
+            .registerModule(new Jdk8Module())
+            .registerModule(new JavaTimeModule())
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+            .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS)
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
+    private static final JacksonJsonCodec SHARED_CODEC = new JacksonJsonCodec(SHARED_OBJECT_MAPPER);
+    private static final ReflectiveToolRegistrar INSTANCE = new ReflectiveToolRegistrar();
 
-    /** Creates the service-loaded registrar with Jackson 2 Record and Java Time support. */
-    public ReflectiveToolRegistrar() {
+    private final JavaTypeSchemaGenerator schemaGenerator;
+
+    /** Creates the shared stateless registrar backed by the Jackson 2 Record and Java Time mapper. */
+    private ReflectiveToolRegistrar() {
         schemaGenerator = new JavaTypeSchemaGenerator();
-        objectMapper = new ObjectMapper()
-                .registerModule(new Jdk8Module())
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-                .disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
-        codec = new JacksonJsonCodec(objectMapper);
     }
 
-    /** Scans public methods and adapts each annotated method without bypassing normal tool preflight. */
-    @Override
+    /** Returns the shared stateless registrar instance. */
+    public static ReflectiveToolRegistrar shared() {
+        return INSTANCE;
+    }
+
+    /** Scans public non-bridge, non-synthetic methods annotated with {@link JaTool}. */
     public List<AgentTool> scan(Object bean) {
         Objects.requireNonNull(bean, "bean");
         List<AgentTool> tools = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (Method method : bean.getClass().getMethods()) {
+            if (method.isBridge() || method.isSynthetic()) {
+                continue;
+            }
             JaTool annotation = method.getAnnotation(JaTool.class);
             if (annotation == null) {
                 continue;
@@ -156,8 +163,8 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
             return value;
         }
         try {
-            JavaType javaType = objectMapper.getTypeFactory().constructType(targetType);
-            return objectMapper.convertValue(value, javaType);
+            JavaType javaType = SHARED_OBJECT_MAPPER.getTypeFactory().constructType(targetType);
+            return SHARED_OBJECT_MAPPER.convertValue(value, javaType);
         } catch (Exception error) {
             throw new JaException(
                     JaErrorCode.INVALID_ARGUMENT,
@@ -195,10 +202,10 @@ public final class ReflectiveToolRegistrar implements ToolObjectScanner {
             List<ContentBlock> content = list.stream().map(ContentBlock.class::cast).toList();
             return ToolResult.of(content, null, false);
         }
-        String json = codec.toJson(value);
+        String json = SHARED_CODEC.toJson(value);
         Map<String, Object> details = null;
         try {
-            Object parsed = codec.parse(json);
+            Object parsed = SHARED_CODEC.parse(json);
             if (parsed instanceof Map<?, ?> map) {
                 details = JsonMaps.copyObject(map);
             }

@@ -31,8 +31,23 @@ final class GeminiStreamSession extends AbstractProtocolStreamSession {
 
     @Override
     protected void handleToolExecutionEnd(AgentEvent.ToolExecutionEnd event, List<WireFrame> frames) {
-        if (emitToolResultsAsText() && !event.result().text().isEmpty()) {
-            emitDeltaChunk(List.of(textPart(event.result().text())), frames);
+        if (!emitToolResultsAsText()) {
+            return;
+        }
+        String text = renderToolResultText(event.result());
+        if (!text.isEmpty()) {
+            emitDeltaChunk(List.of(textPart(text)), frames);
+        }
+    }
+
+    @Override
+    protected void handleReplayedToolExecutionEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        if (!emitToolResultsAsText()) {
+            return;
+        }
+        String text = renderReplayedToolText(JsonMaps.getObject(payload, "result"), true);
+        if (!text.isEmpty()) {
+            emitDeltaChunk(List.of(textPart(text)), frames);
         }
     }
 

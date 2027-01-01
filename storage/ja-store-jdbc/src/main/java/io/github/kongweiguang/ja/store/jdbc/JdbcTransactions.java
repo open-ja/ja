@@ -30,13 +30,13 @@ import javax.sql.DataSource;
 final class JdbcTransactions {
     static final long DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS = 30_000L;
     private static final String POSTGRES_TIME_SQL =
-            "SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)";
+            "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)";
     private static final String MYSQL_TIME_SQL =
             "SELECT CAST(FLOOR(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS SIGNED)";
     private static final String H2_TIME_SQL =
-            "SELECT CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP(3)) * 1000 AS BIGINT)";
+            "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP(3)) * 1000) AS BIGINT)";
     private static final String POSTGRES_INIT_WRITABLE_SQL =
-            "SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT), "
+            "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT), "
                     + "CASE WHEN current_setting('idle_in_transaction_session_timeout')::interval = interval '0' "
                     + "OR current_setting('idle_in_transaction_session_timeout')::interval > ?::interval "
                     + "THEN set_config('idle_in_transaction_session_timeout', ?, true) END";
@@ -85,15 +85,24 @@ final class JdbcTransactions {
         }
     }
 
-    /** Runs one unit of work with rollback, preserved auto-commit state, and sanitized error wrapping. */
+    /** Runs one unit of work with rollback, READ COMMITTED lowering on MySQL RR pools, and sanitized errors. */
     static <T> T execute(DataSource dataSource, String action, Work<T> work) {
         Objects.requireNonNull(dataSource, "dataSource");
         Objects.requireNonNull(work, "work");
         try (Connection connection = dataSource.getConnection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
+            int originalIsolation = connection.getTransactionIsolation();
+            boolean isolationChanged = false;
             Throwable failure = null;
             boolean committed = false;
             try {
+                // Lower InnoDB default REPEATABLE_READ to READ_COMMITTED before starting writable
+                // transactions so concurrent inserts into empty PK gaps never deadlock on gap locks.
+                if (originalIsolation == Connection.TRANSACTION_REPEATABLE_READ
+                        && supportsReadCommitted(connection)) {
+                    connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                    isolationChanged = true;
+                }
                 connection.setAutoCommit(false);
                 T result = work.run(connection);
                 connection.commit();
@@ -108,25 +117,36 @@ final class JdbcTransactions {
                 rollback(connection, error);
                 throw error;
             } finally {
-                try {
-                    connection.setAutoCommit(originalAutoCommit);
-                } catch (SQLException restoreError) {
-                    if (failure != null) {
-                        failure.addSuppressed(restoreError);
-                    } else if (committed) {
-                        System.getLogger(JdbcTransactions.class.getName()).log(
-                                System.Logger.Level.DEBUG,
-                                "Committed JDBC transaction for " + action
-                                        + " but failed restoring autoCommit",
-                                restoreError);
-                    } else {
-                        throw restoreError;
-                    }
+                SQLException restoreFailure = null;
+                restoreFailure = restoreSetting(
+                        () -> connection.setAutoCommit(originalAutoCommit),
+                        action,
+                        "autoCommit",
+                        failure,
+                        committed,
+                        restoreFailure);
+                if (isolationChanged) {
+                    restoreFailure = restoreSetting(
+                            () -> connection.setTransactionIsolation(originalIsolation),
+                            action,
+                            "transactionIsolation",
+                            failure,
+                            committed,
+                            restoreFailure);
+                }
+                if (restoreFailure != null) {
+                    throw restoreFailure;
                 }
             }
         } catch (SQLException error) {
             throw storage(action, error);
         }
+    }
+
+    private static boolean supportsReadCommitted(Connection connection) throws SQLException {
+        DatabaseMetaData metaData = connection.getMetaData();
+        return metaData != null
+                && metaData.supportsTransactionIsolationLevel(Connection.TRANSACTION_READ_COMMITTED);
     }
 
     /** Runs one read-only or transactional work unit on a borrowed connection without committing. */

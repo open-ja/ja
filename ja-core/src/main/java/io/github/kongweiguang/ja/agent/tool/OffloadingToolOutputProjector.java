@@ -121,7 +121,8 @@ public final class OffloadingToolOutputProjector implements ToolOutputProjector 
         }
         String original = flatten(result.content());
         int originalBytes = utf8Length(original);
-        int originalLines = lineCount(original);
+        List<String> lines = original.isEmpty() ? List.of() : Arrays.asList(original.split("\\R", -1));
+        int originalLines = lines.size();
         boolean byteExceeded = originalBytes > maxBytes;
         boolean lineExceeded = originalLines > maxLines;
         if (!byteExceeded && !lineExceeded) {
@@ -153,7 +154,7 @@ public final class OffloadingToolOutputProjector implements ToolOutputProjector 
                 + ", totalBytes=" + ref.totalBytes()
                 + ", totalLines=" + ref.totalLines()
                 + "; call " + ReadToolOutputTool.TOOL_NAME + " to inspect specific lines or search]";
-        Preview preview = buildPreview(original, pointer);
+        Preview preview = buildPreview(original, lines, pointer);
         String projectedText = joinPreview(preview.head(), pointer, preview.tail());
 
         Map<String, Object> offload = JsonMaps.builder()
@@ -176,11 +177,10 @@ public final class OffloadingToolOutputProjector implements ToolOutputProjector 
      * Selects disjoint UTF-8-safe head and tail previews bounded by both configured caps and the
      * remaining threshold budget after accounting for the retrieval pointer.
      */
-    private Preview buildPreview(String original, String pointer) {
+    private Preview buildPreview(String original, List<String> lines, String pointer) {
         int remainingBudget = Math.max(0, maxBytes - utf8Length(pointer) - 2);
         int headByteBudget = Math.min(previewHeadBytes, remainingBudget / 2);
         int tailByteBudget = Math.min(previewTailBytes, Math.max(0, remainingBudget - headByteBudget));
-        List<String> lines = Arrays.asList(original.split("\\R", -1));
         if (lines.size() <= 1) {
             return new Preview(
                     utf8Prefix(original, headByteBudget),
@@ -266,14 +266,6 @@ public final class OffloadingToolOutputProjector implements ToolOutputProjector 
             builder.putAll(details);
         }
         return builder.put("offload", offload).build();
-    }
-
-    /** Counts lines consistently with {@link InMemoryToolOutputStore}. */
-    private static int lineCount(String text) {
-        if (text.isEmpty()) {
-            return 0;
-        }
-        return text.split("\\R", -1).length;
     }
 
     /** Computes exact UTF-8 byte length without allocating an encoded copy. */

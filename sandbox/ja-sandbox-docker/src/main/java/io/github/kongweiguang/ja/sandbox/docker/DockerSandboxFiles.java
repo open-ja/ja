@@ -40,6 +40,14 @@ public final class DockerSandboxFiles implements SandboxFiles {
 
     DockerSandboxFiles(
             String containerId, DockerSandboxOptions options, DockerCliRunner cliRunner) {
+        this(containerId, options, cliRunner, null);
+    }
+
+    DockerSandboxFiles(
+            String containerId,
+            DockerSandboxOptions options,
+            DockerCliRunner cliRunner,
+            Runnable onTaint) {
         String safeId = DockerSandboxOptions.requireSafeCliToken(containerId, "containerId");
         this.options = Objects.requireNonNull(options, "options");
         this.cliRunner = Objects.requireNonNull(cliRunner, "cliRunner");
@@ -51,7 +59,7 @@ public final class DockerSandboxFiles implements SandboxFiles {
                 options.policy(),
                 this::execRaw,
                 DockerSandboxFiles::isAmbiguousTransportFailure,
-                null);
+                onTaint);
     }
 
     @Override

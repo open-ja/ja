@@ -49,8 +49,12 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
     private final long pongTimeoutMs;
 
     private final ConcurrentHashMap<String, Consumer<String>> handlers = new ConcurrentHashMap<>();
-    private final Object lifecycleLock = new Object();
-    private final Object commandLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock lifecycleLock =
+            new java.util.concurrent.locks.ReentrantLock();
+    private final java.util.concurrent.locks.Condition lifecycleChanged =
+            lifecycleLock.newCondition();
+    private final java.util.concurrent.locks.ReentrantLock commandLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicLong lastPongNanos = new AtomicLong();
     private final AtomicBoolean awaitingPong = new AtomicBoolean(false);
@@ -111,7 +115,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
         Objects.requireNonNull(channel, "channel");
         Objects.requireNonNull(messageHandler, "messageHandler");
         boolean startedNow = false;
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (closed.get()) {
                 return;
             }
@@ -124,11 +129,14 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                         .start(this::runListenerLoop);
                 startedNow = true;
             }
+        } finally {
+            lifecycleLock.unlock();
         }
         if (startedNow) {
             return;
         }
-        synchronized (commandLock) {
+        commandLock.lock();
+        try {
             if (activePubSub != null && activePubSub.isSubscribed() && subscribedChannels.add(channel)) {
                 try {
                     activePubSub.subscribe(channel);
@@ -139,6 +147,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                             safeReason(failure));
                 }
             }
+        } finally {
+            commandLock.unlock();
         }
     }
 
@@ -146,7 +156,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
     public void unsubscribe(String channel) {
         Objects.requireNonNull(channel, "channel");
         handlers.remove(channel);
-        synchronized (commandLock) {
+        commandLock.lock();
+        try {
             if (activePubSub != null && activePubSub.isSubscribed() && subscribedChannels.contains(channel)) {
                 try {
                     activePubSub.unsubscribe(channel);
@@ -156,6 +167,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                             safeReason(failure));
                 }
             }
+        } finally {
+            commandLock.unlock();
         }
     }
 
@@ -174,9 +187,12 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
         handlers.clear();
         stopActiveWatchdog();
         Thread toJoin;
-        synchronized (lifecycleLock) {
-            lifecycleLock.notifyAll();
+        lifecycleLock.lock();
+        try {
+            lifecycleChanged.signalAll();
             toJoin = listenerThread;
+        } finally {
+            lifecycleLock.unlock();
         }
         // Disconnect any stalled socket before taking commandLock so close() cannot deadlock
         // behind a half-open PING or SUBSCRIBE/UNSUBSCRIBE write holding commandLock.
@@ -184,8 +200,11 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
         if (jedisToClose != null) {
             disconnectQuietly(jedisToClose);
         }
-        synchronized (commandLock) {
+        commandLock.lock();
+        try {
             clearActiveStateLocked();
+        } finally {
+            commandLock.unlock();
         }
         if (toJoin != null && toJoin != Thread.currentThread()) {
             toJoin.interrupt();
@@ -209,13 +228,16 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
         while (!closed.get()) {
             List<String> initial = new ArrayList<>(handlers.keySet());
             if (initial.isEmpty()) {
-                synchronized (lifecycleLock) {
+                lifecycleLock.lock();
+                try {
                     if (closed.get() || handlers.isEmpty()) {
                         currentBackoffMs = INITIAL_BACKOFF_MS;
                         listenerRunning = false;
                         listenerThread = null;
                         return;
                     }
+                } finally {
+                    lifecycleLock.unlock();
                 }
                 continue;
             }
@@ -226,7 +248,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                         break;
                     }
                     JedisPubSub pubSub = newListenerPubSub();
-                    synchronized (commandLock) {
+                    commandLock.lock();
+                    try {
                         if (closed.get()) {
                             break;
                         }
@@ -235,6 +258,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                         subscribedChannels.clear();
                         activePubSub = pubSub;
                         activeJedis = jedis;
+                    } finally {
+                        commandLock.unlock();
                     }
                     lastPongNanos.set(System.nanoTime());
                     awaitingPong.set(false);
@@ -243,8 +268,11 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                     jedis.subscribe(pubSub, initial.toArray(String[]::new));
                 } finally {
                     stopActiveWatchdog();
-                    synchronized (commandLock) {
+                    commandLock.lock();
+                    try {
                         clearActiveStateLocked();
+                    } finally {
+                        commandLock.unlock();
                     }
                 }
             } catch (RuntimeException failure) {
@@ -264,10 +292,13 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                 currentBackoffMs = Math.min(MAX_BACKOFF_MS, delay * 2L);
             }
         }
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             currentBackoffMs = INITIAL_BACKOFF_MS;
             listenerRunning = false;
             listenerThread = null;
+        } finally {
+            lifecycleLock.unlock();
         }
     }
 
@@ -301,7 +332,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
     private void sendPing(ScheduledExecutorService scheduler, JedisPubSub pubSub, Jedis jedis) {
         long sentAt = System.nanoTime();
         boolean shouldDisconnect = false;
-        synchronized (commandLock) {
+        commandLock.lock();
+        try {
             if (closed.get() || activePubSub != pubSub || !pubSub.isSubscribed()) {
                 return;
             }
@@ -312,6 +344,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                 LOGGER.debug("Redis Pub/Sub PING failed: {}", safeReason(failure));
                 shouldDisconnect = true;
             }
+        } finally {
+            commandLock.unlock();
         }
         if (shouldDisconnect) {
             disconnectQuietly(jedis);
@@ -328,10 +362,13 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
     }
 
     private void verifyPong(JedisPubSub pubSub, Jedis jedis, long sentAtNanos) {
-        synchronized (commandLock) {
+        commandLock.lock();
+        try {
             if (closed.get() || activePubSub != pubSub) {
                 return;
             }
+        } finally {
+            commandLock.unlock();
         }
         if (awaitingPong.get() && (lastPongNanos.get() - sentAtNanos) < 0L) {
             LOGGER.warn(
@@ -361,7 +398,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
         return new JedisPubSub() {
             @Override
             public void onSubscribe(String channel, int subscribedCount) {
-                synchronized (commandLock) {
+                commandLock.lock();
+                try {
                     currentBackoffMs = INITIAL_BACKOFF_MS;
                     pendingInitial.remove(channel);
                     subscribedChannels.add(channel);
@@ -385,12 +423,15 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                             subscribe(additions.toArray(String[]::new));
                         }
                     }
+                } finally {
+                    commandLock.unlock();
                 }
             }
 
             @Override
             public void onUnsubscribe(String channel, int subscribedCount) {
-                synchronized (commandLock) {
+                commandLock.lock();
+                try {
                     subscribedChannels.remove(channel);
                     // Never issue SUBSCRIBE from onUnsubscribe when subscribedCount == 0: Jedis
                     // exits jedis.subscribe(...) right after this callback returns, which would
@@ -409,6 +450,8 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
                                     safeReason(failure));
                         }
                     }
+                } finally {
+                    commandLock.unlock();
                 }
             }
 
@@ -434,16 +477,19 @@ public final class JedisPubSubBridge implements RedisPubSubBridge {
     }
 
     private void waitBackoff(long delayMs) {
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (closed.get() || handlers.isEmpty()) {
                 return;
             }
             try {
-                lifecycleLock.wait(delayMs);
+                lifecycleChanged.await(delayMs, TimeUnit.MILLISECONDS);
             } catch (InterruptedException interrupted) {
                 // Re-checked via closed flag on next loop iteration.
                 Thread.currentThread().interrupt();
             }
+        } finally {
+            lifecycleLock.unlock();
         }
     }
 

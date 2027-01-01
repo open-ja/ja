@@ -56,7 +56,7 @@ final class ExternalJdbcSkillSupport {
 
     /**
      * Drops {@code ja_skill} and clears only the {@code agent-skills} row from
-     * {@code ja_schema_version} (when present) so sibling store IT tables are left undisturbed.
+     * {@code ja_schema_meta} (when present) so sibling store IT tables are left undisturbed.
      */
     static void resetSkillSchema(DataSource dataSource) throws SQLException {
         try (Connection connection = dataSource.getConnection();
@@ -70,7 +70,7 @@ final class ExternalJdbcSkillSupport {
             deleteVersion.setString(1, JdbcSkillSchema.COMPONENT);
             deleteVersion.executeUpdate();
         } catch (SQLException error) {
-            // Ignore only when ja_schema_version has not been created yet.
+            // Ignore only when ja_schema_meta has not been created yet.
             String state = error.getSQLState();
             if (!"42P01".equals(state) && !"42S02".equals(state) && error.getErrorCode() != 1146) {
                 throw error;

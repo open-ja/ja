@@ -916,4 +916,16 @@
         <Field name="arguments"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+    <!-- JaRuntimeDrainLifecycle holds a Spring-managed AgentRuntime lifecycle port solely to call drain() on shutdown. -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.spring.autoconfigure.JaAutoConfiguration$JaRuntimeDrainLifecycle"/>
+        <Field name="runtime"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+    <!-- JaSolonPlugin holds the Solon-managed AppContext solely to resolve AgentRuntime for graceful drain on preStop()/stop(). -->
+    <Match>
+        <Class name="io.github.kongweiguang.ja.solon.JaSolonPlugin"/>
+        <Field name="appContext"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
 </FindBugsFilter>

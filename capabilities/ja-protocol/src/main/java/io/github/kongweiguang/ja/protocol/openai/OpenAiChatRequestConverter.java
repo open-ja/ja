@@ -5,7 +5,6 @@ import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.run.RunRequest;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonMaps;
@@ -187,7 +186,7 @@ public final class OpenAiChatRequestConverter {
             return new ImageContent(parsed.compactBase64(), parsed.mimeType());
         }
         URI uri = ProtocolMediaGuard.validateRemoteMediaUrl(trimmed, mediaPolicy);
-        return TextContent.of("[image_url: " + SensitiveDataSanitizer.sanitize(uri.toString()) + "]");
+        return ImageContent.url(uri.toString());
     }
 
     /** Builds narrowing {@link RunOptions} from request sampling, effort, and caller metadata. */

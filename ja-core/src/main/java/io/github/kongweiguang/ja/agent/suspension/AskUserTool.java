@@ -153,6 +153,7 @@ public final class AskUserTool implements AgentTool {
             errors.add("Input schema root 'type' must be 'object'");
         }
         int[] fieldCount = new int[1];
+        rejectForbiddenSchemaKeywords(schema, "$", errors);
         validateSchemaNode(schema, "$", 1, true, fieldCount, errors);
         if (fieldCount[0] > MAX_FIELD_COUNT) {
             errors.add("Input schema exceeds maximum field count of " + MAX_FIELD_COUNT);
@@ -163,10 +164,7 @@ public final class AskUserTool implements AgentTool {
                 // against an empty probe object are expected when required fields are declared.
                 validator.validate(schema, Map.of());
             } catch (RuntimeException error) {
-                String message = error.getMessage() == null || error.getMessage().isBlank()
-                        ? error.getClass().getSimpleName()
-                        : error.getMessage();
-                errors.add("Input schema failed compilation: " + message);
+                errors.add("Input schema failed compilation (" + error.getClass().getSimpleName() + ")");
             }
         }
         return List.copyOf(errors);
@@ -195,6 +193,35 @@ public final class AskUserTool implements AgentTool {
             return List.of("Schema validator returned no validation result");
         }
         return List.copyOf(valueErrors);
+    }
+
+    /**
+     * Walks the entire schema tree recursively (including combinators like {@code allOf},
+     * {@code anyOf}, {@code oneOf}, {@code not}, {@code $defs}, {@code additionalProperties}) so
+     * external {@code $ref}, {@code $dynamicRef}, {@code $recursiveRef}, {@code $id}, and
+     * {@code $schema} keywords can never reach the validator.
+     */
+    private static void rejectForbiddenSchemaKeywords(Object node, String path, List<String> errors) {
+        if (node instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() instanceof String key) {
+                    if ("$ref".equals(key)
+                            || "$dynamicRef".equals(key)
+                            || "$recursiveRef".equals(key)
+                            || "$id".equals(key)
+                            || "$schema".equals(key)) {
+                        errors.add("Forbidden schema keyword '" + key + "' at " + path);
+                        continue;
+                    }
+                    rejectForbiddenSchemaKeywords(entry.getValue(), path + "." + key, errors);
+                }
+            }
+        } else if (node instanceof Collection<?> collection) {
+            int index = 0;
+            for (Object item : collection) {
+                rejectForbiddenSchemaKeywords(item, path + "[" + index++ + "]", errors);
+            }
+        }
     }
 
     /** Walks schema nodes recursively while enforcing depth, refs, enums, and whitelisted types. */

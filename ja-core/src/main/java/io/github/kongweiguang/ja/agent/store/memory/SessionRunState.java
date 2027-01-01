@@ -725,6 +725,98 @@ final class SessionRunState {
         commandState.replayCommandsConsumed(runId, commandIds, consumedAt);
     }
 
+    /** Returns immutable operation bindings snapshot for WAL compaction. */
+    Map<String, SessionState.OperationBinding> operationsSnapshot() {
+        return operations.isEmpty() ? Map.of() : Map.copyOf(operations);
+    }
+
+    /** Returns immutable resolution bindings snapshot for WAL compaction. */
+    List<StoredResolution> resolutionsSnapshot() {
+        if (resolutionOperations.isEmpty()) {
+            return List.of();
+        }
+        List<StoredResolution> result = new ArrayList<>(resolutionOperations.size());
+        resolutionOperations.forEach((opKey, binding) ->
+                result.add(new StoredResolution(opKey, binding.fingerprint(), binding.runId())));
+        return List.copyOf(result);
+    }
+
+    /** Returns immutable active checkpoints snapshot for WAL compaction. */
+    Map<String, RunCheckpoint> checkpointsSnapshot() {
+        return checkpoints.isEmpty() ? Map.of() : Map.copyOf(checkpoints);
+    }
+
+    /** Returns all tool intents across all runs in deterministic order for WAL compaction. */
+    List<ToolIntent> allIntentsSnapshot() {
+        if (intents.isEmpty()) {
+            return List.of();
+        }
+        List<ToolIntent> result = new ArrayList<>();
+        for (List<ToolIntent> batch : intents.values()) {
+            result.addAll(batch);
+        }
+        result.sort(Comparator.comparing(ToolIntent::run, Comparator.comparing(RunKey::runId))
+                .thenComparing(ToolIntent::batchId)
+                .thenComparingInt(ToolIntent::callIndex));
+        return List.copyOf(result);
+    }
+
+    /** Returns all tracked commands across all runs for WAL compaction. */
+    List<RunCommand> allCommandsSnapshot() {
+        return commandState.allCommands();
+    }
+
+    /** Returns immutable journal event lists keyed by run id for WAL compaction. */
+    Map<String, List<JournalEvent>> journalSnapshot() {
+        if (journal.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<JournalEvent>> copy = LinkedHashMap.newLinkedHashMap(journal.size());
+        journal.forEach((runId, events) -> copy.put(runId, List.copyOf(events)));
+        return Map.copyOf(copy);
+    }
+
+    /** Replaces all run, checkpoint, intent, command, and journal state from a WAL checkpoint. */
+    void replayStateCheckpoint(
+            Map<String, SessionState.OperationBinding> restoredOperations,
+            List<StoredResolution> restoredResolutions,
+            List<StoredRun> restoredRuns,
+            Map<String, RunCheckpoint> restoredCheckpoints,
+            List<ToolIntent> restoredIntents,
+            List<RunCommand> restoredCommands,
+            Map<String, List<JournalEvent>> restoredJournal) {
+        operations.clear();
+        operations.putAll(restoredOperations);
+        resolutionOperations.clear();
+        for (StoredResolution resolution : restoredResolutions) {
+            resolutionOperations.put(
+                    resolution.operationKey(),
+                    new ResolutionBinding(resolution.fingerprint(), resolution.runId()));
+        }
+        runs.clear();
+        lastFenceGeneration.clear();
+        for (StoredRun run : restoredRuns) {
+            runs.put(run.runId(), run);
+            recordFenceGeneration(run);
+        }
+        checkpoints.clear();
+        checkpoints.putAll(restoredCheckpoints);
+        intents.clear();
+        executionKeyOwners.clear();
+        Map<SessionState.RunBatchKey, List<ToolIntent>> grouped = new LinkedHashMap<>();
+        for (ToolIntent intent : restoredIntents) {
+            SessionState.RunBatchKey key = new SessionState.RunBatchKey(intent.run().runId(), intent.batchId());
+            grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(intent);
+        }
+        grouped.forEach(this::replaceBatchIntents);
+        commandState.replayStateCheckpoint(restoredCommands);
+        journal.clear();
+        restoredJournal.forEach(this::replayJournalEvents);
+    }
+
+    record StoredResolution(String operationKey, String fingerprint, String runId) {
+    }
+
     private StoredRun requireRun(SessionSnapshot snapshot, RunKey runKey) {
         StoredRun run = runs.get(runKey.runId());
         if (run == null || !run.key().equals(runKey)) {

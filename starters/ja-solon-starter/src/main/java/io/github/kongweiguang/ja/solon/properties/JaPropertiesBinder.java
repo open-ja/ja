@@ -661,6 +661,8 @@ public final class JaPropertiesBinder {
                 "socketTimeout", "socket-timeout"));
         target.setPermitTtl(readDuration(props, target.getPermitTtl(),
                 "permitTtl", "permit-ttl"));
+        target.setPermitRenewInterval(readDuration(props, target.getPermitRenewInterval(),
+                "permitRenewInterval", "permit-renew-interval"));
         target.setMaxTotalConnections(readInt(props, target.getMaxTotalConnections(),
                 "maxTotalConnections", "max-total-connections"));
         target.setLiveEventsEnabled(readBoolean(props, target.isLiveEventsEnabled(),

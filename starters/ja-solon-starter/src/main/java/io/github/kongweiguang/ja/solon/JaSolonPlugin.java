@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.solon;
 
+import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.tool.JaTool;
 import io.github.kongweiguang.ja.solon.autoconfigure.JaAutoConfiguration;
 import io.github.kongweiguang.ja.solon.autoconfigure.JaProtocolAutoConfiguration;
 import io.github.kongweiguang.ja.solon.autoconfigure.JaToolBeanScanner;
 import io.github.kongweiguang.ja.solon.web.JaWebAutoConfiguration;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.noear.solon.core.AppContext;
 import org.noear.solon.core.Constants;
 import org.noear.solon.core.Lifecycle;
@@ -28,16 +31,20 @@ import org.slf4j.LoggerFactory;
  */
 public class JaSolonPlugin implements Plugin {
     private static final Logger LOG = LoggerFactory.getLogger(JaSolonPlugin.class);
+    private static final Duration DEFAULT_DRAIN_TIMEOUT = Duration.ofSeconds(10L);
     private static final String SSE_EMITTER_CLASS = "org.noear.solon.web.sse.SseEmitter";
     private static final String PROTOCOL_ADAPTER_CLASS =
             "io.github.kongweiguang.ja.protocol.ProtocolAdapter";
 
     private final Object closeLock = new Object();
     private final Deque<AutoCloseable> ownedCloseables = new ArrayDeque<>();
+    private final AtomicBoolean drained = new AtomicBoolean();
+    private volatile AppContext appContext;
 
     /** Registers the {@link JaTool} extractor and schedules conditional assembly for container start. */
     @Override
     public void start(AppContext context) {
+        this.appContext = context;
         if (!context.cfg().getBool("ja.agent.enabled", true)) {
             return;
         }
@@ -58,16 +65,47 @@ public class JaSolonPlugin implements Plugin {
             }
 
             @Override
+            public void preStop() {
+                drainRuntime();
+            }
+
+            @Override
             public void stop() {
+                drainRuntime();
                 closeOwned();
             }
         });
     }
 
+    /** Drains active runs gracefully before Solon tears down stores and SSE emitters. */
+    @Override
+    public void preStop() {
+        drainRuntime();
+    }
+
     /** Closes starter-owned resources in reverse creation order if not already closed. */
     @Override
     public void stop() {
+        drainRuntime();
         closeOwned();
+    }
+
+    private void drainRuntime() {
+        if (!drained.compareAndSet(false, true)) {
+            return;
+        }
+        AppContext ctx = appContext;
+        if (ctx == null) {
+            return;
+        }
+        try {
+            AgentRuntime runtime = ctx.getBean(AgentRuntime.class);
+            if (runtime != null) {
+                runtime.drain(DEFAULT_DRAIN_TIMEOUT);
+            }
+        } catch (RuntimeException error) {
+            LOG.warn("Failed to drain Ja AgentRuntime during Solon shutdown", error);
+        }
     }
 
     /** Delegates to optional SSE registration only when {@code solon-web-sse} is loadable. */

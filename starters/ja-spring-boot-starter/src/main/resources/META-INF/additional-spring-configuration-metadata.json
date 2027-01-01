@@ -1,0 +1,878 @@
+{
+  "groups": [
+    {
+      "name": "ja.agent",
+      "description": "Ja configuration group ja.agent."
+    },
+    {
+      "name": "ja.agent.model",
+      "description": "Ja configuration group ja.agent.model."
+    },
+    {
+      "name": "ja.agent.compaction",
+      "description": "Ja configuration group ja.agent.compaction."
+    },
+    {
+      "name": "ja.agent.compaction.pruning",
+      "description": "Ja configuration group ja.agent.compaction.pruning."
+    },
+    {
+      "name": "ja.agent.compaction.summary",
+      "description": "Ja configuration group ja.agent.compaction.summary."
+    },
+    {
+      "name": "ja.agent.compaction.overflow-recovery",
+      "description": "Ja configuration group ja.agent.compaction.overflow-recovery."
+    },
+    {
+      "name": "ja.agent.budget",
+      "description": "Ja configuration group ja.agent.budget."
+    },
+    {
+      "name": "ja.agent.tool-execution",
+      "description": "Ja configuration group ja.agent.tool-execution."
+    },
+    {
+      "name": "ja.agent.loop-guard",
+      "description": "Ja configuration group ja.agent.loop-guard."
+    },
+    {
+      "name": "ja.agent.prompt-cache",
+      "description": "Ja configuration group ja.agent.prompt-cache."
+    },
+    {
+      "name": "ja.agent.admission",
+      "description": "Ja configuration group ja.agent.admission."
+    },
+    {
+      "name": "ja.agent.pending-queue",
+      "description": "Ja configuration group ja.agent.pending-queue."
+    },
+    {
+      "name": "ja.agent.http",
+      "description": "Ja configuration group ja.agent.http."
+    },
+    {
+      "name": "ja.agent.sse",
+      "description": "Ja configuration group ja.agent.sse."
+    },
+    {
+      "name": "ja.agent.retry",
+      "description": "Ja configuration group ja.agent.retry."
+    },
+    {
+      "name": "ja.agent.observability",
+      "description": "Ja configuration group ja.agent.observability."
+    },
+    {
+      "name": "ja.agent.approval",
+      "description": "Ja configuration group ja.agent.approval."
+    },
+    {
+      "name": "ja.agent.subrun",
+      "description": "Ja configuration group ja.agent.subrun."
+    },
+    {
+      "name": "ja.agent.attachments",
+      "description": "Ja configuration group ja.agent.attachments."
+    },
+    {
+      "name": "ja.agent.guardrail",
+      "description": "Ja configuration group ja.agent.guardrail."
+    },
+    {
+      "name": "ja.agent.tool-output.offload",
+      "description": "Ja configuration group ja.agent.tool-output.offload."
+    },
+    {
+      "name": "ja.agent.tool-search",
+      "description": "Ja configuration group ja.agent.tool-search."
+    },
+    {
+      "name": "ja.agent.context",
+      "description": "Ja configuration group ja.agent.context."
+    },
+    {
+      "name": "ja.agent.protocol",
+      "description": "Ja configuration group ja.agent.protocol."
+    },
+    {
+      "name": "ja.agent.redis",
+      "description": "Ja configuration group ja.agent.redis."
+    },
+    {
+      "name": "ja.storage",
+      "description": "Ja configuration group ja.storage."
+    },
+    {
+      "name": "ja.storage.local",
+      "description": "Ja configuration group ja.storage.local."
+    },
+    {
+      "name": "ja.storage.jdbc",
+      "description": "Ja configuration group ja.storage.jdbc."
+    }
+  ],
+  "properties": [
+    {
+      "name": "ja.agent.admission.acquire-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.admission.acquire-timeout."
+    },
+    {
+      "name": "ja.agent.admission.max-concurrent-tools-per-run",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.admission.max-concurrent-tools-per-run."
+    },
+    {
+      "name": "ja.agent.admission.max-global-concurrent-runs",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.admission.max-global-concurrent-runs."
+    },
+    {
+      "name": "ja.agent.admission.max-global-concurrent-tools",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.admission.max-global-concurrent-tools."
+    },
+    {
+      "name": "ja.agent.admission.max-tenant-concurrent-runs",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.admission.max-tenant-concurrent-runs."
+    },
+    {
+      "name": "ja.agent.approval.policy-revision",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.approval.policy-revision."
+    },
+    {
+      "name": "ja.agent.approval.required-tools",
+      "type": "java.util.Set<java.lang.String>",
+      "description": "Configuration property ja.agent.approval.required-tools."
+    },
+    {
+      "name": "ja.agent.approval.timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.approval.timeout."
+    },
+    {
+      "name": "ja.agent.attachments.max-attachments-per-message",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.attachments.max-attachments-per-message."
+    },
+    {
+      "name": "ja.agent.attachments.max-attachments-per-request",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.attachments.max-attachments-per-request."
+    },
+    {
+      "name": "ja.agent.attachments.max-file-bytes",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.attachments.max-file-bytes."
+    },
+    {
+      "name": "ja.agent.attachments.max-request-bytes",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.attachments.max-request-bytes."
+    },
+    {
+      "name": "ja.agent.auto-recovery",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.auto-recovery."
+    },
+    {
+      "name": "ja.agent.budget.cost-policy",
+      "type": "CostPolicy",
+      "description": "Configuration property ja.agent.budget.cost-policy."
+    },
+    {
+      "name": "ja.agent.budget.deadline",
+      "type": "java.time.Instant",
+      "description": "Configuration property ja.agent.budget.deadline."
+    },
+    {
+      "name": "ja.agent.budget.max-active-duration",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.budget.max-active-duration."
+    },
+    {
+      "name": "ja.agent.budget.max-cost-amount",
+      "type": "java.math.BigDecimal",
+      "description": "Configuration property ja.agent.budget.max-cost-amount."
+    },
+    {
+      "name": "ja.agent.budget.max-cost-currency",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.budget.max-cost-currency."
+    },
+    {
+      "name": "ja.agent.budget.max-input-tokens",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.budget.max-input-tokens."
+    },
+    {
+      "name": "ja.agent.budget.max-model-calls",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.budget.max-model-calls."
+    },
+    {
+      "name": "ja.agent.budget.max-output-tokens",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.budget.max-output-tokens."
+    },
+    {
+      "name": "ja.agent.budget.max-tool-calls",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.budget.max-tool-calls."
+    },
+    {
+      "name": "ja.agent.budget.max-total-tokens",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.budget.max-total-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.auto-compact-threshold",
+      "type": "java.lang.Double",
+      "description": "Configuration property ja.agent.compaction.auto-compact-threshold."
+    },
+    {
+      "name": "ja.agent.compaction.context-window-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.context-window-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.compaction.enabled."
+    },
+    {
+      "name": "ja.agent.compaction.keep-recent-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.keep-recent-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.keep-recent-turns",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.keep-recent-turns."
+    },
+    {
+      "name": "ja.agent.compaction.output-reserve-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.output-reserve-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.overflow-recovery.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.compaction.overflow-recovery.enabled."
+    },
+    {
+      "name": "ja.agent.compaction.overflow-recovery.max-attempts",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.overflow-recovery.max-attempts."
+    },
+    {
+      "name": "ja.agent.compaction.pruning.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.compaction.pruning.enabled."
+    },
+    {
+      "name": "ja.agent.compaction.pruning.max-preview-chars",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.pruning.max-preview-chars."
+    },
+    {
+      "name": "ja.agent.compaction.pruning.protect-recent-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.pruning.protect-recent-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.safety-margin-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.safety-margin-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.summary.max-calls",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.summary.max-calls."
+    },
+    {
+      "name": "ja.agent.compaction.summary.max-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.compaction.summary.max-tokens."
+    },
+    {
+      "name": "ja.agent.compaction.summary.mode",
+      "type": "SummaryMode",
+      "description": "Configuration property ja.agent.compaction.summary.mode."
+    },
+    {
+      "name": "ja.agent.compaction.summary.model-anonymous",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.compaction.summary.model-anonymous."
+    },
+    {
+      "name": "ja.agent.compaction.summary.model-api",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.compaction.summary.model-api."
+    },
+    {
+      "name": "ja.agent.compaction.summary.model-base-url",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.compaction.summary.model-base-url."
+    },
+    {
+      "name": "ja.agent.compaction.summary.model-credential-id",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.compaction.summary.model-credential-id."
+    },
+    {
+      "name": "ja.agent.compaction.summary.model-name",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.compaction.summary.model-name."
+    },
+    {
+      "name": "ja.agent.compaction.summary.model-provider",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.compaction.summary.model-provider."
+    },
+    {
+      "name": "ja.agent.compaction.target-utilization",
+      "type": "java.lang.Double",
+      "description": "Configuration property ja.agent.compaction.target-utilization."
+    },
+    {
+      "name": "ja.agent.context.contributor-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.context.contributor-timeout."
+    },
+    {
+      "name": "ja.agent.default-profile",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.default-profile."
+    },
+    {
+      "name": "ja.agent.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.enabled."
+    },
+    {
+      "name": "ja.agent.executing-claim-lease",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.executing-claim-lease."
+    },
+    {
+      "name": "ja.agent.follow-up-mode",
+      "type": "QueueDrainMode",
+      "description": "Configuration property ja.agent.follow-up-mode."
+    },
+    {
+      "name": "ja.agent.guardrail.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.guardrail.enabled."
+    },
+    {
+      "name": "ja.agent.guardrail.max-input-chars",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.guardrail.max-input-chars."
+    },
+    {
+      "name": "ja.agent.guardrail.max-output-chars",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.guardrail.max-output-chars."
+    },
+    {
+      "name": "ja.agent.guardrail.max-output-guard-retries",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.guardrail.max-output-guard-retries."
+    },
+    {
+      "name": "ja.agent.guardrail.pii-redaction-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.guardrail.pii-redaction-enabled."
+    },
+    {
+      "name": "ja.agent.guardrail.prompt-injection-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.guardrail.prompt-injection-enabled."
+    },
+    {
+      "name": "ja.agent.guardrail.prompt-injection-mode",
+      "type": "PromptInjectionGuardrail.Mode",
+      "description": "Configuration property ja.agent.guardrail.prompt-injection-mode."
+    },
+    {
+      "name": "ja.agent.http.call-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.http.call-timeout."
+    },
+    {
+      "name": "ja.agent.http.connect-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.http.connect-timeout."
+    },
+    {
+      "name": "ja.agent.http.keep-alive-duration",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.http.keep-alive-duration."
+    },
+    {
+      "name": "ja.agent.http.max-idle-connections",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.http.max-idle-connections."
+    },
+    {
+      "name": "ja.agent.http.max-requests",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.http.max-requests."
+    },
+    {
+      "name": "ja.agent.http.max-requests-per-host",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.http.max-requests-per-host."
+    },
+    {
+      "name": "ja.agent.http.read-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.http.read-timeout."
+    },
+    {
+      "name": "ja.agent.http.write-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.http.write-timeout."
+    },
+    {
+      "name": "ja.agent.loop-guard.consecutive-failure-threshold",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.loop-guard.consecutive-failure-threshold."
+    },
+    {
+      "name": "ja.agent.loop-guard.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.loop-guard.enabled."
+    },
+    {
+      "name": "ja.agent.loop-guard.exempt-tools",
+      "type": "java.util.Set<java.lang.String>",
+      "description": "Configuration property ja.agent.loop-guard.exempt-tools."
+    },
+    {
+      "name": "ja.agent.loop-guard.repeat-threshold",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.loop-guard.repeat-threshold."
+    },
+    {
+      "name": "ja.agent.loop-guard.window-size",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.loop-guard.window-size."
+    },
+    {
+      "name": "ja.agent.max-cached-sessions",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.max-cached-sessions."
+    },
+    {
+      "name": "ja.agent.max-turns",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.max-turns."
+    },
+    {
+      "name": "ja.agent.model.anonymous",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.model.anonymous."
+    },
+    {
+      "name": "ja.agent.model.api",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.model.api."
+    },
+    {
+      "name": "ja.agent.model.api-key",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.model.api-key."
+    },
+    {
+      "name": "ja.agent.model.base-url",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.model.base-url."
+    },
+    {
+      "name": "ja.agent.model.credential-id",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.model.credential-id."
+    },
+    {
+      "name": "ja.agent.model.max-tokens",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.model.max-tokens."
+    },
+    {
+      "name": "ja.agent.model.name",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.model.name."
+    },
+    {
+      "name": "ja.agent.model.provider",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.model.provider."
+    },
+    {
+      "name": "ja.agent.model.temperature",
+      "type": "java.lang.Double",
+      "description": "Configuration property ja.agent.model.temperature."
+    },
+    {
+      "name": "ja.agent.model.thinking-level",
+      "type": "ThinkingLevel",
+      "description": "Configuration property ja.agent.model.thinking-level."
+    },
+    {
+      "name": "ja.agent.model.ttft-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.model.ttft-timeout."
+    },
+    {
+      "name": "ja.agent.observability.allowed-models",
+      "type": "java.util.Set<java.lang.String>",
+      "description": "Configuration property ja.agent.observability.allowed-models."
+    },
+    {
+      "name": "ja.agent.observability.allowed-providers",
+      "type": "java.util.Set<java.lang.String>",
+      "description": "Configuration property ja.agent.observability.allowed-providers."
+    },
+    {
+      "name": "ja.agent.observability.allowed-tool-names",
+      "type": "java.util.Set<java.lang.String>",
+      "description": "Configuration property ja.agent.observability.allowed-tool-names."
+    },
+    {
+      "name": "ja.agent.observability.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.observability.enabled."
+    },
+    {
+      "name": "ja.agent.observability.histogram-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.observability.histogram-enabled."
+    },
+    {
+      "name": "ja.agent.observability.metrics-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.observability.metrics-enabled."
+    },
+    {
+      "name": "ja.agent.observability.tracing-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.observability.tracing-enabled."
+    },
+    {
+      "name": "ja.agent.pending-queue.max-bytes",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.pending-queue.max-bytes."
+    },
+    {
+      "name": "ja.agent.pending-queue.max-items",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.pending-queue.max-items."
+    },
+    {
+      "name": "ja.agent.prompt-cache.cache-history-breakpoint",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.prompt-cache.cache-history-breakpoint."
+    },
+    {
+      "name": "ja.agent.prompt-cache.cache-key",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.prompt-cache.cache-key."
+    },
+    {
+      "name": "ja.agent.prompt-cache.cache-system-prompt",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.prompt-cache.cache-system-prompt."
+    },
+    {
+      "name": "ja.agent.prompt-cache.cache-tools",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.prompt-cache.cache-tools."
+    },
+    {
+      "name": "ja.agent.prompt-cache.mode",
+      "type": "PromptCachePolicy.Mode",
+      "description": "Configuration property ja.agent.prompt-cache.mode."
+    },
+    {
+      "name": "ja.agent.prompt-cache.retention",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.prompt-cache.retention."
+    },
+    {
+      "name": "ja.agent.protocol.allow-remote-media-urls",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.protocol.allow-remote-media-urls."
+    },
+    {
+      "name": "ja.agent.protocol.emit-tool-results-as-text",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.protocol.emit-tool-results-as-text."
+    },
+    {
+      "name": "ja.agent.protocol.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.protocol.enabled."
+    },
+    {
+      "name": "ja.agent.protocol.include-reasoning",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.protocol.include-reasoning."
+    },
+    {
+      "name": "ja.agent.protocol.include-usage",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.protocol.include-usage."
+    },
+    {
+      "name": "ja.agent.protocol.max-inline-bytes",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.protocol.max-inline-bytes."
+    },
+    {
+      "name": "ja.agent.recovery-interval",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.recovery-interval."
+    },
+    {
+      "name": "ja.agent.redis.admission-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.redis.admission-enabled."
+    },
+    {
+      "name": "ja.agent.redis.connect-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.redis.connect-timeout."
+    },
+    {
+      "name": "ja.agent.redis.database",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.redis.database."
+    },
+    {
+      "name": "ja.agent.redis.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.redis.enabled."
+    },
+    {
+      "name": "ja.agent.redis.host",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.redis.host."
+    },
+    {
+      "name": "ja.agent.redis.key-prefix",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.redis.key-prefix."
+    },
+    {
+      "name": "ja.agent.redis.live-events-enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.redis.live-events-enabled."
+    },
+    {
+      "name": "ja.agent.redis.max-total-connections",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.redis.max-total-connections."
+    },
+    {
+      "name": "ja.agent.redis.password",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.redis.password."
+    },
+    {
+      "name": "ja.agent.redis.permit-renew-interval",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.redis.permit-renew-interval."
+    },
+    {
+      "name": "ja.agent.redis.permit-ttl",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.redis.permit-ttl."
+    },
+    {
+      "name": "ja.agent.redis.port",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.redis.port."
+    },
+    {
+      "name": "ja.agent.redis.socket-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.redis.socket-timeout."
+    },
+    {
+      "name": "ja.agent.redis.ssl",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.redis.ssl."
+    },
+    {
+      "name": "ja.agent.redis.uri",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.redis.uri."
+    },
+    {
+      "name": "ja.agent.retry.initial-delay",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.retry.initial-delay."
+    },
+    {
+      "name": "ja.agent.retry.max-attempts",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.retry.max-attempts."
+    },
+    {
+      "name": "ja.agent.retry.max-delay",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.retry.max-delay."
+    },
+    {
+      "name": "ja.agent.shutdown-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.shutdown-timeout."
+    },
+    {
+      "name": "ja.agent.sse.buffer-size",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.sse.buffer-size."
+    },
+    {
+      "name": "ja.agent.sse.heartbeat-interval",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.sse.heartbeat-interval."
+    },
+    {
+      "name": "ja.agent.sse.journal-poll-interval",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.sse.journal-poll-interval."
+    },
+    {
+      "name": "ja.agent.sse.max-timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.sse.max-timeout."
+    },
+    {
+      "name": "ja.agent.steering-mode",
+      "type": "QueueDrainMode",
+      "description": "Configuration property ja.agent.steering-mode."
+    },
+    {
+      "name": "ja.agent.subrun.allowed-tools",
+      "type": "java.util.Set<java.lang.String>",
+      "description": "Configuration property ja.agent.subrun.allowed-tools."
+    },
+    {
+      "name": "ja.agent.subrun.enable-subtask-tool",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.subrun.enable-subtask-tool."
+    },
+    {
+      "name": "ja.agent.subrun.inherit-attachments",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.subrun.inherit-attachments."
+    },
+    {
+      "name": "ja.agent.subrun.max-concurrent-children",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.subrun.max-concurrent-children."
+    },
+    {
+      "name": "ja.agent.subrun.max-depth",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.subrun.max-depth."
+    },
+    {
+      "name": "ja.agent.system-prompt",
+      "type": "java.lang.String",
+      "description": "Configuration property ja.agent.system-prompt."
+    },
+    {
+      "name": "ja.agent.tool-execution.max-concurrent",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-execution.max-concurrent."
+    },
+    {
+      "name": "ja.agent.tool-execution.max-replay-attempts",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-execution.max-replay-attempts."
+    },
+    {
+      "name": "ja.agent.tool-execution.mode",
+      "type": "ToolExecutionMode",
+      "description": "Configuration property ja.agent.tool-execution.mode."
+    },
+    {
+      "name": "ja.agent.tool-execution.timeout",
+      "type": "java.time.Duration",
+      "description": "Configuration property ja.agent.tool-execution.timeout."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.tool-output.offload.enabled."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.max-bytes",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-output.offload.max-bytes."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.max-entries",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-output.offload.max-entries."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.max-lines",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-output.offload.max-lines."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.max-total-bytes",
+      "type": "java.lang.Long",
+      "description": "Configuration property ja.agent.tool-output.offload.max-total-bytes."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.preview-bytes",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-output.offload.preview-bytes."
+    },
+    {
+      "name": "ja.agent.tool-output.offload.preview-lines",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-output.offload.preview-lines."
+    },
+    {
+      "name": "ja.agent.tool-search.default-limit",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-search.default-limit."
+    },
+    {
+      "name": "ja.agent.tool-search.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Configuration property ja.agent.tool-search.enabled."
+    },
+    {
+      "name": "ja.agent.tool-search.max-limit",
+      "type": "java.lang.Integer",
+      "description": "Configuration property ja.agent.tool-search.max-limit."
+    },
+    {
+      "name": "ja.storage.jdbc",
+      "type": "Jdbc",
+      "description": "Configuration property ja.storage.jdbc."
+    },
+    {
+      "name": "ja.storage.local",
+      "type": "Local",
+      "description": "Configuration property ja.storage.local."
+    },
+    {
+      "name": "ja.storage.mode",
+      "type": "Mode",
+      "description": "Configuration property ja.storage.mode."
+    }
+  ]
+}

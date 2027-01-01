@@ -192,6 +192,27 @@ final class SessionCommandState {
         runCommands.add(command);
     }
 
+    /** Returns all tracked commands across all runs in insertion order for WAL compaction. */
+    List<RunCommand> allCommands() {
+        if (commands.isEmpty()) {
+            return List.of();
+        }
+        List<RunCommand> result = new ArrayList<>();
+        for (List<RunCommand> runCommands : commands.values()) {
+            result.addAll(runCommands);
+        }
+        return List.copyOf(result);
+    }
+
+    /** Replaces command state atomically from a compacted {@code state-checkpoint} WAL line. */
+    void replayStateCheckpoint(List<RunCommand> restoredCommands) {
+        commands.clear();
+        commandOperations.clear();
+        for (RunCommand command : restoredCommands) {
+            replayRunCommand(command);
+        }
+    }
+
     /** Replays one {@code run-command-consumed} record from JSONL. */
     void replayCommandsConsumed(String runId, List<String> commandIds, Instant consumedAt) {
         List<RunCommand> runCommands = commands.get(runId);

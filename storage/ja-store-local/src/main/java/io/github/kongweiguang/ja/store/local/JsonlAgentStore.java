@@ -107,6 +107,7 @@ public final class JsonlAgentStore implements AgentStore {
                 false,
                 DurabilityMode.STRICT_FSYNC,
                 LockMode.CROSS_PROCESS,
+                null,
                 null);
     }
 
@@ -122,6 +123,7 @@ public final class JsonlAgentStore implements AgentStore {
                 false,
                 DurabilityMode.STRICT_FSYNC,
                 LockMode.CROSS_PROCESS,
+                null,
                 null);
     }
 
@@ -148,7 +150,17 @@ public final class JsonlAgentStore implements AgentStore {
      */
     public JsonlAgentStore(
             Path directory, Clock clock, DurabilityMode durabilityMode, LockMode lockMode) {
-        this(directory, clock, durabilityMode, lockMode, null);
+        this(directory, clock, durabilityMode, lockMode, null, null);
+    }
+
+    /** Creates a store wired with a sibling-artifact cleanup callback invoked on session delete/purge. */
+    JsonlAgentStore(
+            Path directory,
+            Clock clock,
+            DurabilityMode durabilityMode,
+            LockMode lockMode,
+            java.util.function.Consumer<SessionKey> onSessionDeleted) {
+        this(directory, clock, durabilityMode, lockMode, null, onSessionDeleted);
     }
 
     /** Creates a store with an injectable post-append durability hook for fault testing. */
@@ -158,6 +170,17 @@ public final class JsonlAgentStore implements AgentStore {
             DurabilityMode durabilityMode,
             LockMode lockMode,
             PostAppendSyncer postAppendSyncer) {
+        this(directory, clock, durabilityMode, lockMode, postAppendSyncer, null);
+    }
+
+    /** Creates a store with an injectable post-append durability hook and deletion callback. */
+    JsonlAgentStore(
+            Path directory,
+            Clock clock,
+            DurabilityMode durabilityMode,
+            LockMode lockMode,
+            PostAppendSyncer postAppendSyncer,
+            java.util.function.Consumer<SessionKey> onSessionDeleted) {
         this(
                 directory,
                 Objects.requireNonNull(durabilityMode, "durabilityMode") == DurabilityMode.BUFFERED_FLUSH
@@ -167,7 +190,8 @@ public final class JsonlAgentStore implements AgentStore {
                 false,
                 durabilityMode,
                 lockMode,
-                postAppendSyncer);
+                postAppendSyncer,
+                onSessionDeleted);
     }
 
     /** Creates a store with an injectable directory syncer for durability fault testing. */
@@ -179,6 +203,7 @@ public final class JsonlAgentStore implements AgentStore {
                 true,
                 DurabilityMode.STRICT_FSYNC,
                 LockMode.CROSS_PROCESS,
+                null,
                 null);
     }
 
@@ -191,6 +216,7 @@ public final class JsonlAgentStore implements AgentStore {
                 true,
                 DurabilityMode.STRICT_FSYNC,
                 LockMode.CROSS_PROCESS,
+                null,
                 null);
     }
 
@@ -201,7 +227,8 @@ public final class JsonlAgentStore implements AgentStore {
             boolean useAtomicRewrite,
             DurabilityMode durabilityMode,
             LockMode lockMode,
-            PostAppendSyncer postAppendSyncer) {
+            PostAppendSyncer postAppendSyncer,
+            java.util.function.Consumer<SessionKey> onSessionDeleted) {
         this.delegate = new StateMachineAgentStore(new JsonlSessionWalRepository(
                 directory,
                 directorySyncer,
@@ -209,7 +236,8 @@ public final class JsonlAgentStore implements AgentStore {
                 useAtomicRewrite,
                 durabilityMode,
                 lockMode,
-                postAppendSyncer));
+                postAppendSyncer,
+                onSessionDeleted));
     }
 
     /** No-op directory syncer used when {@link DurabilityMode#BUFFERED_FLUSH} is configured. */

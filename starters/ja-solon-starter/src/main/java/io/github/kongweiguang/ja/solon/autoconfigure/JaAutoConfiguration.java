@@ -581,7 +581,7 @@ public final class JaAutoConfiguration {
     }
 
     /**
-     * Binds live MCP session and Docker sandbox container counts when those optional extension
+     * Binds live MCP session, SSE subscription, and sandbox container counts when those optional
      * modules are loadable and registered in the Solon context.
      */
     private static void bindOptionalResourceGauges(AppContext context, OperationalMetrics metrics) {
@@ -595,9 +595,24 @@ public final class JaAutoConfiguration {
         bindOptionalBeanGauge(
                 context,
                 loader,
+                JaRuntimeWiringSupport.SOLON_SSE_BRIDGE_CLASS,
+                "activeConnectionCount",
+                metrics::bindActiveSseSubscriptions);
+        bindOptionalBeanGauge(
+                context,
+                loader,
                 JaRuntimeWiringSupport.DOCKER_SANDBOX_PROVIDER_CLASS,
                 "activeContainerCount",
                 metrics::bindActiveSandboxContainers);
+        Class<?> managedType = ClassUtil.loadClass(
+                loader, JaRuntimeWiringSupport.MANAGED_SANDBOX_PROVIDER_CLASS);
+        if (managedType != null) {
+            Collection<?> managedBeans = orderedBeansOfType(context, managedType);
+            if (!managedBeans.isEmpty()) {
+                JaRuntimeWiringSupport.bindResourceGauge(
+                        managedBeans, "activeSandboxCount", metrics::bindActiveSandboxContainers);
+            }
+        }
     }
 
     /** Loads an optional bean class without hard linkage and binds its zero-arg count method. */

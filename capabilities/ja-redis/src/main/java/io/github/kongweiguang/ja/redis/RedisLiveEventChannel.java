@@ -38,7 +38,8 @@ public final class RedisLiveEventChannel implements LiveEventChannel {
     private final RedisOptions options;
     private final LiveRunEventCodec codec = new LiveRunEventCodec();
     private final ConcurrentHashMap<String, ChannelBucket> buckets = new ConcurrentHashMap<>();
-    private final Object channelLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock channelLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     /**
@@ -114,7 +115,8 @@ public final class RedisLiveEventChannel implements LiveEventChannel {
         Objects.requireNonNull(subscriber, "subscriber");
         String channel = RedisKeyLayout.liveChannel(options.keyPrefix(), runKey);
         SubscriberEntry entry = new SubscriberEntry(subscriber);
-        synchronized (channelLock) {
+        channelLock.lock();
+        try {
             if (closed.get()) {
                 return () -> {
                     // Registration on a closed channel is intentionally a no-op.
@@ -135,6 +137,8 @@ public final class RedisLiveEventChannel implements LiveEventChannel {
                     throw failure;
                 }
             }
+        } finally {
+            channelLock.unlock();
         }
         return () -> removeEntry(channel, entry);
     }
@@ -145,8 +149,11 @@ public final class RedisLiveEventChannel implements LiveEventChannel {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        synchronized (channelLock) {
+        channelLock.lock();
+        try {
             buckets.clear();
+        } finally {
+            channelLock.unlock();
         }
         bridge.close();
     }
@@ -185,7 +192,8 @@ public final class RedisLiveEventChannel implements LiveEventChannel {
         if (!entry.deactivate()) {
             return false;
         }
-        synchronized (channelLock) {
+        channelLock.lock();
+        try {
             ChannelBucket bucket = buckets.get(channel);
             if (bucket == null) {
                 return true;
@@ -195,6 +203,8 @@ public final class RedisLiveEventChannel implements LiveEventChannel {
                 buckets.remove(channel);
                 bridge.unsubscribe(channel);
             }
+        } finally {
+            channelLock.unlock();
         }
         return true;
     }

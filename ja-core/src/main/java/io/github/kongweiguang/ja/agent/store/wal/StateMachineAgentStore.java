@@ -69,17 +69,14 @@ import java.util.function.Predicate;
  * @author kongweiguang
  */
 public final class StateMachineAgentStore implements AgentStore {
-    private static final Comparator<SessionIndexEntry> INDEX_ORDER = Comparator
-            .comparing(SessionIndexEntry::updatedAt)
-            .reversed()
-            .thenComparing(entry -> entry.key().tenantId())
-            .thenComparing(entry -> entry.key().userId())
-            .thenComparing(entry -> entry.key().sessionId());
     private static final Comparator<SessionIndexEntry> ARCHIVED_INDEX_ORDER = Comparator
             .comparing(SessionIndexEntry::archivedAt)
             .thenComparing(entry -> entry.key().tenantId())
             .thenComparing(entry -> entry.key().userId())
             .thenComparing(entry -> entry.key().sessionId());
+
+    private static final long ACTIVE_WAL_COMPACTION_THRESHOLD = 64L;
+    private static final long IDLE_WAL_COMPACTION_THRESHOLD = 16L;
 
     private final SessionWalRepository repository;
     private final boolean persistsWalLines;
@@ -113,12 +110,11 @@ public final class StateMachineAgentStore implements AgentStore {
         });
     }
 
-    /** Finds a session header by its full tenant-scoped identity. */
+    /** Finds a session header by its full tenant-scoped identity without replaying WAL lines. */
     @Override
     public Optional<SessionSnapshot> find(SessionKey key) {
         Objects.requireNonNull(key, "key");
-        return repository.withSessionLockReadOnly(
-                key, handle -> handle.loadForRead().map(SessionState::snapshot));
+        return repository.findSessionSnapshot(key);
     }
 
     /** Reads the session header and effective active path in one consistent snapshot. */
@@ -270,16 +266,17 @@ public final class StateMachineAgentStore implements AgentStore {
     public Optional<ExecutionFence> claim(
             RunKey runKey, String ownerId, Instant now, Instant leaseUntil) {
         Objects.requireNonNull(runKey, "runKey");
-        return repository.withSessionLock(runKey.sessionKey(), handle -> {
+        // Use non-blocking SKIP LOCKED semantics so contended recovery workers skip immediately.
+        return repository.tryWithSessionLock(runKey.sessionKey(), handle -> {
             Optional<SessionState> opt = handle.loadForMutation();
             if (opt.isEmpty()) {
-                return Optional.empty();
+                return null;
             }
             SessionState state = opt.get();
             StoredRun before = state.findRun(runKey.runId()).orElse(null);
             Optional<StoredRun> claimed = state.claim(runKey, ownerId, now, leaseUntil);
             if (claimed.isEmpty()) {
-                return Optional.empty();
+                return null;
             }
             StoredRun after = claimed.get();
             appendOrRewrite(
@@ -288,7 +285,7 @@ public final class StateMachineAgentStore implements AgentStore {
                     persistsWalLines ? SessionStoreJson.runLeaseLine("run-claim", after) : null,
                     List.of());
             repository.onRunChanged(before, after);
-            return Optional.of(after.fence());
+            return after.fence();
         });
     }
 
@@ -438,9 +435,9 @@ public final class StateMachineAgentStore implements AgentStore {
         Objects.requireNonNull(parentRun, "parentRun");
         SessionKey parentKey = parentRun.sessionKey();
         List<StoredRun> matches = new ArrayList<>();
-        for (SessionIndexEntry entry : repository.listSessionIndex()) {
-            if (!matchesTenantUser(entry.key(), parentKey)
-                    || !entry.parentSessionIds().contains(parentKey.sessionId())) {
+        for (SessionIndexEntry entry : repository.listChildCandidateSessionIndex(
+                parentKey.tenantId(), parentKey.userId())) {
+            if (!entry.parentSessionIds().contains(parentKey.sessionId())) {
                 continue;
             }
             repository.withSessionLockReadOnly(entry.key(), handle -> {
@@ -497,6 +494,7 @@ public final class StateMachineAgentStore implements AgentStore {
         Objects.requireNonNull(now, "now");
         return scanSorted(
                 limit,
+                repository.listPendingWorkSessionIndex(),
                 SessionIndexEntry::hasPendingWork,
                 state -> state.findRecoverable(now, after),
                 Comparator.comparing(RecoveryCursor::of));
@@ -637,6 +635,7 @@ public final class StateMachineAgentStore implements AgentStore {
         Objects.requireNonNull(now, "now");
         return scanSorted(
                 limit,
+                repository.listOpenSuspensionSessionIndex(),
                 SessionIndexEntry::hasOpenSuspension,
                 state -> state.findDue(now, after),
                 Comparator.comparing(DueSuspensionCursor::of));
@@ -649,6 +648,7 @@ public final class StateMachineAgentStore implements AgentStore {
         Objects.requireNonNull(kind, "kind");
         return scanSorted(
                 limit,
+                repository.listOpenSuspensionSessionIndex(),
                 SessionIndexEntry::hasOpenSuspension,
                 state -> state.findOpenByKind(kind, after),
                 Comparator.comparing(DueSuspensionCursor::of));
@@ -750,22 +750,30 @@ public final class StateMachineAgentStore implements AgentStore {
         return findRun(runKey);
     }
 
-    /** Lists sessions within one tenant/user partition using bounded pagination. */
+    /** Lists sessions within one tenant/user partition using bounded index pagination. */
     @Override
     public List<SessionSnapshot> listSessions(String tenantId, String userId, int limit, int offset) {
+        if (limit < 0 || offset < 0) {
+            throw JaException.invalidArgument("limit and offset cannot be negative");
+        }
+        if (limit == 0) {
+            return List.of();
+        }
         String normalizedTenant = normalize(tenantId, SessionKey.DEFAULT_TENANT);
         String normalizedUser = normalize(userId, SessionKey.DEFAULT_USER);
-        return listSessionsMatching(
-                limit,
-                offset,
-                entry -> entry.key().tenantId().equals(normalizedTenant)
-                        && entry.key().userId().equals(normalizedUser));
+        return repository.listSessionSnapshots(normalizedTenant, normalizedUser, limit, offset);
     }
 
-    /** Lists all sessions across every partition using bounded pagination. */
+    /** Lists all sessions across every partition using bounded index pagination. */
     @Override
     public List<SessionSnapshot> listAllSessions(int limit, int offset) {
-        return listSessionsMatching(limit, offset, ignored -> true);
+        if (limit < 0 || offset < 0) {
+            throw JaException.invalidArgument("limit and offset cannot be negative");
+        }
+        if (limit == 0) {
+            return List.of();
+        }
+        return repository.listAllSessionSnapshots(limit, offset);
     }
 
     /** Marks an idle session as archived at {@code now}. */
@@ -808,15 +816,23 @@ public final class StateMachineAgentStore implements AgentStore {
             return RetentionBatchResult.EMPTY;
         }
         Object scanSnapshot = repository.captureAdmissionSnapshot();
-        List<SessionIndexEntry> candidates = new ArrayList<>();
+        List<SessionIndexEntry> candidates = new ArrayList<>(
+                repository.listArchivedSessionIndexBefore(cutoff));
+        if (candidates.isEmpty()) {
+            return RetentionBatchResult.EMPTY;
+        }
         Set<SessionKey> protectedParents = new HashSet<>();
-        for (SessionIndexEntry entry : repository.listSessionIndex()) {
-            boolean archivedBeforeCutoff =
-                    entry.archivedAt() != null && entry.archivedAt().isBefore(cutoff);
-            if (archivedBeforeCutoff) {
-                candidates.add(entry);
-            }
-            if (!entry.parentSessionIds().isEmpty()) {
+        Map<String, List<SessionIndexEntry>> childrenByPartition = new LinkedHashMap<>();
+        for (SessionIndexEntry candidate : candidates) {
+            String partition = candidate.key().tenantId() + "\u0000" + candidate.key().userId();
+            childrenByPartition.computeIfAbsent(partition, ignored ->
+                    repository.listChildCandidateSessionIndex(
+                            candidate.key().tenantId(), candidate.key().userId()));
+        }
+        for (List<SessionIndexEntry> partitionChildren : childrenByPartition.values()) {
+            for (SessionIndexEntry entry : partitionChildren) {
+                boolean archivedBeforeCutoff =
+                        entry.archivedAt() != null && entry.archivedAt().isBefore(cutoff);
                 if (!archivedBeforeCutoff) {
                     for (String parentId : entry.parentSessionIds()) {
                         protectedParents.add(new SessionKey(
@@ -830,9 +846,6 @@ public final class StateMachineAgentStore implements AgentStore {
                     });
                 }
             }
-        }
-        if (candidates.isEmpty()) {
-            return RetentionBatchResult.EMPTY;
         }
         candidates.sort(ARCHIVED_INDEX_ORDER);
         int inspected = 0;
@@ -895,42 +908,20 @@ public final class StateMachineAgentStore implements AgentStore {
         return new RunStateSummary(active, waiting, unknown, costByCurrency);
     }
 
-    private List<SessionSnapshot> listSessionsMatching(
-            int limit, int offset, Predicate<SessionIndexEntry> filter) {
-        if (limit < 0 || offset < 0) {
-            throw JaException.invalidArgument("limit and offset cannot be negative");
-        }
-        if (limit == 0) {
-            return List.of();
-        }
-        List<SessionIndexEntry> page = repository.listSessionIndex().stream()
-                .filter(filter)
-                .sorted(INDEX_ORDER)
-                .skip(offset)
-                .limit(limit)
-                .toList();
-        List<SessionSnapshot> snapshots = new ArrayList<>(page.size());
-        for (SessionIndexEntry entry : page) {
-            repository.withSessionLockReadOnly(
-                    entry.key(), handle -> handle.loadForRead().map(SessionState::snapshot))
-                    .ifPresent(snapshots::add);
-        }
-        return List.copyOf(snapshots);
-    }
-
     private <T> List<T> scanSorted(
             int limit,
+            List<SessionIndexEntry> entries,
             Predicate<SessionIndexEntry> indexFilter,
             Function<SessionState, List<T>> collector,
             Comparator<T> comparator) {
         if (limit < 0) {
             throw JaException.invalidArgument("limit cannot be negative");
         }
-        if (limit == 0) {
+        if (limit == 0 || entries.isEmpty()) {
             return List.of();
         }
         List<T> items = new ArrayList<>();
-        for (SessionIndexEntry entry : repository.listSessionIndex()) {
+        for (SessionIndexEntry entry : entries) {
             if (!indexFilter.test(entry)) {
                 continue;
             }
@@ -945,9 +936,9 @@ public final class StateMachineAgentStore implements AgentStore {
 
     private boolean hasProtectedChild(SessionKey parentKey, Instant cutoff) {
         Set<SessionKey> protectedParents = new HashSet<>();
-        for (SessionIndexEntry entry : repository.listSessionIndex()) {
-            if (!matchesTenantUser(entry.key(), parentKey)
-                    || !entry.parentSessionIds().contains(parentKey.sessionId())) {
+        for (SessionIndexEntry entry : repository.listChildCandidateSessionIndex(
+                parentKey.tenantId(), parentKey.userId())) {
+            if (!entry.parentSessionIds().contains(parentKey.sessionId())) {
                 continue;
             }
             if (entry.archivedAt() == null || !entry.archivedAt().isBefore(cutoff)) {
@@ -972,9 +963,9 @@ public final class StateMachineAgentStore implements AgentStore {
 
     private int countActiveChildren(SessionKey parentKey, String parentRunId) {
         int[] count = {0};
-        for (SessionIndexEntry entry : repository.listSessionIndex()) {
-            if (!matchesTenantUser(entry.key(), parentKey)
-                    || !entry.parentSessionIds().contains(parentKey.sessionId())
+        for (SessionIndexEntry entry : repository.listChildCandidateSessionIndex(
+                parentKey.tenantId(), parentKey.userId())) {
+            if (!entry.parentSessionIds().contains(parentKey.sessionId())
                     || !entry.hasNonTerminalRun()) {
                 continue;
             }
@@ -1001,6 +992,16 @@ public final class StateMachineAgentStore implements AgentStore {
             List<StoredAttachment> attachments) {
         if (!persistsWalLines) {
             handle.append(state, List.of(), attachments);
+            return;
+        }
+        long existingCount = handle.persistedWalLineCount();
+        boolean compact = existingCount >= ACTIVE_WAL_COMPACTION_THRESHOLD
+                || (existingCount >= IDLE_WAL_COMPACTION_THRESHOLD
+                        && !SessionIndexEntry.fromState(state).hasNonTerminalRun());
+        if (compact) {
+            // Physically fold WAL lines into one canonical checkpoint so lease heartbeats and
+            // completed turns never grow replay cost unboundedly.
+            handle.rewrite(state, List.of(SessionStoreJson.stateCheckpointLine(state)), attachments);
             return;
         }
         if (handle.requiresRewrite()) {
@@ -1059,11 +1060,6 @@ public final class StateMachineAgentStore implements AgentStore {
         return attachments == null || attachments.isEmpty()
                 ? List.of()
                 : attachments.stream().map(StoredAttachment::reference).toList();
-    }
-
-    private static boolean matchesTenantUser(SessionKey candidate, SessionKey target) {
-        return candidate.tenantId().equals(target.tenantId())
-                && candidate.userId().equals(target.userId());
     }
 
     private static String normalize(String value, String fallback) {

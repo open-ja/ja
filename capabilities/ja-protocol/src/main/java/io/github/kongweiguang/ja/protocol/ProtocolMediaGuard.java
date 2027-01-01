@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.protocol;
 
+import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import java.net.InetAddress;
+import io.github.kongweiguang.ja.ai.media.ImageUrlValidator;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.Objects;
@@ -111,7 +111,7 @@ public final class ProtocolMediaGuard {
         return validateRemoteMediaUrl(rawUrl, policy, null);
     }
 
-    /** Validates a remote media URL using baseline checks followed by an optional {@link MediaUrlPolicy}. */
+    /** Validates a remote media URL using DNS-free syntactic SSRF checks and optional {@link MediaUrlPolicy}. */
     public static URI validateRemoteMediaUrl(
             String rawUrl, ProtocolMediaPolicy policy, MediaUrlPolicy customPolicy) {
         Objects.requireNonNull(policy, "policy");
@@ -121,58 +121,18 @@ public final class ProtocolMediaGuard {
         if (!policy.allowRemoteMediaUrls()) {
             throw JaException.invalidArgument("Remote media URLs are disabled by ProtocolMediaPolicy");
         }
-        URI uri;
+        String validated;
         try {
-            uri = URI.create(rawUrl.strip());
-        } catch (IllegalArgumentException error) {
-            throw JaException.invalidArgument("Malformed remote media URL");
+            validated = ImageUrlValidator.validate(rawUrl);
+        } catch (JaException error) {
+            throw JaException.of(
+                    JaErrorCode.INVALID_ARGUMENT, false, null, null, error.getMessage(), error);
         }
-        String scheme = uri.getScheme();
-        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
-            throw JaException.invalidArgument(
-                    "Unsupported remote media URL scheme: " + (scheme == null ? "<none>" : scheme));
-        }
-        if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
-            throw JaException.invalidArgument("Remote media URL must not contain embedded userinfo");
-        }
-        String rawHost = uri.getHost();
-        if (rawHost == null || rawHost.isBlank() || isBlockedHost(rawHost)) {
-            throw JaException.invalidArgument("Blocked remote media URL host");
-        }
+        URI uri = URI.create(validated);
         if (customPolicy != null) {
             customPolicy.validate(uri);
         }
         return uri;
-    }
-
-    /** Rejects empty DNS labels, IPv6 zone IDs, localhost, and JDK local/private addresses. */
-    static boolean isBlockedHost(String rawHost) {
-        String host = rawHost.strip().toLowerCase(Locale.ROOT);
-        if (host.startsWith("[") && host.endsWith("]") && host.length() >= 2) {
-            host = host.substring(1, host.length() - 1);
-        }
-        if (host.startsWith(".") || host.contains("..") || host.indexOf('%') >= 0) {
-            return true;
-        }
-        while (host.endsWith(".")) {
-            host = host.substring(0, host.length() - 1);
-        }
-        if (host.isEmpty() || "localhost".equals(host) || host.endsWith(".localhost")) {
-            return true;
-        }
-        try {
-            // Bracket IPv6 literals so InetAddress parses them strictly without DNS lookups.
-            for (InetAddress address : InetAddress.getAllByName(host.indexOf(':') >= 0 ? "[" + host + "]" : host)) {
-                if (address.isAnyLocalAddress() || address.isLoopbackAddress()
-                        || address.isLinkLocalAddress() || address.isSiteLocalAddress()
-                        || address.isMulticastAddress()) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (UnknownHostException error) {
-            return false;
-        }
     }
 
     private static String stripWhitespace(String source, int capacity) {

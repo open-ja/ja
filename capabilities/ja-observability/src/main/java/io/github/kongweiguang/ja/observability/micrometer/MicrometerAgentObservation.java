@@ -31,7 +31,6 @@ public final class MicrometerAgentObservation {
     public static final String TURN = "ja.agent.turn";
     public static final String MODEL = "ja.agent.model";
     public static final String TOOL = "ja.agent.tool";
-    public static final String APPROVAL = "ja.agent.approval";
     public static final String SUSPENSION = "ja.agent.suspension";
     public static final String COMPACTION = "ja.agent.compaction";
 
@@ -331,11 +330,6 @@ public final class MicrometerAgentObservation {
             });
         }
 
-        /** Starts a suspension observation using the approval observation name for legacy callers. */
-        public void onApprovalRequested() {
-            onSuspensionOpened(APPROVAL, "approval");
-        }
-
         /** Starts a unified suspension observation replacing any prior open suspension span. */
         public void onSuspensionOpened(String kind) {
             onSuspensionOpened(SUSPENSION, kind);
@@ -363,9 +357,10 @@ public final class MicrometerAgentObservation {
             }
             return switch (kind.strip().toLowerCase(Locale.ROOT)) {
                 case "approval" -> "approval";
-                case "input" -> "input";
+                case "user_input", "input" -> "user_input";
                 case "external_call", "external-call" -> "external_call";
                 case "child_wait", "child-wait" -> "child_wait";
+                case "mixed" -> "mixed";
                 case "paused", "pause" -> "paused";
                 default -> LowCardinalityTags.OTHER;
             };

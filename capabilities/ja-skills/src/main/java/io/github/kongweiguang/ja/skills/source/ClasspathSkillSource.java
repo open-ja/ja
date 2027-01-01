@@ -112,21 +112,29 @@ public final class ClasspathSkillSource implements SkillSource {
         return priority;
     }
 
+    private final java.util.concurrent.locks.ReentrantLock discoveryLock =
+            new java.util.concurrent.locks.ReentrantLock();
+
     /** Discovers descriptors and publishes resource openers without retaining complete Markdown bodies. */
     @Override
-    public synchronized List<SkillDescriptor> list(List<SkillDiagnostic> diagnostics) {
+    public List<SkillDescriptor> list(List<SkillDiagnostic> diagnostics) {
         Objects.requireNonNull(diagnostics, "diagnostics");
-        Discovery discovery = new Discovery();
-        if (skillNames.isEmpty()) {
-            discoverDirectories(discovery, diagnostics);
-        } else {
-            discoverNamedSkills(discovery, diagnostics);
+        discoveryLock.lock();
+        try {
+            Discovery discovery = new Discovery();
+            if (skillNames.isEmpty()) {
+                discoverDirectories(discovery, diagnostics);
+            } else {
+                discoverNamedSkills(discovery, diagnostics);
+            }
+            resources = Map.copyOf(discovery.resources);
+            discovered = true;
+            return discovery.descriptors.values().stream()
+                    .sorted(Comparator.comparing(SkillDescriptor::name))
+                    .toList();
+        } finally {
+            discoveryLock.unlock();
         }
-        resources = Map.copyOf(discovery.resources);
-        discovered = true;
-        return discovery.descriptors.values().stream()
-                .sorted(Comparator.comparing(SkillDescriptor::name))
-                .toList();
     }
 
     /** Opens and parses only the requested resource, preserving JAR and exploded-directory compatibility. */
@@ -155,9 +163,14 @@ public final class ClasspathSkillSource implements SkillSource {
     }
 
     /** Performs lazy discovery for direct source users and safely publishes the resulting resource map. */
-    private synchronized void ensureDiscovered() {
-        if (!discovered) {
-            list(new ArrayList<>());
+    private void ensureDiscovered() {
+        discoveryLock.lock();
+        try {
+            if (!discovered) {
+                list(new ArrayList<>());
+            }
+        } finally {
+            discoveryLock.unlock();
         }
     }
 

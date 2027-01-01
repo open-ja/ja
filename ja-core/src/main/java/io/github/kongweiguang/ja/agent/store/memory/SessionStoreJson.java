@@ -107,11 +107,73 @@ public final class SessionStoreJson {
         return writeNode(node);
     }
 
-    /** Builds a {@code run-lease} line persisting claim or legacy full-run renew updates. */
+    /** Builds a {@code run-claim} line persisting ownership claims. */
     public static String runLeaseLine(String kind, StoredRun run) {
         ObjectNode node = JaDomainJackson.createObjectNode();
         node.put("kind", kind);
         node.set("run", JaDomainJackson.valueToTree(run));
+        return writeNode(node);
+    }
+
+    /**
+     * Builds a canonical {@code state-checkpoint} line capturing the full live {@link SessionState}
+     * so physical WAL compaction discards superseded heartbeats, cleared checkpoints, and
+     * intermediate run revisions without losing tree history, idempotency, or journal cursors.
+     */
+    public static String stateCheckpointLine(SessionState state) {
+        Objects.requireNonNull(state, "state");
+        ObjectNode node = JaDomainJackson.createObjectNode();
+        node.put("kind", "state-checkpoint");
+        node.set("snapshot", JaDomainJackson.valueToTree(state.snapshot()));
+        putArrayIfNonEmpty(node, "entries", state.entries());
+        putAttachmentRefsIfNonEmpty(node, state.attachmentRefsList());
+        Map<String, SessionState.OperationBinding> operations = state.operationsSnapshot();
+        if (!operations.isEmpty()) {
+            ArrayNode opArray = node.putArray("operations");
+            operations.forEach((opKey, binding) -> {
+                ObjectNode item = opArray.addObject();
+                item.put("operationKey", opKey);
+                item.put("requestFingerprint", binding.requestFingerprint());
+                item.put("runId", binding.runId());
+            });
+        }
+        List<SessionRunState.StoredResolution> resolutions = state.resolutionsSnapshot();
+        if (!resolutions.isEmpty()) {
+            ArrayNode resArray = node.putArray("resolutions");
+            for (SessionRunState.StoredResolution res : resolutions) {
+                ObjectNode item = resArray.addObject();
+                item.put("operationKey", res.operationKey());
+                item.put("fingerprint", res.fingerprint());
+                item.put("runId", res.runId());
+            }
+        }
+        putArrayIfNonEmpty(node, "runs", state.runs());
+        Map<String, RunCheckpoint> checkpoints = state.checkpointsSnapshot();
+        if (!checkpoints.isEmpty()) {
+            ObjectNode cpObject = node.putObject("checkpoints");
+            checkpoints.forEach((runId, cp) -> cpObject.set(runId, JaDomainJackson.valueToTree(cp)));
+        }
+        putArrayIfNonEmpty(node, "intents", state.allIntentsSnapshot());
+        putArrayIfNonEmpty(node, "suspensions", state.allSuspensionsSnapshot());
+        List<RunCommand> commands = state.allCommandsSnapshot();
+        if (!commands.isEmpty()) {
+            ArrayNode cmdArray = node.putArray("commands");
+            for (RunCommand command : commands) {
+                cmdArray.add(encodeRunCommandNode(command));
+            }
+        }
+        Map<String, List<JournalEvent>> journal = state.journalSnapshot();
+        if (!journal.isEmpty()) {
+            ObjectNode journalObject = node.putObject("journal");
+            journal.forEach((runId, events) -> {
+                if (!events.isEmpty()) {
+                    ArrayNode eventArray = journalObject.putArray(runId);
+                    for (JournalEvent event : events) {
+                        eventArray.add(JaDomainJackson.valueToTree(event));
+                    }
+                }
+            });
+        }
         return writeNode(node);
     }
 
@@ -201,8 +263,13 @@ public final class SessionStoreJson {
 
     /** Builds a {@code run-command} line persisting a newly enqueued durable command. */
     public static String runCommandLine(RunCommand command) {
-        ObjectNode node = JaDomainJackson.createObjectNode();
+        ObjectNode node = encodeRunCommandNode(command);
         node.put("kind", "run-command");
+        return writeNode(node);
+    }
+
+    private static ObjectNode encodeRunCommandNode(RunCommand command) {
+        ObjectNode node = JaDomainJackson.createObjectNode();
         node.put("commandId", command.commandId());
         node.set("runKey", JaDomainJackson.valueToTree(command.runKey()));
         node.put("commandKind", command.kind().name());
@@ -220,7 +287,7 @@ public final class SessionStoreJson {
         if (command.consumedAt() != null) {
             node.put("consumedAtMs", command.consumedAt().toEpochMilli());
         }
-        return writeNode(node);
+        return node;
     }
 
     /** Builds a {@code run-command-consumed} line marking commands consumed under a fence. */
@@ -370,6 +437,13 @@ public final class SessionStoreJson {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(clock, "clock");
         String kind = nodeRequiredString(object, "kind");
+        if ("state-checkpoint".equals(kind)) {
+            SessionSnapshot snapshot =
+                    JaDomainJackson.fromJsonNode(object.get("snapshot"), SessionSnapshot.class);
+            SessionState target = state != null ? state : new SessionState(snapshot, clock);
+            replayStateCheckpoint(target, snapshot, object);
+            return target;
+        }
         if ("session".equals(kind)) {
             if (state != null) {
                 throw JaException.protocolError("Duplicate session header in " + source);
@@ -443,12 +517,89 @@ public final class SessionStoreJson {
                 consumedAtMs == null ? null : Instant.ofEpochMilli(consumedAtMs));
     }
 
-    private static void replayRunRenew(SessionState current, ObjectNode object, String source) {
-        JsonNode fullRun = object.get("run");
-        if (fullRun != null && !fullRun.isNull()) {
-            current.replayRunLease(JaDomainJackson.fromJsonNode(fullRun, StoredRun.class));
-            return;
+    private static void replayStateCheckpoint(
+            SessionState target, SessionSnapshot snapshot, ObjectNode object) {
+        List<SessionEntry> entries = nodeOptionalList(
+                object, "entries", n -> JaDomainJackson.fromJsonNode(n, SessionEntry.class));
+        List<AttachmentRef> attachments = nodeOptionalList(
+                object, "attachments", JaDomainJackson::attachmentRefFromNode);
+        java.util.Map<String, SessionState.OperationBinding> operations =
+                new java.util.LinkedHashMap<>();
+        JsonNode opsNode = object.get("operations");
+        if (opsNode != null && !opsNode.isNull()) {
+            if (!opsNode.isArray()) {
+                throw JaException.protocolError("operations must be an array");
+            }
+            for (JsonNode item : opsNode) {
+                ObjectNode opObj = requireObjectNode(item, "operations[]");
+                operations.put(
+                        nodeRequiredString(opObj, "operationKey"),
+                        new SessionState.OperationBinding(
+                                nodeRequiredString(opObj, "requestFingerprint"),
+                                nodeRequiredString(opObj, "runId")));
+            }
         }
+        List<SessionRunState.StoredResolution> resolutions = nodeOptionalList(
+                object, "resolutions", item -> {
+                    ObjectNode resObj = requireObjectNode(item, "resolutions[]");
+                    return new SessionRunState.StoredResolution(
+                            nodeRequiredString(resObj, "operationKey"),
+                            nodeRequiredString(resObj, "fingerprint"),
+                            nodeRequiredString(resObj, "runId"));
+                });
+        List<StoredRun> runs = nodeOptionalList(
+                object, "runs", n -> JaDomainJackson.fromJsonNode(n, StoredRun.class));
+        java.util.Map<String, RunCheckpoint> checkpoints = new java.util.LinkedHashMap<>();
+        JsonNode cpNode = object.get("checkpoints");
+        if (cpNode != null && !cpNode.isNull()) {
+            ObjectNode cpObj = requireObjectNode(cpNode, "checkpoints");
+            cpObj.fields().forEachRemaining(entry -> checkpoints.put(
+                    entry.getKey(),
+                    JaDomainJackson.fromJsonNode(entry.getValue(), RunCheckpoint.class)));
+        }
+        List<ToolIntent> intents = nodeOptionalList(
+                object, "intents", n -> JaDomainJackson.fromJsonNode(n, ToolIntent.class));
+        List<SuspensionBatch> suspensions = nodeOptionalList(
+                object, "suspensions", n -> JaDomainJackson.fromJsonNode(n, SuspensionBatch.class));
+        List<RunCommand> commands = nodeOptionalList(
+                object, "commands", item -> decodeRunCommandNode(requireObjectNode(item, "commands[]")));
+        java.util.Map<String, List<JournalEvent>> journal = new java.util.LinkedHashMap<>();
+        JsonNode journalNode = object.get("journal");
+        if (journalNode != null && !journalNode.isNull()) {
+            ObjectNode journalObj = requireObjectNode(journalNode, "journal");
+            journalObj.fields().forEachRemaining(entry -> {
+                if (!entry.getValue().isArray()) {
+                    throw JaException.protocolError("journal." + entry.getKey() + " must be an array");
+                }
+                List<JournalEvent> events = new ArrayList<>(entry.getValue().size());
+                for (JsonNode ev : entry.getValue()) {
+                    events.add(JaDomainJackson.fromJsonNode(ev, JournalEvent.class));
+                }
+                journal.put(entry.getKey(), List.copyOf(events));
+            });
+        }
+        target.replayStateCheckpoint(
+                snapshot,
+                entries,
+                attachments,
+                operations,
+                resolutions,
+                runs,
+                checkpoints,
+                intents,
+                suspensions,
+                commands,
+                journal);
+    }
+
+    private static ObjectNode requireObjectNode(JsonNode node, String field) {
+        if (node == null || !node.isObject()) {
+            throw JaException.protocolError("Expected object field: " + field);
+        }
+        return (ObjectNode) node;
+    }
+
+    private static void replayRunRenew(SessionState current, ObjectNode object, String source) {
         String runId = nodeRequiredString(object, "runId");
         StoredRun existing = current.findRun(runId)
                 .orElseThrow(() -> JaException.protocolError(

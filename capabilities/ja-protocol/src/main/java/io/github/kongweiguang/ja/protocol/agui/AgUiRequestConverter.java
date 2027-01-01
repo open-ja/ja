@@ -5,7 +5,6 @@ import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.run.RunRequest;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonMaps;
@@ -304,7 +303,18 @@ public final class AgUiRequestConverter {
             return buildAttachmentFromValidated(parsed.compactBase64(), parsed.mimeType(), filename);
         }
         URI uri = ProtocolMediaGuard.validateRemoteMediaUrl(url, mediaPolicy);
-        return TextContent.of("[media:" + SensitiveDataSanitizer.sanitize(uri.toString()) + "]");
+        String type = JsonMaps.getString(block, "type");
+        boolean isImage = (mimeType != null && mimeType.strip().toLowerCase(Locale.ROOT).startsWith("image/"))
+                || "image".equalsIgnoreCase(type)
+                || "image_url".equalsIgnoreCase(type)
+                || block.containsKey("image_url");
+        if (!isImage) {
+            throw JaException.unsupportedMedia(
+                    "Remote non-image media URLs are not supported; supply inline base64 data");
+        }
+        return mimeType != null && !mimeType.isBlank()
+                ? ImageContent.url(uri.toString(), mimeType.strip().toLowerCase(Locale.ROOT))
+                : ImageContent.url(uri.toString());
     }
 
     /** Validates base64 encoding, decoded byte size, and creates the matching Ja attachment block. */

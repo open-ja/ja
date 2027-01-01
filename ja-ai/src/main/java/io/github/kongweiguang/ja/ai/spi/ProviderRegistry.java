@@ -9,8 +9,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
-import java.util.ServiceConfigurationError;
-import java.util.ServiceLoader;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,9 +28,9 @@ public final class ProviderRegistry implements AutoCloseable {
     public ProviderRegistry() {
     }
 
-    /** Creates built-in providers through the service-loaded infrastructure composition root. */
+    /** Creates built-in providers through the default provider composition root. */
     public static ProviderRegistry createDefault(CredentialResolver credentials) {
-        return factory().createDefault(credentials);
+        return io.github.kongweiguang.ja.ai.provider.ProviderRegistryFactory.createDefault(credentials);
     }
 
     /** Creates built-in providers with an owned default transport tuned by the supplied options. */
@@ -40,13 +38,18 @@ public final class ProviderRegistry implements AutoCloseable {
             CredentialResolver credentials, OkHttpTransportOptions transportOptions) {
         Objects.requireNonNull(credentials, "credentials");
         Objects.requireNonNull(transportOptions, "transportOptions");
-        return factory().createDefault(credentials, transportOptions);
+        return io.github.kongweiguang.ja.ai.provider.ProviderRegistryFactory.createDefault(
+                credentials, transportOptions);
     }
 
     /** Creates built-in providers with a custom transport and default codec. */
     public static ProviderRegistry createDefault(
             HttpTransport transport, CredentialResolver credentials, RetryPolicy retryPolicy) {
-        return factory().createDefault(transport, credentials, retryPolicy);
+        return io.github.kongweiguang.ja.ai.provider.ProviderRegistryFactory.createDefault(
+                transport,
+                io.github.kongweiguang.ja.ai.json.JacksonJsonCodec.shared(),
+                credentials,
+                retryPolicy);
     }
 
     /** Creates built-in providers with fully explicit ports and no vendor types in this API. */
@@ -55,7 +58,8 @@ public final class ProviderRegistry implements AutoCloseable {
             JsonCodec codec,
             CredentialResolver credentials,
             RetryPolicy retryPolicy) {
-        return factory().createDefault(transport, codec, credentials, retryPolicy);
+        return io.github.kongweiguang.ja.ai.provider.ProviderRegistryFactory.createDefault(
+                transport, codec, credentials, retryPolicy);
     }
 
     /** Creates a registry from an initial provider snapshot. */
@@ -112,17 +116,5 @@ public final class ProviderRegistry implements AutoCloseable {
     /** Returns an immutable point-in-time provider snapshot. */
     public List<ModelProvider> providers() {
         return List.copyOf(providers);
-    }
-
-    /** Loads the composition factory while keeping this domain package infrastructure-neutral. */
-    private static ProviderRegistryFactory factory() {
-        try {
-            return ServiceLoader.load(ProviderRegistryFactory.class)
-                    .findFirst()
-                    .orElseThrow(() -> JaException.internalError(
-                            "No ProviderRegistryFactory service is installed", null));
-        } catch (ServiceConfigurationError error) {
-            throw JaException.internalError("Invalid ProviderRegistryFactory service", error);
-        }
     }
 }

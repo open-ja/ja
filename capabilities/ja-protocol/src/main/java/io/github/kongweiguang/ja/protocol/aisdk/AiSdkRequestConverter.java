@@ -5,7 +5,6 @@ import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.run.RunRequest;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonMaps;
@@ -261,7 +260,16 @@ public final class AiSdkRequestConverter {
                     resolveFileName(part.filename(), parsed.mimeType()));
         }
         URI uri = ProtocolMediaGuard.validateRemoteMediaUrl(url, mediaPolicy);
-        return TextContent.of("[media:" + SensitiveDataSanitizer.sanitize(uri.toString()) + "]");
+        String mediaType = part.mediaType();
+        boolean isImage = "image".equalsIgnoreCase(part.type())
+                || (mediaType != null && mediaType.strip().toLowerCase(Locale.ROOT).startsWith("image/"));
+        if (!isImage) {
+            throw JaException.unsupportedMedia(
+                    "Remote non-image file URLs are not supported; supply inline data URI content");
+        }
+        return mediaType != null && !mediaType.isBlank()
+                ? ImageContent.url(uri.toString(), mediaType.strip().toLowerCase(Locale.ROOT))
+                : ImageContent.url(uri.toString());
     }
 
     /** Supplies a safe default document file name when omitted by the client. */

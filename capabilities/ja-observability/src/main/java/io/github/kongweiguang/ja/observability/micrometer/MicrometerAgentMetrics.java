@@ -94,6 +94,7 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
     private final GaugeState activeSandboxContainers = new GaugeState();
     private final ConcurrentHashMap<MeterKey, Counter> counterCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<MeterKey, Timer> timerCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<MeterKey, DistributionSummary> summaryCache = new ConcurrentHashMap<>();
 
     /** Creates the metric facade using the secure default options. */
     public MicrometerAgentMetrics(MeterRegistry registry) {
@@ -491,11 +492,23 @@ public final class MicrometerAgentMetrics implements OperationalMetrics {
         if (!Double.isFinite(utilizationRatio) || utilizationRatio < 0.0) {
             return;
         }
-        safely("context usage", () -> DistributionSummary.builder(CONTEXT_UTILIZATION)
-                .tag("source", tags.estimateSource(source))
-                .description("Context input token utilization ratio by estimate source")
-                .register(registry)
-                .record(utilizationRatio));
+        safely("context usage", () -> {
+            MeterKey key = MeterKey.of(CONTEXT_UTILIZATION, "source", tags.estimateSource(source));
+            DistributionSummary summary = summaryCache.get(key);
+            if (summary == null) {
+                DistributionSummary.Builder builder = DistributionSummary.builder(key.name())
+                        .description("Context input token utilization ratio by estimate source");
+                key.applyTo(builder::tag);
+                DistributionSummary registered = builder.register(registry);
+                if (summaryCache.size() < MAX_CACHED_METERS) {
+                    DistributionSummary existing = summaryCache.putIfAbsent(key, registered);
+                    summary = existing != null ? existing : registered;
+                } else {
+                    summary = registered;
+                }
+            }
+            summary.record(utilizationRatio);
+        });
     }
 
     /** Emits each positive token dimension of {@code usage} to the supplied consumer. */

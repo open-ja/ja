@@ -144,8 +144,11 @@ public final class ImageUrlValidator {
         String withoutTrailingDot = lower.endsWith(".")
                 ? lower.substring(0, lower.length() - 1)
                 : lower;
-        if ("localhost".equals(withoutTrailingDot) || withoutTrailingDot.endsWith(".localhost")) {
-            throw JaException.invalidAttachment("Image URL must not target localhost");
+        if ("localhost".equals(withoutTrailingDot)
+                || withoutTrailingDot.endsWith(".localhost")
+                || withoutTrailingDot.endsWith(".local")
+                || withoutTrailingDot.endsWith(".internal")) {
+            throw JaException.invalidAttachment("Image URL must not target a local or internal host");
         }
         if (host.startsWith("[") && host.endsWith("]")) {
             String literal = host.substring(1, host.length() - 1);
@@ -161,6 +164,10 @@ public final class ImageUrlValidator {
         }
         if (host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
             throw JaException.invalidAttachment("Image URL host contains invalid brackets");
+        }
+        if (withoutTrailingDot.indexOf('.') < 0) {
+            throw JaException.invalidAttachment(
+                    "Image URL must not target a single-label internal hostname");
         }
         checkIpv4OrShorthand(withoutTrailingDot);
     }

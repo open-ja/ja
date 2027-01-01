@@ -89,6 +89,9 @@ public final class FileSystemSkillSource implements SkillSource {
         return priority;
     }
 
+    private final java.util.concurrent.locks.ReentrantLock discoveryLock =
+            new java.util.concurrent.locks.ReentrantLock();
+
     /**
      * Rescans the root and publishes one immutable name-to-path snapshot; bad files only add diagnostics.
      *
@@ -96,17 +99,22 @@ public final class FileSystemSkillSource implements SkillSource {
      * root-level Markdown files are included and subdirectories are searched recursively.
      */
     @Override
-    public synchronized List<SkillDescriptor> list(List<SkillDiagnostic> diagnostics) {
+    public List<SkillDescriptor> list(List<SkillDiagnostic> diagnostics) {
         Objects.requireNonNull(diagnostics, "diagnostics");
-        Discovery discovery = new Discovery();
-        Path realRoot = resolveRoot(diagnostics);
-        if (realRoot != null) {
-            scanResolvedDirectory(realRoot, realRoot, true, discovery, diagnostics);
+        discoveryLock.lock();
+        try {
+            Discovery discovery = new Discovery();
+            Path realRoot = resolveRoot(diagnostics);
+            if (realRoot != null) {
+                scanResolvedDirectory(realRoot, realRoot, true, discovery, diagnostics);
+            }
+            snapshot = new Snapshot(realRoot, Map.copyOf(discovery.paths), true);
+            return discovery.descriptors.values().stream()
+                    .sorted(Comparator.comparing(SkillDescriptor::name))
+                    .toList();
+        } finally {
+            discoveryLock.unlock();
         }
-        snapshot = new Snapshot(realRoot, Map.copyOf(discovery.paths), true);
-        return discovery.descriptors.values().stream()
-                .sorted(Comparator.comparing(SkillDescriptor::name))
-                .toList();
     }
 
     /** Loads and parses the current file on demand rather than retaining every Markdown body in the catalog. */
@@ -137,9 +145,14 @@ public final class FileSystemSkillSource implements SkillSource {
     }
 
     /** Performs lazy discovery for direct source users while preserving visibility across worker threads. */
-    private synchronized void ensureDiscovered() {
-        if (!snapshot.discovered()) {
-            list(new ArrayList<>());
+    private void ensureDiscovered() {
+        discoveryLock.lock();
+        try {
+            if (!snapshot.discovered()) {
+                list(new ArrayList<>());
+            }
+        } finally {
+            discoveryLock.unlock();
         }
     }
 

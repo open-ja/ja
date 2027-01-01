@@ -78,6 +78,11 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
     }
 
     @Override
+    protected boolean failOnIncompleteStream() {
+        return true;
+    }
+
+    @Override
     protected void handleTurnStarted(AgentEvent.TurnStarted event, List<WireFrame> frames) {
         ensureStarted(frames);
         closeOpenPartsAndStep(frames);
@@ -92,6 +97,27 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
     @Override
     protected void handleModelCallStarted(List<WireFrame> frames) {
         resetTurnState(false);
+    }
+
+    @Override
+    protected void handleReplayedTurnStarted(Map<String, Object> payload, List<WireFrame> frames) {
+        ensureStarted(frames);
+        closeOpenPartsAndStep(frames);
+        resetTurnState(true);
+        Long idx = JsonMaps.getLong(payload, "turnIndex");
+        if (idx != null) {
+            currentTurnIndex = idx.intValue();
+        }
+        stepOpen = true;
+        frames.add(partFrame("start-step", b -> {
+            // start-step carries only type.
+        }));
+    }
+
+    @Override
+    protected void handleReplayedTurnEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        ensureStarted(frames);
+        closeOpenPartsAndStep(frames);
     }
 
     @Override
@@ -228,15 +254,6 @@ final class AiSdkStreamSession extends AbstractProtocolStreamSession {
         ensureStarted(frames);
         if (finishEmitted) {
             closeOpenPartsAndStep(frames);
-            emitDone(frames);
-            return;
-        }
-        RunState state = completionContext.terminalOrWaitState();
-        if (!completionContext.completedCleanly()
-                && state != RunState.FAILED && state != RunState.CANCELLED
-                && state != RunState.OUTCOME_UNKNOWN && state != RunState.PAUSED) {
-            closeOpenPartsAndStep(frames);
-            emitErrorAndFinish("Stream ended unexpectedly", frames);
             emitDone(frames);
             return;
         }

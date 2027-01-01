@@ -122,9 +122,12 @@ public final class ExecuteCommandTool implements AgentTool {
             Sandbox acquired = workspace;
             return executorOpt.get().execute(request, combined)
                     .handle((result, error) -> {
-                        acquired.close();
+                        RuntimeException closeError = closeQuietly(acquired);
                         if (error != null) {
                             Throwable cause = unwrap(error);
+                            if (closeError != null && closeError != cause) {
+                                cause.addSuppressed(closeError);
+                            }
                             if (SandboxToolSupport.isCancellation(
                                     cause, context.cancellation(), paramToken)
                                     || cause instanceof ToolOutcomeUnknownException) {
@@ -137,15 +140,22 @@ public final class ExecuteCommandTool implements AgentTool {
                                     TOOL_NAME + " failed: " + SandboxToolSupport.safeMessage(cause));
                         }
                         if (result.timedOut()) {
-                            throw new ToolOutcomeUnknownException(
+                            ToolOutcomeUnknownException unknown = new ToolOutcomeUnknownException(
                                     "Command timed out after " + result.duration().toMillis()
                                             + " ms; side effects may be incomplete");
+                            if (closeError != null) {
+                                unknown.addSuppressed(closeError);
+                            }
+                            throw unknown;
                         }
                         return formatResult(result);
                     });
         } catch (RuntimeException error) {
             if (workspace != null) {
-                workspace.close();
+                RuntimeException closeError = closeQuietly(workspace);
+                if (closeError != null && closeError != error) {
+                    error.addSuppressed(closeError);
+                }
             }
             if (SandboxToolSupport.isCancellation(error, context.cancellation(), paramToken)
                     || error instanceof ToolOutcomeUnknownException) {
@@ -153,6 +163,15 @@ public final class ExecuteCommandTool implements AgentTool {
             }
             return CompletableFuture.completedFuture(
                     ToolResult.error(TOOL_NAME + " failed: " + SandboxToolSupport.safeMessage(error)));
+        }
+    }
+
+    private static RuntimeException closeQuietly(Sandbox sandbox) {
+        try {
+            sandbox.close();
+            return null;
+        } catch (RuntimeException error) {
+            return error;
         }
     }
 

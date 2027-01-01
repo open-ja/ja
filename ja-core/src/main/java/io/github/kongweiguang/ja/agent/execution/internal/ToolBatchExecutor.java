@@ -844,10 +844,18 @@ public final class ToolBatchExecutor {
                         outputProjector, callContext, tool, runningIntent.toolName(),
                         runningIntent.executionKey(), afterMiddleware).projectedResult().withDuration(duration);
         // Derive durable intent state strictly from the raw tool outcome.
+        // Preserve the unprojected receipt for custom redacting projectors; only replace the stored
+        // body when OffloadingToolOutputProjector has already persisted the full output to storage.
+        boolean offloadedToStore = !middlewareFailed
+                && projectedResult.details() != null
+                && projectedResult.details().get("offload") instanceof Map<?, ?>;
+        ToolResult durableResult = middlewareFailed
+                ? timedRawResult
+                : (offloadedToStore ? projectedResult : afterMiddleware);
         ToolIntentState terminalState =
                 timedRawResult.isError() ? ToolIntentState.FAILED : ToolIntentState.SUCCEEDED;
         return finishWithOutcome(events, lifecycle, runKey, runningIntent, tool,
-                terminalState, timedRawResult, projectedResult, clock.instant());
+                terminalState, durableResult, projectedResult, clock.instant());
     }
 
     /** Publishes projected live updates only while the execution gate remains open. */

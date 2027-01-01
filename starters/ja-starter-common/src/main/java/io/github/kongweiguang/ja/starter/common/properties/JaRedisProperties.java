@@ -43,6 +43,7 @@ public class JaRedisProperties {
     private Duration connectTimeout = DEFAULT_CONNECT_TIMEOUT;
     private Duration socketTimeout = DEFAULT_SOCKET_TIMEOUT;
     private Duration permitTtl = DEFAULT_PERMIT_TTL;
+    private Duration permitRenewInterval;
     private int maxTotalConnections = DEFAULT_MAX_TOTAL_CONNECTIONS;
     private boolean liveEventsEnabled = true;
     private boolean admissionEnabled = true;
@@ -159,6 +160,16 @@ public class JaRedisProperties {
         this.permitTtl = permitTtl;
     }
 
+    /** Returns the optional renewal interval for distributed admission permits ({@code null} uses 1/3 TTL). */
+    public Duration getPermitRenewInterval() {
+        return permitRenewInterval;
+    }
+
+    /** Sets the optional positive renewal interval for distributed admission permits. */
+    public void setPermitRenewInterval(Duration permitRenewInterval) {
+        this.permitRenewInterval = permitRenewInterval;
+    }
+
     /** Returns the maximum number of pooled Jedis connections when starter creates a pool. */
     public int getMaxTotalConnections() {
         return maxTotalConnections;
@@ -206,6 +217,7 @@ public class JaRedisProperties {
                 + ", connectTimeout=" + connectTimeout
                 + ", socketTimeout=" + socketTimeout
                 + ", permitTtl=" + permitTtl
+                + ", permitRenewInterval=" + permitRenewInterval
                 + ", maxTotalConnections=" + maxTotalConnections
                 + ", liveEventsEnabled=" + liveEventsEnabled
                 + ", admissionEnabled=" + admissionEnabled

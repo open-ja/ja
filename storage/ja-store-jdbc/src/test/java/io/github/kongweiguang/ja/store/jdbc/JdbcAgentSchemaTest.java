@@ -25,7 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  *
  * @author kongweiguang
  */
-class JdbcAgentSchemaV1Test {
+class JdbcAgentSchemaTest {
     /** Empty install creates all 5 WAL tables idempotently, records version 2, and passes verify. */
     @ParameterizedTest
     @ValueSource(strings = {"", ";MODE=PostgreSQL", ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE"})
@@ -46,8 +46,10 @@ class JdbcAgentSchemaV1Test {
         assertTrue(JdbcAgentSchema.verify(dataSource));
         try (Connection connection = dataSource.getConnection();
                 Statement statement = connection.createStatement();
-                var rows = statement.executeQuery("SELECT schema_version, updated_at FROM ja_schema_meta")) {
+                var rows = statement.executeQuery(
+                        "SELECT component, schema_version, updated_at FROM ja_schema_meta")) {
             assertTrue(rows.next());
+            assertEquals(JdbcAgentSchema.COMPONENT, rows.getString("component"));
             assertEquals(JdbcAgentSchema.CURRENT_SCHEMA_VERSION, rows.getInt("schema_version"));
             assertTrue(rows.getLong("updated_at") > 0L);
             assertFalse(rows.next());
@@ -91,7 +93,7 @@ class JdbcAgentSchemaV1Test {
         assertTrue(h2Script.contains("MERGE INTO ja_schema_meta"));
         assertTrue(pgScript.contains("line_json TEXT NOT NULL"));
         assertTrue(pgScript.contains("payload_bytes BYTEA"));
-        assertTrue(pgScript.contains("ON CONFLICT (schema_version) DO UPDATE"));
+        assertTrue(pgScript.contains("ON CONFLICT (component) DO UPDATE"));
         assertTrue(mysqlScript.contains("line_json LONGTEXT NOT NULL"));
         assertTrue(mysqlScript.contains("payload_bytes LONGBLOB"));
         assertTrue(mysqlScript.contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"));
@@ -155,10 +157,11 @@ class JdbcAgentSchemaV1Test {
         JdbcAgentSchema.install(dataSource);
         execute(dataSource, """
                 INSERT INTO ja_session_index (
-                    tenant_id, user_id, session_id, title, created_at, updated_at, archived_at,
+                    tenant_id, user_id, session_id, version, tip_entry_id, active_run_id,
+                    title, metadata_json, created_at, updated_at, archived_at,
                     active_runs, waiting_runs, unknown_outcome_runs, has_pending_work,
                     has_open_suspension, parent_session_ids_json, cost_json, next_seq
-                ) VALUES ('t1', 'u1', 's1', 'test', 0, 0, NULL, 0, 0, 0, 0, 0, '[]', '{}', 0)
+                ) VALUES ('t1', 'u1', 's1', 0, NULL, NULL, 'test', '{}', 0, 0, NULL, 0, 0, 0, 0, 0, '[]', '{}', 0)
                 """);
 
         assertThrows(SQLException.class, () -> execute(dataSource, """

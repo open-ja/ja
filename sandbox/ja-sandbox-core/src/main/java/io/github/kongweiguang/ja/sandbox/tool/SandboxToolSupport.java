@@ -70,22 +70,50 @@ final class SandboxToolSupport {
                 ? CancellationToken.none()
                 : parameterCancellation;
         CancellationToken combined = effectiveToken(context.cancellation(), paramToken);
-        try {
-            throwIfCancelled(context.cancellation(), paramToken);
-            try (Sandbox workspace = provider.acquire(context, combined)) {
+        CompletableFuture<ToolResult> future = new CompletableFuture<>();
+        Thread.ofVirtual().name("ja-sandbox-" + toolName).start(() -> {
+            try {
                 throwIfCancelled(context.cancellation(), paramToken);
-                ToolResult result = action.apply(workspace);
-                throwIfCancelled(context.cancellation(), paramToken);
-                return CompletableFuture.completedFuture(result);
+                Sandbox workspace = provider.acquire(context, combined);
+                Throwable primary = null;
+                ToolResult result = null;
+                try {
+                    throwIfCancelled(context.cancellation(), paramToken);
+                    result = action.apply(workspace);
+                    throwIfCancelled(context.cancellation(), paramToken);
+                } catch (Throwable error) {
+                    primary = error;
+                } finally {
+                    try {
+                        workspace.close();
+                    } catch (Throwable closeError) {
+                        if (primary != null && primary != closeError) {
+                            primary.addSuppressed(closeError);
+                        } else if (primary == null) {
+                            primary = closeError;
+                        }
+                    }
+                }
+                if (primary != null) {
+                    if (isCancellation(primary, context.cancellation(), paramToken)
+                            || primary instanceof ToolOutcomeUnknownException) {
+                        future.completeExceptionally(primary);
+                    } else {
+                        future.complete(ToolResult.error(toolName + " failed: " + safeMessage(primary)));
+                    }
+                } else {
+                    future.complete(result);
+                }
+            } catch (Throwable error) {
+                if (isCancellation(error, context.cancellation(), paramToken)
+                        || error instanceof ToolOutcomeUnknownException) {
+                    future.completeExceptionally(error);
+                } else {
+                    future.complete(ToolResult.error(toolName + " failed: " + safeMessage(error)));
+                }
             }
-        } catch (RuntimeException error) {
-            if (isCancellation(error, context.cancellation(), paramToken)
-                    || error instanceof ToolOutcomeUnknownException) {
-                return CompletableFuture.failedFuture(error);
-            }
-            return CompletableFuture.completedFuture(
-                    ToolResult.error(toolName + " failed: " + safeMessage(error)));
-        }
+        });
+        return future;
     }
 
     /** Rejects unexpected JSON fields so direct tool calls respect {@code additionalProperties: false}. */

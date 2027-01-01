@@ -296,7 +296,25 @@ class JdbcCrossNodeRunCommandTest {
             while (rows.next()) {
                 Map<String, Object> json = SessionStoreJson.parseLine(JdbcValues.readLargeText(rows, "line_json"));
                 String kind = SessionStoreJson.requiredString(json, "kind");
-                if ("run-command".equals(kind)) {
+                if ("state-checkpoint".equals(kind)) {
+                    // Automatic physical WAL compaction replaces earlier rows with one canonical snapshot.
+                    commands.clear();
+                    consumedAtById.clear();
+                    Object rawCommands = json.get("commands");
+                    if (rawCommands instanceof List<?> list) {
+                        for (Object item : list) {
+                            if (item instanceof Map<?, ?> map) {
+                                @SuppressWarnings("unchecked")
+                                Map<String, Object> cmdMap = (Map<String, Object>) map;
+                                RunCommand cmd = SessionStoreJson.decodeRunCommand(cmdMap);
+                                commands.add(cmd);
+                                if (cmd.consumedAt() != null) {
+                                    consumedAtById.put(cmd.commandId(), cmd.consumedAt());
+                                }
+                            }
+                        }
+                    }
+                } else if ("run-command".equals(kind)) {
                     commands.add(SessionStoreJson.decodeRunCommand(json));
                 } else if ("run-command-consumed".equals(kind)) {
                     Instant at = Instant.ofEpochMilli(SessionStoreJson.requiredLong(json, "consumedAtMs"));

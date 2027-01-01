@@ -254,6 +254,29 @@ public final class StreamableHttpMcpClient
 
     /**
      * Creates a client with an owned OkHttp transport enforcing the supplied endpoint policy and
+     * default session cache bounds.
+     *
+     * @param config server connection and session-isolation policy
+     * @param credentialResolver dynamic per-request header resolver
+     * @param traceBridge framework-neutral W3C trace propagation bridge
+     * @param endpointPolicy outbound endpoint SSRF validation policy
+     */
+    public StreamableHttpMcpClient(
+            McpServerConfig config,
+            McpCredentialResolver credentialResolver,
+            ExecutionTraceBridge traceBridge,
+            McpEndpointPolicy endpointPolicy) {
+        this(
+                config,
+                credentialResolver,
+                traceBridge,
+                endpointPolicy,
+                DEFAULT_MAX_SESSIONS,
+                DEFAULT_SESSION_TTL);
+    }
+
+    /**
+     * Creates a client with an owned OkHttp transport enforcing the supplied endpoint policy and
      * session cache bounds.
      *
      * @param config server connection and session-isolation policy

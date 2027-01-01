@@ -56,6 +56,10 @@ public final class LocalFileToolOutputStore implements ToolOutputStore, AutoClos
             throw new SessionStorageException(
                     "Cannot initialize tool output directory: " + toolOutputsDir, error);
         }
+        LocalAtomicFiles.cleanupMatchingFilesRecursively(
+                this.rootDir,
+                name -> name.startsWith(".ja-") && name.endsWith(".tmp"),
+                "orphan tool output temp");
     }
 
     /** Returns the canonical root directory holding partitioned tool output files. */

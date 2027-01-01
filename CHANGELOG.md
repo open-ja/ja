@@ -4,6 +4,33 @@ All notable changes to Ja are documented here. This project follows [Keep a Chan
 
 <!-- @author kongweiguang -->
 
+## [Unreleased]
+
+### Added
+
+- **Unified schema metadata & physical WAL compaction (`ja-core`, `ja-store-jdbc`, `ja-skills`)**:
+  - Replaced per-component schema tables with unified `ja_schema_meta (component VARCHAR(64) PK, schema_version INT, updated_at BIGINT)` shared across `agent-store` (v2) and `agent-skills`.
+  - Expanded `ja_session_index` with `version`, `tip_entry_id`, `active_run_id`, and `metadata_json` columns plus five secondary indexes enabling SQL-pushed-down `listSessionSnapshots`, `listPendingWorkSessionIndex`, `listOpenSuspensionSessionIndex`, `listArchivedSessionIndexBefore`, and `listChildCandidateSessionIndex`.
+  - Added automatic physical WAL compaction (`state-checkpoint`) in `StateMachineAgentStore` and `FOR UPDATE SKIP LOCKED` claim handling via `tryWithSessionLock`.
+- **Starter metadata & operational lifecycle (`ja-starter-common`, `ja-spring-boot-starter`, `ja-solon-starter`)**:
+  - Added `META-INF/additional-spring-configuration-metadata.json` covering all 23 `Ja*Properties` classes (28 groups, 152 properties) with `SpringConfigurationMetadataContractTest`.
+  - Extracted sanitized `JaHealthProbe` filtering `ja_schema_meta WHERE component = 'agent-store'` and emitting only ANSI `sqlState`/`errorCode` on errors.
+  - Added graceful `AgentRuntime.drain(...)` lifecycle hooks (`JaRuntimeDrainLifecycle` in Spring Boot, `preStop()` in Solon) before SSE/store teardown.
+  - Exposed `AgentSseBridge.activeConnectionCount()` and bound active SSE subscriptions and `ManagedSandboxProvider` / `DockerSandboxProvider` gauges automatically.
+  - Added optional `ja.agent.redis.permit-renew-interval` (`JaRedisProperties`, `JaRedisSupport`, Solon `JaPropertiesBinder`).
+
+### Changed
+
+- **Removed redundant `ServiceLoader` SPIs (`ja-ai`, `ja-core`)**: Removed duplicate `io.github.kongweiguang.ja.ai.spi.ProviderRegistryFactory` / `DefaultProviderRegistryFactory` and `ToolObjectScanner` SPI layers; `ProviderRegistry` and `Tools.fromObject(...)` delegate directly.
+- **Virtual-thread lock hardening (`ja-ai`, `ja-core`, `ja-mcp`, `ja-redis`, `ja-skills`)**: Replaced `synchronized` monitors with `ReentrantLock` / `Condition` in `DefaultAgentRun`, `AssistantMessageAccumulator`, `ExtensionRegistry`, `RedisLiveEventChannel`, `JedisPubSubBridge`, `SkillsExtension`, `FileSystemSkillSource`, `ClasspathSkillSource`, `McpExtension`, `StdioMcpTransport`, and `SegmentLease.renewNow()`.
+- **JDBC InnoDB lock reduction (`ja-store-jdbc`)**: Lowered InnoDB writable transactions from `REPEATABLE READ` to `READ COMMITTED` inside `JdbcTransactions.execute(...)` and restored in `finally`.
+
+### Fixed
+
+- **Security, SSRF & schema validation (`ja-ai`, `ja-core`, `ja-mcp`, `ja-protocol`)**: Cleared default NetworkNT `SchemaLoaders` with fail-closed external denial and added a 256-entry LRU cache; rejected `$ref`/`$dynamicRef`/`$recursiveRef`/`$id`/`$schema` recursively in `AskUserTool`; blocked `.local`/`.internal`/dotless hostnames in `ImageUrlValidator`; unified `ProtocolMediaGuard` onto `ImageUrlValidator`; stripped sensitive headers on cross-origin redirects for caller-owned `OkHttpClient` instances; wired DNS-time SSRF validation into `OkHttpStreamableTransport`; expanded `SensitiveDataSanitizer` with `signature` keys, URL query secrets, and balanced JSON container redaction.
+- **Local durability & cascade deletes (`ja-store-local`)**: `LocalStorageBundle` cascades session delete/purge to blobs and tool outputs; added symmetric 50 MiB attachment limit, SHA-256 read verification, Windows racy-clean cache hardening, and recursive temp-file orphan cleanup.
+- **Core, AI, protocol, sandbox & observability fixes**: Fixed `PrepareToolsPhase` non-`ask_user` `InputSubmission` overlay + schema re-validation; enforced monotonic `leaseUntil` in `RunTransitionRules.evaluateRenew`; capped `ReadToolOutputTool` slices at 64 KiB UTF-8; avoided triple `split("\\R", -1)` in `OffloadingToolOutputProjector`; hashed `stableToolPrefixCount` & `forwardChildLiveEvents` in `RunFingerprints`; made `GoogleGeminiProvider.sanitizeSchema` context-aware with nullable union conversion; skipped bridge/synthetic methods in `ReflectiveToolRegistrar`; rejected `@JaParam(required=false)` on primitives; fixed `OpenAiCompletionsProvider` tool call `id` extraction; dispatched `turn.started`/`turn.end` and replayed `tool.execution_end` in `ja-protocol` stream sessions; wired `onTaint` into `DockerSandboxFiles`; offloaded blocking sandbox tool calls to virtual threads; cached `DistributionSummary` in `MicrometerAgentMetrics` and aligned `user_input`/`mixed` observation tags.
+
 ## [0.3.6] - 2026-12-30
 
 Adds the zero-framework `ja-protocol` multi-protocol adapter module (expanding the reactor to 19 Maven projects / 18 child modules and 70 signed Maven Central artifacts), adds Deferred Tool Search (`tool_search` / BM25), pluggable `WireEventTranslator` delivery, `TurnContext.latestUserText()` / `contributorTimeout`, 25 mirrored `Ja*Properties` classes across Spring Boot & Solon, and hardens JDBC storage, event delivery, Redis admission, and MCP tool annotations.

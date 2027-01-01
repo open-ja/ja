@@ -423,8 +423,13 @@ public final class RunTransitionRules {
                 || run.fence().isExpiredAt(now)) {
             return RenewResult.fenceLost();
         }
+        Instant requestedUntil = newLeaseUntil.truncatedTo(ChronoUnit.MILLIS);
+        Instant existingUntil = run.fence().leaseUntil();
+        Instant effectiveUntil = (existingUntil != null && existingUntil.isAfter(requestedUntil))
+                ? existingUntil
+                : requestedUntil;
         ExecutionFence renewed = new ExecutionFence(
-                run.fence().ownerId(), run.fence().generation(), newLeaseUntil.truncatedTo(ChronoUnit.MILLIS));
+                run.fence().ownerId(), run.fence().generation(), effectiveUntil);
         if (run.isCancelRequested()) {
             CancellationIntent intent = run.cancellation();
             if (intent == null) {

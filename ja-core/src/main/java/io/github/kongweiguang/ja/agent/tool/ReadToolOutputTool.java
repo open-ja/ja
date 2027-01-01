@@ -35,6 +35,8 @@ public final class ReadToolOutputTool implements AgentTool {
     public static final int DEFAULT_MAX_MATCHES = 50;
     /** Hard cap on matching lines returned per search call. */
     public static final int MAX_MATCHES_LIMIT = 200;
+    /** Hard UTF-8 byte cap per returned slice to prevent single huge lines flooding context (64 KiB). */
+    public static final int MAX_SLICE_BYTES = 64 * 1024;
 
     private static final ToolDefinition DEFINITION = new ToolDefinition(
             TOOL_NAME,
@@ -174,12 +176,14 @@ public final class ReadToolOutputTool implements AgentTool {
             return notFoundResult(outputId);
         }
         ToolOutputSlice slice = sliceOptional.get();
+        String rawBody = slice.content().isEmpty() ? "(no matching lines)" : slice.content();
+        BoundedText bounded = capUtf8Bytes(rawBody, MAX_SLICE_BYTES);
+        boolean truncated = slice.truncated() || bounded.truncated();
         String header = "[outputId=" + slice.outputId()
                 + ", mode=search, matches=" + slice.matchCount()
                 + ", totalLines=" + slice.totalLines()
                 + ", totalBytes=" + slice.totalBytes()
-                + ", truncated=" + slice.truncated() + "]";
-        String body = slice.content().isEmpty() ? "(no matching lines)" : slice.content();
+                + ", truncated=" + truncated + "]";
         Map<String, Object> details = JsonMaps.builder()
                 .put("outputId", slice.outputId())
                 .put("mode", "search")
@@ -188,10 +192,10 @@ public final class ReadToolOutputTool implements AgentTool {
                 .put("endLine", slice.endLine())
                 .put("totalLines", slice.totalLines())
                 .put("totalBytes", slice.totalBytes())
-                .put("truncated", slice.truncated())
+                .put("truncated", truncated)
                 .put("matchCount", slice.matchCount())
                 .build();
-        return ToolResult.of(List.of(TextContent.of(header + "\n" + body)), details, false);
+        return ToolResult.of(List.of(TextContent.of(header + "\n" + bounded.text())), details, false);
     }
 
     /** Runs a paged line read capped to {@link #MAX_LINES_LIMIT}. */
@@ -212,12 +216,14 @@ public final class ReadToolOutputTool implements AgentTool {
             return notFoundResult(outputId);
         }
         ToolOutputSlice slice = sliceOptional.get();
+        String rawBody = slice.endLine() == 0 ? "(empty range)" : slice.content();
+        BoundedText bounded = capUtf8Bytes(rawBody, MAX_SLICE_BYTES);
+        boolean truncated = slice.truncated() || bounded.truncated();
         String header = "[outputId=" + slice.outputId()
                 + ", lines=" + slice.startLine() + "-" + slice.endLine()
                 + ", totalLines=" + slice.totalLines()
                 + ", totalBytes=" + slice.totalBytes()
-                + ", truncated=" + slice.truncated() + "]";
-        String body = slice.endLine() == 0 ? "(empty range)" : slice.content();
+                + ", truncated=" + truncated + "]";
         Map<String, Object> details = JsonMaps.builder()
                 .put("outputId", slice.outputId())
                 .put("mode", "readLines")
@@ -225,13 +231,34 @@ public final class ReadToolOutputTool implements AgentTool {
                 .put("endLine", slice.endLine())
                 .put("totalLines", slice.totalLines())
                 .put("totalBytes", slice.totalBytes())
-                .put("truncated", slice.truncated())
+                .put("truncated", truncated)
                 .build();
-        return ToolResult.of(List.of(TextContent.of(header + "\n" + body)), details, false);
+        return ToolResult.of(List.of(TextContent.of(header + "\n" + bounded.text())), details, false);
     }
 
     /** Returns an opaque error so callers cannot distinguish missing vs. cross-tenant IDs. */
     private static ToolResult notFoundResult(String outputId) {
         return ToolResult.error("Tool output not found or inaccessible: " + outputId);
+    }
+
+    /** Caps returned text strictly at {@code maxBytes} UTF-8 without splitting a code point. */
+    private static BoundedText capUtf8Bytes(String text, int maxBytes) {
+        int bytes = 0;
+        int end = 0;
+        while (end < text.length()) {
+            int cp = text.codePointAt(end);
+            int w = cp <= 0x7f ? 1 : (cp <= 0x7ff ? 2 : (cp <= 0xffff ? 3 : 4));
+            if (bytes + w > maxBytes) {
+                return new BoundedText(
+                        text.substring(0, end) + "\n...(slice truncated at " + maxBytes + " UTF-8 bytes)",
+                        true);
+            }
+            bytes += w;
+            end += Character.charCount(cp);
+        }
+        return new BoundedText(text, false);
+    }
+
+    private record BoundedText(String text, boolean truncated) {
     }
 }

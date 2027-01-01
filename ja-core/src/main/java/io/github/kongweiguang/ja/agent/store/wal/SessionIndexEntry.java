@@ -22,17 +22,16 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * Compact immutable index projection enabling cross-session queries and summaries without
- * replaying every session's WAL.
+ * Compact immutable index projection enabling cross-session queries, direct header reads, and
+ * summaries without replaying every session's WAL.
  *
  * <p>Run counts and {@code estimatedCostByCurrency} track {@link StoredRun#effectiveState()} so
  * aggregating index entries matches {@link io.github.kongweiguang.ja.agent.store.AgentStore#summarizeRunStates()}.
+ * Embedding {@link SessionSnapshot} lets stores answer {@code find()} and {@code listSessions()}
+ * directly from the index with zero WAL replay.
  *
  * @author kongweiguang
- * @param key full tenant-scoped session identity
- * @param createdAt session creation timestamp
- * @param updatedAt last session mutation timestamp
- * @param archivedAt archive timestamp when archived, or {@code null} for active sessions
+ * @param snapshot full immutable session header snapshot
  * @param activeRuns count of runs whose effective state is non-terminal, non-blocked
  *     ({@code ACCEPTED}, {@code RUNNING}, {@code CANCEL_REQUESTED})
  * @param waitingRuns count of runs whose effective state is {@code SUSPENDED} or {@code PAUSED}
@@ -44,10 +43,7 @@ import java.util.TreeSet;
  * @param estimatedCostByCurrency immutable sorted map of uppercase currency code to summed cost
  */
 public record SessionIndexEntry(
-        SessionKey key,
-        Instant createdAt,
-        Instant updatedAt,
-        Instant archivedAt,
+        SessionSnapshot snapshot,
         int activeRuns,
         int waitingRuns,
         int unknownOutcomeRuns,
@@ -55,11 +51,9 @@ public record SessionIndexEntry(
         boolean hasOpenSuspension,
         Set<String> parentSessionIds,
         Map<String, BigDecimal> estimatedCostByCurrency) {
-    /** Validates non-null timestamps/counters and freezes collection fields defensively. */
+    /** Validates non-null snapshot/counters and freezes collection fields defensively. */
     public SessionIndexEntry {
-        key = Objects.requireNonNull(key, "key");
-        createdAt = Objects.requireNonNull(createdAt, "createdAt");
-        updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
+        snapshot = Objects.requireNonNull(snapshot, "snapshot");
         if (activeRuns < 0) {
             throw new IllegalArgumentException("activeRuns cannot be negative");
         }
@@ -99,6 +93,26 @@ public record SessionIndexEntry(
             }
             estimatedCostByCurrency = Collections.unmodifiableMap(normalized);
         }
+    }
+
+    /** Returns the full tenant-scoped session identity from {@link #snapshot()}. */
+    public SessionKey key() {
+        return snapshot.key();
+    }
+
+    /** Returns the session creation timestamp from {@link #snapshot()}. */
+    public Instant createdAt() {
+        return snapshot.createdAt();
+    }
+
+    /** Returns the last session mutation timestamp from {@link #snapshot()}. */
+    public Instant updatedAt() {
+        return snapshot.updatedAt();
+    }
+
+    /** Returns the archival timestamp from {@link #snapshot()}, or {@code null} while active. */
+    public Instant archivedAt() {
+        return snapshot.archivedAt();
     }
 
     /** Returns an immutable sorted copy of distinct parent session IDs referenced by this session. */
@@ -191,10 +205,7 @@ public record SessionIndexEntry(
         }
 
         return new SessionIndexEntry(
-                snapshot.key(),
-                snapshot.createdAt(),
-                snapshot.updatedAt(),
-                snapshot.archivedAt(),
+                snapshot,
                 active,
                 waiting,
                 unknown,

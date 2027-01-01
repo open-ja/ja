@@ -283,8 +283,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
                 Map<String, Object> function = ProviderRequestSupport.object(call, "function");
                 OpenAiProviderSupport.ToolAssembly assembly = toolsByProviderIndex.get(providerIndex);
                 if (assembly == null) {
-                    String id = function == null ? "" : Objects.toString(
-                            ProviderRequestSupport.string(call, "id"), "");
+                    String id = Objects.toString(ProviderRequestSupport.string(call, "id"), "");
                     String name = function == null
                             ? ""
                             : Objects.toString(ProviderRequestSupport.string(function, "name"), "");
@@ -293,7 +292,7 @@ public final class OpenAiCompletionsProvider extends AbstractStreamingProvider {
                     toolsByProviderIndex.put(providerIndex, assembly);
                     toolOrder.add(assembly);
                 }
-                // P1-05: Ignore blank identity placeholders and reject conflicting identities so
+                // Ignore blank identity placeholders and reject conflicting identities so
                 // empty gateway placeholders cannot erase an established id or name.
                 String id = ProviderRequestSupport.string(call, "id");
                 String name = function == null ? null : ProviderRequestSupport.string(function, "name");

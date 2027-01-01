@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.protocol.anthropic;
 import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.run.RunRequest;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -203,7 +202,7 @@ public final class AnthropicMessagesRequestConverter {
         }
         if ("url".equals(image.sourceType())) {
             URI uri = ProtocolMediaGuard.validateRemoteMediaUrl(image.url(), mediaPolicy);
-            return TextContent.of("[image_url] " + SensitiveDataSanitizer.sanitize(uri.toString()));
+            return ImageContent.url(uri.toString());
         }
         throw JaException.unsupportedMedia("Unsupported image source type: " + image.sourceType());
     }
@@ -238,9 +237,9 @@ public final class AnthropicMessagesRequestConverter {
             return new DocumentContent(base64, mimeType, fileName);
         }
         if ("url".equals(document.sourceType())) {
-            URI uri = ProtocolMediaGuard.validateRemoteMediaUrl(document.url(), mediaPolicy);
-            return TextContent.of(
-                    "[document_url] " + SensitiveDataSanitizer.sanitize(uri.toString()));
+            ProtocolMediaGuard.validateRemoteMediaUrl(document.url(), mediaPolicy);
+            throw JaException.unsupportedMedia(
+                    "Remote document URLs are not supported; supply inline base64 or text content");
         }
         throw JaException.unsupportedMedia(
                 "Unsupported document source type: " + document.sourceType());

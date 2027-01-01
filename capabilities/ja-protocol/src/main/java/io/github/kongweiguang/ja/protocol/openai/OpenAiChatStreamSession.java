@@ -83,12 +83,31 @@ final class OpenAiChatStreamSession extends AbstractProtocolStreamSession {
 
     @Override
     protected void handleToolExecutionEnd(AgentEvent.ToolExecutionEnd event, List<WireFrame> frames) {
-        if (!emitToolResultsAsText() || event.result().text().isEmpty()) {
+        if (!emitToolResultsAsText()) {
+            return;
+        }
+        String text = renderToolResultText(event.result());
+        if (text.isEmpty()) {
             return;
         }
         markContentEmitted();
         frames.add(deltaChunk(newDeltaBuilder()
-                .put("content", "\n[" + event.toolName() + "] " + event.result().text() + "\n").build()));
+                .put("content", "\n[" + event.toolName() + "] " + text + "\n").build()));
+    }
+
+    @Override
+    protected void handleReplayedToolExecutionEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        if (!emitToolResultsAsText()) {
+            return;
+        }
+        String text = renderReplayedToolText(JsonMaps.getObject(payload, "result"), true);
+        if (text.isEmpty()) {
+            return;
+        }
+        String toolName = JsonMaps.getString(payload, "toolName");
+        markContentEmitted();
+        frames.add(deltaChunk(newDeltaBuilder()
+                .put("content", "\n[" + (isBlank(toolName) ? "tool" : toolName) + "] " + text + "\n").build()));
     }
 
     @Override

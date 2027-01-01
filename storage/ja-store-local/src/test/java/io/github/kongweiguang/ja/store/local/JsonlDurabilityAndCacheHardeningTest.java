@@ -318,6 +318,34 @@ class JsonlDurabilityAndCacheHardeningTest {
         assertEquals("bravo-2", store.find(key).orElseThrow().title());
     }
 
+    /** Deleting or retention-purging a session cascades into blobs/ and tool-outputs/. */
+    @Test
+    void localStorageBundleCascadesDeleteAndPurgeToBlobsAndToolOutputs(@TempDir Path dir) {
+        try (LocalStorageBundle bundle = LocalStorageBundle.open(dir.resolve("bundle"), FIXED_CLOCK)) {
+            SessionKey key = new SessionKey("t1", "u1", "cascade-s1");
+            bundle.agentStore().create(key, "cascade", Map.of());
+            byte[] payload = "hello-blob".getBytes(StandardCharsets.UTF_8);
+            String sha = LocalPathHasher.sha256Hex(payload);
+            var ref = new io.github.kongweiguang.ja.agent.session.attachment.AttachmentRef(
+                    "att-1",
+                    io.github.kongweiguang.ja.ai.model.MediaModality.TEXT_DOCUMENT,
+                    "text/plain",
+                    "hello.txt",
+                    payload.length,
+                    sha);
+            String storageKey = bundle.attachmentBlobStore().put(key, ref, payload);
+            var outRef = bundle.toolOutputStore().save(key, "r1", "tc1", "big_tool", "line1\nline2");
+
+            assertTrue(bundle.attachmentBlobStore().get(key, storageKey).isPresent());
+            assertTrue(bundle.toolOutputStore().readLines(key, outRef.outputId(), 1, 10).isPresent());
+
+            bundle.agentStore().delete(key);
+
+            assertTrue(bundle.attachmentBlobStore().get(key, storageKey).isEmpty());
+            assertTrue(bundle.toolOutputStore().readLines(key, outRef.outputId(), 1, 10).isEmpty());
+        }
+    }
+
     private static Path sessionFileFor(Path root, SessionKey key) {
         String identity = key.tenantId() + "\u0000" + key.userId() + "\u0000" + key.sessionId();
         return root.resolve(LocalPathHasher.sha256Hex(identity) + ".jsonl");

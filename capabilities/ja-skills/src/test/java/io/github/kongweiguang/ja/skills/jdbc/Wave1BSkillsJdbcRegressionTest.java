@@ -22,15 +22,12 @@ import org.junit.jupiter.api.Test;
  */
 class Wave1BSkillsJdbcRegressionTest {
     @Test
-    void selectsCompatibleMysqlUpsertForPre8019AndMariaDb() {
-        String legacy = JdbcSkillWriter.nativeUpsertSql("MySQL", 8, 0, "8.0.18");
-        assertTrue(legacy.contains("VALUES(description)"), legacy);
+    void selectsModernMysql8UpsertAndPostgresConflictSql() {
+        String mysql = JdbcSkillWriter.nativeUpsertSql("MySQL");
+        assertTrue(mysql.contains("AS new_row"), mysql);
 
-        String maria = JdbcSkillWriter.nativeUpsertSql("MySQL", 10, 11, "10.11.6-MariaDB");
-        assertTrue(maria.contains("VALUES(description)"), maria);
-
-        String modern = JdbcSkillWriter.nativeUpsertSql("MySQL", 8, 0, "8.0.36");
-        assertTrue(modern.contains("AS new_row"), modern);
+        String pg = JdbcSkillWriter.nativeUpsertSql("PostgreSQL");
+        assertTrue(pg.contains("ON CONFLICT"), pg);
     }
 
     @Test

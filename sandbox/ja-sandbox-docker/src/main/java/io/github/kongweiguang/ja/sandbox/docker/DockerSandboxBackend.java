@@ -281,7 +281,6 @@ public final class DockerSandboxBackend implements SandboxBackend {
 
     private DockerSandboxSession openSession(SandboxState state) {
         String containerId = state.sandboxId();
-        DockerSandboxFiles files = new DockerSandboxFiles(containerId, options, cliRunner);
         DockerSandboxSession[] holder = new DockerSandboxSession[1];
         Runnable onTaint = () -> {
             DockerSandboxSession current = holder[0];
@@ -289,6 +288,7 @@ public final class DockerSandboxBackend implements SandboxBackend {
                 current.markTainted();
             }
         };
+        DockerSandboxFiles files = new DockerSandboxFiles(containerId, options, cliRunner, onTaint);
         DockerCommandExecutor commands = options.policy().allowCommands()
                 ? new DockerCommandExecutor(containerId, options, cliRunner, onTaint)
                 : null;

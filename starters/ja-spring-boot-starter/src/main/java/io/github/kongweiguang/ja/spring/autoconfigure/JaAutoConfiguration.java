@@ -355,7 +355,59 @@ public class JaAutoConfiguration {
     }
 
     /**
-     * Binds live MCP session and Docker sandbox container counts when those optional extension
+     * Drains in-flight agent runs before Spring destroys SSE bridges, stores, or DataSources.
+     */
+    @Bean
+    @ConditionalOnMissingBean(JaRuntimeDrainLifecycle.class)
+    public JaRuntimeDrainLifecycle jaRuntimeDrainLifecycle(AgentRuntime runtime) {
+        return new JaRuntimeDrainLifecycle(runtime, java.time.Duration.ofSeconds(10L));
+    }
+
+    /**
+     * High-phase {@link org.springframework.context.SmartLifecycle} calling
+     * {@link AgentRuntime#drain(java.time.Duration)} before downstream bean destruction.
+     */
+    public static final class JaRuntimeDrainLifecycle
+            implements org.springframework.context.SmartLifecycle {
+        private final AgentRuntime runtime;
+        private final java.time.Duration drainTimeout;
+        private final java.util.concurrent.atomic.AtomicBoolean running =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        public JaRuntimeDrainLifecycle(AgentRuntime runtime, java.time.Duration drainTimeout) {
+            this.runtime = runtime;
+            this.drainTimeout = drainTimeout;
+        }
+
+        @Override
+        public void start() {
+            running.set(true);
+        }
+
+        @Override
+        public void stop() {
+            if (running.compareAndSet(true, false)) {
+                try {
+                    runtime.drain(drainTimeout);
+                } catch (RuntimeException error) {
+                    LOGGER.warn("Failed to drain Ja AgentRuntime during Spring shutdown", error);
+                }
+            }
+        }
+
+        @Override
+        public boolean isRunning() {
+            return running.get();
+        }
+
+        @Override
+        public int getPhase() {
+            return Integer.MAX_VALUE - 100;
+        }
+    }
+
+    /**
+     * Binds live MCP session, SSE subscription, and sandbox container counts when those optional
      * modules are present on the classpath and registered as Spring beans.
      */
     private static void bindOptionalResourceGauges(
@@ -372,9 +424,38 @@ public class JaAutoConfiguration {
         bindOptionalBeanGauge(
                 context,
                 loader,
-                JaRuntimeWiringSupport.DOCKER_SANDBOX_PROVIDER_CLASS,
-                "activeContainerCount",
-                metrics::bindActiveSandboxContainers);
+                JaRuntimeWiringSupport.SPRING_SSE_BRIDGE_CLASS,
+                "activeConnectionCount",
+                metrics::bindActiveSseSubscriptions);
+        bindOptionalSandboxGauge(context, loader, metrics);
+    }
+
+    /** Combines live counts from Docker and managed (e.g. K8s) sandbox providers into one gauge. */
+    private static void bindOptionalSandboxGauge(
+            ConfigurableApplicationContext context,
+            ClassLoader loader,
+            OperationalMetrics metrics) {
+        if (ClassUtils.isPresent(JaRuntimeWiringSupport.DOCKER_SANDBOX_PROVIDER_CLASS, loader)) {
+            bindOptionalBeanGauge(
+                    context,
+                    loader,
+                    JaRuntimeWiringSupport.DOCKER_SANDBOX_PROVIDER_CLASS,
+                    "activeContainerCount",
+                    metrics::bindActiveSandboxContainers);
+        }
+        if (ClassUtils.isPresent(JaRuntimeWiringSupport.MANAGED_SANDBOX_PROVIDER_CLASS, loader)) {
+            try {
+                Class<?> managedType = ClassUtils.forName(
+                        JaRuntimeWiringSupport.MANAGED_SANDBOX_PROVIDER_CLASS, loader);
+                Collection<?> managedBeans = context.getBeansOfType(managedType).values();
+                if (!managedBeans.isEmpty()) {
+                    JaRuntimeWiringSupport.bindResourceGauge(
+                            managedBeans, "activeSandboxCount", metrics::bindActiveSandboxContainers);
+                }
+            } catch (ClassNotFoundException | LinkageError | RuntimeException failure) {
+                LOGGER.debug("Skipping optional managed sandbox gauge discovery", failure);
+            }
+        }
     }
 
     /** Loads an optional bean class without hard linkage and binds its zero-arg count method. */

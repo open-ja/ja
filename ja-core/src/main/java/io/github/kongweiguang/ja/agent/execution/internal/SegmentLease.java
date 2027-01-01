@@ -51,6 +51,8 @@ public final class SegmentLease implements AutoCloseable {
     private final OperationalMetrics operationalMetrics;
     private final ScheduledExecutorService scheduler;
     private final boolean ownsScheduler;
+    private final java.util.concurrent.locks.ReentrantLock renewLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final AtomicReference<ScheduledFuture<?>> heartbeatFuture = new AtomicReference<>();
     private final AtomicReference<ExecutionFence> currentFence;
     private final AtomicReference<CancellationIntent> cancellationIntent = new AtomicReference<>();
@@ -239,10 +241,14 @@ public final class SegmentLease implements AutoCloseable {
         if (closed.get() || fenceLost.get()) {
             return false;
         }
-        ExecutionFence fence = currentFence.get();
-        Instant now = clock.instant();
-        Instant newLeaseUntil = now.plus(leaseDuration);
+        renewLock.lock();
         try {
+            if (closed.get() || fenceLost.get()) {
+                return false;
+            }
+            ExecutionFence fence = currentFence.get();
+            Instant now = clock.instant();
+            Instant newLeaseUntil = now.plus(leaseDuration);
             RenewResult result = store.renew(runKey, fence, newLeaseUntil);
             if (result == null) {
                 recordRenewFailureQuietly();
@@ -288,10 +294,13 @@ public final class SegmentLease implements AutoCloseable {
                     "Lease renewal error for run {}: {}",
                     runKey.runId(),
                     safeMessage(error));
-            if (fence.isExpiredAt(clock.instant())) {
+            ExecutionFence fence = currentFence.get();
+            if (fence != null && fence.isExpiredAt(clock.instant())) {
                 markFenceLost("Lease expired during renewal failure for run " + runKey.runId());
             }
             return false;
+        } finally {
+            renewLock.unlock();
         }
     }
 

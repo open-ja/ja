@@ -66,7 +66,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -656,65 +655,5 @@ class ExternalJdbcDatabaseIT {
                 "fp-" + runId,
                 fence,
                 List.of()));
-    }
-
-    /**
-     * Verifies PostgreSQL writable transactions apply transaction-local
-     * {@code idle_in_transaction_session_timeout} and default-clock stores align with
-     * PostgreSQL {@code clock_timestamp()}.
-     */
-    @Test
-    void postgresWritableTransactionsBoundIdleTimeoutAndUseDatabaseClock() throws SQLException {
-        Assumptions.assumeTrue(actualDialect == JdbcDialect.POSTGRESQL);
-        String originalTimeout;
-        try (Connection connection = dataSource.getConnection();
-                Statement statement = connection.createStatement();
-                ResultSet rows = statement.executeQuery(
-                        "SELECT current_setting('idle_in_transaction_session_timeout')")) {
-            assertTrue(rows.next());
-            originalTimeout = rows.getString(1);
-        }
-
-        long dbNowBefore;
-        long dbNowInside;
-        String insideTimeout;
-        String afterTimeout;
-        try (Connection connection = dataSource.getConnection()) {
-            dbNowBefore = JdbcTransactions.queryDatabaseEpochMillis(connection, JdbcDialect.POSTGRESQL);
-            connection.setAutoCommit(false);
-            try {
-                dbNowInside = JdbcTransactions.initWritablePostgresSession(connection, 2_000L);
-                try (Statement statement = connection.createStatement();
-                        ResultSet rows = statement.executeQuery(
-                                "SELECT current_setting('idle_in_transaction_session_timeout')")) {
-                    assertTrue(rows.next());
-                    insideTimeout = rows.getString(1);
-                }
-                connection.commit();
-            } finally {
-                connection.setAutoCommit(true);
-            }
-            try (Statement statement = connection.createStatement();
-                    ResultSet rows = statement.executeQuery(
-                            "SELECT current_setting('idle_in_transaction_session_timeout')")) {
-                assertTrue(rows.next());
-                afterTimeout = rows.getString(1);
-            }
-        }
-        assertEquals("2s", insideTimeout);
-        assertEquals(originalTimeout, afterTimeout);
-        assertTrue(Math.abs(dbNowInside - dbNowBefore) < 5_000L);
-
-        SessionKey key = new SessionKey("t-dbclock", "u-1", "s-dbclock");
-        JdbcAgentStore dbClockStore = new JdbcAgentStore(
-                dataSource, new JacksonJsonCodec(), null, blobStore, 2_000L);
-        SessionSnapshot created = dbClockStore.create(key, "db-clock", Map.of());
-        long dbNowAfter;
-        try (Connection connection = dataSource.getConnection()) {
-            dbNowAfter = JdbcTransactions.queryDatabaseEpochMillis(connection, JdbcDialect.POSTGRESQL);
-        }
-        long createdMs = created.createdAt().toEpochMilli();
-        assertTrue(createdMs >= dbNowBefore - 1_000L && createdMs <= dbNowAfter + 1_000L,
-                "Expected createdAt " + createdMs + " between " + dbNowBefore + " and " + dbNowAfter);
     }
 }

@@ -68,15 +68,18 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
     private static final String SELECT_INDEX_NEXT_SEQ =
             "SELECT next_seq FROM ja_session_index "
                     + "WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
+    private static final String INDEX_COLUMNS =
+            "tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, title, "
+                    + "metadata_json, created_at, updated_at, archived_at, "
+                    + "active_runs, waiting_runs, unknown_outcome_runs, has_pending_work, "
+                    + "has_open_suspension, parent_session_ids_json, cost_json";
     private static final String INSERT_INDEX =
-            "INSERT INTO ja_session_index ("
-                    + "tenant_id, user_id, session_id, title, created_at, updated_at, archived_at, "
-                    + "active_runs, waiting_runs, unknown_outcome_runs, has_pending_work, has_open_suspension, "
-                    + "parent_session_ids_json, cost_json, next_seq"
-                    + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            "INSERT INTO ja_session_index (" + INDEX_COLUMNS + ", next_seq) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     private static final String UPDATE_INDEX =
             "UPDATE ja_session_index SET "
-                    + "title = ?, updated_at = ?, archived_at = ?, "
+                    + "version = ?, tip_entry_id = ?, active_run_id = ?, title = ?, "
+                    + "metadata_json = ?, updated_at = ?, archived_at = ?, "
                     + "active_runs = ?, waiting_runs = ?, unknown_outcome_runs = ?, "
                     + "has_pending_work = ?, has_open_suspension = ?, "
                     + "parent_session_ids_json = ?, cost_json = ?, next_seq = ? "
@@ -84,10 +87,31 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
     private static final String DELETE_INDEX =
             "DELETE FROM ja_session_index WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
     private static final String SELECT_ALL_INDEX =
-            "SELECT tenant_id, user_id, session_id, created_at, updated_at, archived_at, "
-                    + "active_runs, waiting_runs, unknown_outcome_runs, has_pending_work, "
-                    + "has_open_suspension, parent_session_ids_json, cost_json "
-                    + "FROM ja_session_index";
+            "SELECT " + INDEX_COLUMNS + " FROM ja_session_index";
+    private static final String SELECT_SNAPSHOT_BY_KEY =
+            "SELECT tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, title, "
+                    + "metadata_json, created_at, updated_at, archived_at "
+                    + "FROM ja_session_index WHERE tenant_id = ? AND user_id = ? AND session_id = ?";
+    private static final String SELECT_SNAPSHOTS_PARTITION =
+            "SELECT tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, title, "
+                    + "metadata_json, created_at, updated_at, archived_at "
+                    + "FROM ja_session_index WHERE tenant_id = ? AND user_id = ? "
+                    + "ORDER BY updated_at DESC, session_id ASC LIMIT ? OFFSET ?";
+    private static final String SELECT_SNAPSHOTS_ALL =
+            "SELECT tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, title, "
+                    + "metadata_json, created_at, updated_at, archived_at "
+                    + "FROM ja_session_index "
+                    + "ORDER BY updated_at DESC, tenant_id ASC, user_id ASC, session_id ASC LIMIT ? OFFSET ?";
+    private static final String SELECT_PENDING_INDEX =
+            SELECT_ALL_INDEX + " WHERE has_pending_work <> 0";
+    private static final String SELECT_OPEN_SUSPENSION_INDEX =
+            SELECT_ALL_INDEX + " WHERE has_open_suspension <> 0";
+    private static final String SELECT_ARCHIVED_BEFORE_INDEX =
+            SELECT_ALL_INDEX + " WHERE archived_at IS NOT NULL AND archived_at < ? "
+                    + "ORDER BY archived_at ASC, tenant_id ASC, user_id ASC, session_id ASC";
+    private static final String SELECT_CHILD_CANDIDATE_INDEX =
+            SELECT_ALL_INDEX + " WHERE tenant_id = ? AND user_id = ? "
+                    + "AND parent_session_ids_json <> '[]'";
     private static final String SELECT_SUMMARY_COUNTS =
             "SELECT COALESCE(SUM(active_runs), 0), COALESCE(SUM(waiting_runs), 0), "
                     + "COALESCE(SUM(unknown_outcome_runs), 0) FROM ja_session_index";
@@ -176,7 +200,21 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
     public <T> T withSessionLock(SessionKey key, Function<SessionHandle, T> action) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(action, "action");
-        return inWritableTx("session lock", tx -> action.apply(new SqlSessionHandle(tx, key, true)));
+        return inWritableTx("session lock", tx -> action.apply(new SqlSessionHandle(tx, key, true, false)));
+    }
+
+    @Override
+    public <T> Optional<T> tryWithSessionLock(SessionKey key, Function<SessionHandle, T> action) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(action, "action");
+        return inWritableTx("try session lock", tx -> {
+            SqlSessionHandle handle = new SqlSessionHandle(
+                    tx, key, true, tx.dialect.supportsSkipLocked());
+            if (!handle.tryEnsureLocked()) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(action.apply(handle));
+        });
     }
 
     @Override
@@ -301,6 +339,84 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
     }
 
     @Override
+    public Optional<io.github.kongweiguang.ja.agent.session.SessionSnapshot> findSessionSnapshot(
+            SessionKey key) {
+        Objects.requireNonNull(key, "key");
+        return withReadableConnection("find session snapshot", connection ->
+                JdbcValues.queryOne(
+                        connection,
+                        SELECT_SNAPSHOT_BY_KEY,
+                        s -> JdbcValues.bindSessionKey(s, 1, key),
+                        this::readSnapshot));
+    }
+
+    @Override
+    public List<io.github.kongweiguang.ja.agent.session.SessionSnapshot> listSessionSnapshots(
+            String tenantId, String userId, int limit, int offset) {
+        return withReadableConnection("list session snapshots", connection ->
+                JdbcValues.queryList(
+                        connection,
+                        SELECT_SNAPSHOTS_PARTITION,
+                        s -> {
+                            s.setString(1, tenantId);
+                            s.setString(2, userId);
+                            s.setInt(3, limit);
+                            s.setInt(4, offset);
+                        },
+                        this::readSnapshot));
+    }
+
+    @Override
+    public List<io.github.kongweiguang.ja.agent.session.SessionSnapshot> listAllSessionSnapshots(
+            int limit, int offset) {
+        return withReadableConnection("list all session snapshots", connection ->
+                JdbcValues.queryList(
+                        connection,
+                        SELECT_SNAPSHOTS_ALL,
+                        s -> {
+                            s.setInt(1, limit);
+                            s.setInt(2, offset);
+                        },
+                        this::readSnapshot));
+    }
+
+    @Override
+    public List<SessionIndexEntry> listPendingWorkSessionIndex() {
+        return withReadableConnection("list pending work index", connection ->
+                JdbcValues.queryList(connection, SELECT_PENDING_INDEX, this::readIndexEntry));
+    }
+
+    @Override
+    public List<SessionIndexEntry> listOpenSuspensionSessionIndex() {
+        return withReadableConnection("list open suspension index", connection ->
+                JdbcValues.queryList(connection, SELECT_OPEN_SUSPENSION_INDEX, this::readIndexEntry));
+    }
+
+    @Override
+    public List<SessionIndexEntry> listArchivedSessionIndexBefore(Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        return withReadableConnection("list archived index", connection ->
+                JdbcValues.queryList(
+                        connection,
+                        SELECT_ARCHIVED_BEFORE_INDEX,
+                        s -> s.setLong(1, cutoff.toEpochMilli()),
+                        this::readIndexEntry));
+    }
+
+    @Override
+    public List<SessionIndexEntry> listChildCandidateSessionIndex(String tenantId, String userId) {
+        return withReadableConnection("list child candidate index", connection ->
+                JdbcValues.queryList(
+                        connection,
+                        SELECT_CHILD_CANDIDATE_INDEX,
+                        s -> {
+                            s.setString(1, tenantId);
+                            s.setString(2, userId);
+                        },
+                        this::readIndexEntry));
+    }
+
+    @Override
     public Optional<RunStateSummary> fastRunStateSummary() {
         TxContext current = ACTIVE_TX.get();
         if (current != null) {
@@ -385,12 +501,23 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
         return JdbcTransactions.read(dataSource, action, work);
     }
 
-    private SessionIndexEntry readIndexEntry(ResultSet rows) throws SQLException {
-        return new SessionIndexEntry(
+    private io.github.kongweiguang.ja.agent.session.SessionSnapshot readSnapshot(ResultSet rows)
+            throws SQLException {
+        return new io.github.kongweiguang.ja.agent.session.SessionSnapshot(
                 JdbcValues.readSessionKey(rows),
+                rows.getLong("version"),
+                rows.getString("tip_entry_id"),
+                rows.getString("active_run_id"),
+                rows.getString("title"),
+                decodeMetadataMap(JdbcValues.readLargeText(rows, "metadata_json")),
                 JdbcValues.getInstantMs(rows, "created_at"),
                 JdbcValues.getInstantMs(rows, "updated_at"),
-                JdbcValues.getNullableInstantMs(rows, "archived_at"),
+                JdbcValues.getNullableInstantMs(rows, "archived_at"));
+    }
+
+    private SessionIndexEntry readIndexEntry(ResultSet rows) throws SQLException {
+        return new SessionIndexEntry(
+                readSnapshot(rows),
                 rows.getInt("active_runs"),
                 rows.getInt("waiting_runs"),
                 rows.getInt("unknown_outcome_runs"),
@@ -398,6 +525,30 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
                 rows.getInt("has_open_suspension") != 0,
                 decodeParentIds(JdbcValues.readLargeText(rows, "parent_session_ids_json")),
                 decodeCostMap(JdbcValues.readLargeText(rows, "cost_json")));
+    }
+
+    private String encodeMetadataMap(Map<String, String> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return "{}";
+        }
+        return jsonCodec.toJson(metadata);
+    }
+
+    private Map<String, String> decodeMetadataMap(String json) {
+        if (json == null || json.isBlank() || "{}".equals(json)) {
+            return Map.of();
+        }
+        Map<String, Object> object = jsonCodec.parseObject(json);
+        if (object.isEmpty()) {
+            return Map.of();
+        }
+        LinkedHashMap<String, String> result = LinkedHashMap.newLinkedHashMap(object.size());
+        for (Map.Entry<String, Object> entry : object.entrySet()) {
+            if (entry.getValue() instanceof String s) {
+                result.put(entry.getKey(), s);
+            }
+        }
+        return result;
     }
 
     private String encodeParentIds(Set<String> parentIds) {
@@ -596,10 +747,39 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
     private void insertIndexRow(
             Connection connection, SessionState state, long nextSeq) throws SQLException {
         SessionIndexEntry entry = SessionIndexEntry.fromState(state);
+        var snapshot = entry.snapshot();
         try (PreparedStatement statement = connection.prepareStatement(INSERT_INDEX)) {
             JdbcValues.bindSessionKey(statement, 1, entry.key());
-            JdbcValues.setNullableString(statement, 4, state.snapshot().title());
-            statement.setLong(5, entry.createdAt().toEpochMilli());
+            statement.setLong(4, snapshot.version());
+            JdbcValues.setNullableString(statement, 5, snapshot.tipEntryId());
+            JdbcValues.setNullableString(statement, 6, snapshot.activeRunId());
+            JdbcValues.setNullableString(statement, 7, snapshot.title());
+            statement.setString(8, encodeMetadataMap(snapshot.metadata()));
+            statement.setLong(9, entry.createdAt().toEpochMilli());
+            statement.setLong(10, entry.updatedAt().toEpochMilli());
+            JdbcValues.setNullableInstantMs(statement, 11, entry.archivedAt());
+            statement.setInt(12, entry.activeRuns());
+            statement.setInt(13, entry.waitingRuns());
+            statement.setInt(14, entry.unknownOutcomeRuns());
+            statement.setInt(15, entry.hasPendingWork() ? 1 : 0);
+            statement.setInt(16, entry.hasOpenSuspension() ? 1 : 0);
+            statement.setString(17, encodeParentIds(entry.parentSessionIds()));
+            statement.setString(18, encodeCostMap(entry.estimatedCostByCurrency()));
+            statement.setLong(19, nextSeq);
+            statement.executeUpdate();
+        }
+    }
+
+    private void updateIndexRow(
+            Connection connection, SessionState state, long nextSeq) throws SQLException {
+        SessionIndexEntry entry = SessionIndexEntry.fromState(state);
+        var snapshot = entry.snapshot();
+        try (PreparedStatement statement = connection.prepareStatement(UPDATE_INDEX)) {
+            statement.setLong(1, snapshot.version());
+            JdbcValues.setNullableString(statement, 2, snapshot.tipEntryId());
+            JdbcValues.setNullableString(statement, 3, snapshot.activeRunId());
+            JdbcValues.setNullableString(statement, 4, snapshot.title());
+            statement.setString(5, encodeMetadataMap(snapshot.metadata()));
             statement.setLong(6, entry.updatedAt().toEpochMilli());
             JdbcValues.setNullableInstantMs(statement, 7, entry.archivedAt());
             statement.setInt(8, entry.activeRuns());
@@ -610,26 +790,7 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
             statement.setString(13, encodeParentIds(entry.parentSessionIds()));
             statement.setString(14, encodeCostMap(entry.estimatedCostByCurrency()));
             statement.setLong(15, nextSeq);
-            statement.executeUpdate();
-        }
-    }
-
-    private void updateIndexRow(
-            Connection connection, SessionState state, long nextSeq) throws SQLException {
-        SessionIndexEntry entry = SessionIndexEntry.fromState(state);
-        try (PreparedStatement statement = connection.prepareStatement(UPDATE_INDEX)) {
-            JdbcValues.setNullableString(statement, 1, state.snapshot().title());
-            statement.setLong(2, entry.updatedAt().toEpochMilli());
-            JdbcValues.setNullableInstantMs(statement, 3, entry.archivedAt());
-            statement.setInt(4, entry.activeRuns());
-            statement.setInt(5, entry.waitingRuns());
-            statement.setInt(6, entry.unknownOutcomeRuns());
-            statement.setInt(7, entry.hasPendingWork() ? 1 : 0);
-            statement.setInt(8, entry.hasOpenSuspension() ? 1 : 0);
-            statement.setString(9, encodeParentIds(entry.parentSessionIds()));
-            statement.setString(10, encodeCostMap(entry.estimatedCostByCurrency()));
-            statement.setLong(11, nextSeq);
-            JdbcValues.bindSessionKey(statement, 12, entry.key());
+            JdbcValues.bindSessionKey(statement, 16, entry.key());
             if (statement.executeUpdate() != 1) {
                 throw new IllegalStateException("Missing ja_session_index row for " + entry.key().sessionId());
             }
@@ -658,13 +819,20 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
         private final TxContext tx;
         private final SessionKey key;
         private final boolean lockForUpdate;
+        private final boolean skipLocked;
         private boolean probed;
         private Long nextSeq;
 
         private SqlSessionHandle(TxContext tx, SessionKey key, boolean lockForUpdate) {
+            this(tx, key, lockForUpdate, false);
+        }
+
+        private SqlSessionHandle(
+                TxContext tx, SessionKey key, boolean lockForUpdate, boolean skipLocked) {
             this.tx = tx;
             this.key = key;
             this.lockForUpdate = lockForUpdate && tx.writable;
+            this.skipLocked = skipLocked && this.lockForUpdate;
         }
 
         private void ensureLocked() {
@@ -683,6 +851,37 @@ final class JdbcSessionWalRepository implements SessionWalRepository {
             } catch (SQLException error) {
                 throw JdbcTransactions.storage("lock session index", error);
             }
+        }
+
+        private boolean tryEnsureLocked() {
+            if (probed) {
+                return nextSeq != null;
+            }
+            if (!skipLocked) {
+                ensureLocked();
+                return nextSeq != null;
+            }
+            String sql = lockIndexSql(true, true);
+            try {
+                Optional<Long> locked = JdbcValues.queryOne(
+                        tx.connection,
+                        sql,
+                        s -> JdbcValues.bindSessionKey(s, 1, key),
+                        rows -> rows.getLong("next_seq"));
+                if (locked.isEmpty()) {
+                    return false;
+                }
+                nextSeq = locked.get();
+                probed = true;
+                return true;
+            } catch (SQLException error) {
+                throw JdbcTransactions.storage("skip-lock session index", error);
+            }
+        }
+
+        @Override
+        public long persistedWalLineCount() {
+            return nextSeq == null ? 0L : nextSeq;
         }
 
         private void copyLockFrom(SqlSessionHandle other) {

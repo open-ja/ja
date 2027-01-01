@@ -211,7 +211,11 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
         Map<String, Object> payload = event.payload();
         switch (event.eventType()) {
             case "run.started" -> ensureStarted(frames);
-            case "turn.started", "model.call_started" -> {
+            case "turn.started" -> {
+                extractModelFromPayload(JsonMaps.getObject(payload, "model"));
+                handleReplayedTurnStarted(payload, frames);
+            }
+            case "model.call_started" -> {
                 extractModelFromPayload(JsonMaps.getObject(payload, "model"));
                 handleReplayedTurnOrCallStarted(frames);
             }
@@ -231,6 +235,7 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
                 }
             }
             case "tool.execution_end" -> handleReplayedToolExecutionEnd(payload, frames);
+            case "turn.end" -> handleReplayedTurnEnd(payload, frames);
             case "suspension.opened" -> ProtocolJournalSupport
                     .hydrateMatchingOpenSuspension(event, historyLookup)
                     .ifPresent(batch -> recordSuspensionOpened(batch, frames));
@@ -294,6 +299,14 @@ public abstract class AbstractProtocolStreamSession implements WireTranslationSe
 
     protected void handleReplayedTurnOrCallStarted(List<WireFrame> frames) {
         resetTurnState(true);
+    }
+
+    protected void handleReplayedTurnStarted(Map<String, Object> payload, List<WireFrame> frames) {
+        handleReplayedTurnOrCallStarted(frames);
+    }
+
+    protected void handleReplayedTurnEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        // Ignored by default.
     }
 
     protected void handleModelCallEnded(AgentEvent.ModelCallEnded event, List<WireFrame> frames) {

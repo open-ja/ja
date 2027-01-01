@@ -3,10 +3,7 @@ package io.github.kongweiguang.ja.spring.actuator;
 
 import io.github.kongweiguang.ja.agent.AgentRuntime;
 import io.github.kongweiguang.ja.agent.run.RuntimeState;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import io.github.kongweiguang.ja.starter.common.autoconfigure.JaHealthProbe;
 import java.util.Objects;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -24,11 +21,6 @@ import org.springframework.boot.actuate.health.HealthIndicator;
  * @author kongweiguang
  */
 public class JaHealthIndicator implements HealthIndicator {
-    private static final int VALIDATION_TIMEOUT_SECONDS = 2;
-    private static final int EXPECTED_SCHEMA_VERSION = 2;
-    private static final String SCHEMA_VERSION_QUERY =
-            "SELECT schema_version FROM ja_schema_meta";
-
     private final Supplier<AgentRuntime> runtimeSupplier;
     private final String storeType;
     private final boolean autoRecovery;
@@ -108,44 +100,26 @@ public class JaHealthIndicator implements HealthIndicator {
         return builder.build();
     }
 
-    /** Checks database reachability and {@code ja_schema_meta} schema version with minimal overhead. */
+    /** Checks database reachability and {@code ja_schema_meta} schema version without leaking SQL errors. */
     private void probeJdbc(Health.Builder builder, RuntimeState state) {
-        try (Connection connection = dataSource.getConnection()) {
-            if (!connection.isValid(VALIDATION_TIMEOUT_SECONDS)) {
-                builder.down()
-                        .withDetail("store", "DOWN")
-                        .withDetail("schema", "UNKNOWN");
-                return;
+        JaHealthProbe.ProbeResult result = JaHealthProbe.probeJdbc(dataSource);
+        builder.withDetail("store", result.store())
+                .withDetail("schema", result.schema());
+        if (result.schemaVersion() != null) {
+            builder.withDetail("schemaVersion", result.schemaVersion());
+        }
+        if (!result.isHealthy()) {
+            builder.down();
+            if (result.sqlState() != null) {
+                builder.withDetail("sqlState", result.sqlState());
             }
-            builder.withDetail("store", "UP");
-            try (PreparedStatement statement = connection.prepareStatement(SCHEMA_VERSION_QUERY);
-                    ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    builder.down()
-                            .withDetail("schema", "MISSING");
-                    return;
-                }
-                int version = rows.getInt(1);
-                if (rows.next()) {
-                    builder.down()
-                            .withDetail("schema", "MISMATCH");
-                    return;
-                }
-                builder.withDetail("schemaVersion", version);
-                if (version != EXPECTED_SCHEMA_VERSION) {
-                    builder.down()
-                            .withDetail("schema", "MISMATCH");
-                    return;
-                }
-                builder.withDetail("schema", "OK");
-                if (state != null && state != RuntimeState.RUNNING) {
-                    builder.outOfService();
-                }
+            if (result.errorCode() != null) {
+                builder.withDetail("errorCode", result.errorCode());
             }
-        } catch (SQLException error) {
-            builder.down(error)
-                    .withDetail("store", "DOWN")
-                    .withDetail("schema", "UNKNOWN");
+            return;
+        }
+        if (state != null && state != RuntimeState.RUNNING) {
+            builder.outOfService();
         }
     }
 }

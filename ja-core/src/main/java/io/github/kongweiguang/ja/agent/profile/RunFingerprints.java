@@ -31,7 +31,6 @@ import io.github.kongweiguang.ja.ai.model.TextContent;
 import io.github.kongweiguang.ja.ai.model.ThinkingContent;
 import io.github.kongweiguang.ja.ai.model.ToolCall;
 import io.github.kongweiguang.ja.ai.model.UserMessage;
-import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -510,11 +509,7 @@ public final class RunFingerprints {
             return;
         }
         if (value instanceof Number number) {
-            BigDecimal decimal = JsonMaps.toBigDecimal(number);
-            String canonical = decimal.compareTo(BigDecimal.ZERO) == 0
-                    ? "0"
-                    : decimal.stripTrailingZeros().toPlainString();
-            writeString(digest, label + ".n", canonical);
+            writeString(digest, label + ".n", JsonMaps.canonicalNumber(number).toPlainString());
             return;
         }
         if (value instanceof Map<?, ?> map) {
@@ -584,6 +579,7 @@ public final class RunFingerprints {
         writeBoolean(digest, label + ".cacheTools", policy.cacheTools());
         writeBoolean(
                 digest, label + ".cacheHistoryBreakpoint", policy.cacheHistoryBreakpoint());
+        writeInt(digest, label + ".stableToolPrefixCount", policy.stableToolPrefixCount());
     }
 
     private static void writeSubRunPolicy(
@@ -592,6 +588,7 @@ public final class RunFingerprints {
         writeInt(digest, label + ".maxConcurrentChildren", policy.maxConcurrentChildren());
         writeBoolean(digest, label + ".inheritAttachments", policy.inheritAttachments());
         writeSortedStrings(digest, label + ".allowedTools", policy.allowedTools());
+        writeBoolean(digest, label + ".forwardChildLiveEvents", policy.forwardChildLiveEvents());
     }
 
     private static void writePromptSections(
@@ -685,7 +682,7 @@ public final class RunFingerprints {
             return;
         }
         writePresent(digest, label);
-        writeString(digest, label + ".amount", money.amount().stripTrailingZeros().toPlainString());
+        writeString(digest, label + ".amount", JsonMaps.canonicalNumber(money.amount()).toPlainString());
         writeString(digest, label + ".currency", money.currency());
     }
 

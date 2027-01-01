@@ -542,4 +542,38 @@ class OkHttpTransportTest {
             callerClient.connectionPool().evictAll();
         }
     }
+
+    /** Verifies cross-origin redirects strip sensitive auth headers even when caller follows redirects. */
+    @Test
+    void stripsSensitiveHeadersOnCrossOriginRedirect() throws Exception {
+        try (MockWebServer targetServer = new MockWebServer()) {
+            targetServer.enqueue(new MockResponse().setResponseCode(200).setBody("ok"));
+            targetServer.start();
+            server.enqueue(new MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", targetServer.url("/dest").toString()));
+
+            OkHttpClient callerClient = new OkHttpClient.Builder().followRedirects(true).build();
+            try (OkHttpTransport wrapper = new OkHttpTransport(callerClient)) {
+                var response = wrapper.execute(
+                        new HttpRequestSpec(
+                                URI.create(server.url("/start").toString()),
+                                "GET",
+                                Map.of(
+                                        "x-api-key", "sk-secret",
+                                        "x-goog-api-key", "g-secret",
+                                        "X-Custom-Trace", "trace-1"),
+                                null),
+                        CancellationToken.none());
+                assertEquals(200, response.statusCode());
+                RecordedRequest targetReq = targetServer.takeRequest();
+                assertNull(targetReq.getHeader("x-api-key"));
+                assertNull(targetReq.getHeader("x-goog-api-key"));
+                assertEquals("trace-1", targetReq.getHeader("X-Custom-Trace"));
+            } finally {
+                callerClient.dispatcher().executorService().shutdown();
+                callerClient.connectionPool().evictAll();
+            }
+        }
+    }
 }

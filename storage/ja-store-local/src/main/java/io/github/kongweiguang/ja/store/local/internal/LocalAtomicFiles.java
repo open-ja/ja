@@ -220,6 +220,24 @@ public final class LocalAtomicFiles {
         }
     }
 
+    /** Recursively removes regular files under {@code directory} matching {@code nameMatcher}. */
+    public static void cleanupMatchingFilesRecursively(
+            Path directory, Predicate<String> nameMatcher, String description) {
+        if (directory == null || !Files.isDirectory(directory)) {
+            return;
+        }
+        try (Stream<Path> files = Files.walk(directory)) {
+            files.filter(Files::isRegularFile)
+                    .filter(path -> {
+                        Path fileName = path.getFileName();
+                        return fileName != null && nameMatcher.test(fileName.toString());
+                    })
+                    .forEach(path -> deleteQuietly(path, description));
+        } catch (IOException error) {
+            LOGGER.warn("Failed to walk directory {} for {}", directory, description, error);
+        }
+    }
+
     /**
      * Deletes {@code target} and all descendants idempotently while enforcing strict containment
      * strictly inside {@code root}.
@@ -297,21 +315,32 @@ public final class LocalAtomicFiles {
         Objects.requireNonNull(errorMapper, "errorMapper");
         Objects.requireNonNull(action, "action");
         jvmLock.lock();
+        boolean interrupted = false;
         try {
             FileChannel channel = null;
             FileLock fileLock = null;
             try {
-                // Only protect lock acquisition/teardown; leave caller action interrupt-visible.
-                Object[] acquired = runUninterruptibly(() -> {
-                    FileChannel opened = FileChannel.open(
-                            lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                // Retry FileLockInterruptionException cleanly so external interrupts never abort
+                // lock acquisition mid-transition while still preserving the interrupt flag.
+                Object[] acquired = null;
+                while (acquired == null) {
+                    interrupted |= Thread.interrupted();
                     try {
-                        return new Object[] {opened, opened.lock()};
-                    } catch (IOException | RuntimeException | Error lockError) {
-                        opened.close();
-                        throw lockError;
+                        FileChannel opened = FileChannel.open(
+                                lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                        try {
+                            acquired = new Object[] {opened, opened.lock()};
+                        } catch (java.nio.channels.FileLockInterruptionException retry) {
+                            interrupted = true;
+                            opened.close();
+                        } catch (IOException | RuntimeException | Error lockError) {
+                            opened.close();
+                            throw lockError;
+                        }
+                    } catch (java.nio.channels.ClosedByInterruptException retry) {
+                        interrupted = true;
                     }
-                });
+                }
                 channel = (FileChannel) acquired[0];
                 fileLock = (FileLock) acquired[1];
                 return action.get();
@@ -353,6 +382,9 @@ public final class LocalAtomicFiles {
                 }
             }
         } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
             jvmLock.unlock();
         }
     }

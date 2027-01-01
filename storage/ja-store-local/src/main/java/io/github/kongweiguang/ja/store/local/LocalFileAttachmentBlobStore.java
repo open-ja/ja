@@ -57,6 +57,8 @@ public final class LocalFileAttachmentBlobStore implements AttachmentBlobStore {
             throw new SessionStorageException("Cannot initialize blob directory: " + blobsDir, error);
         }
         this.maxObjectBytes = maxObjectBytes;
+        LocalAtomicFiles.cleanupMatchingFilesRecursively(
+                this.rootDir, name -> name.startsWith(".ja-") && name.endsWith(".tmp"), "orphan blob temp");
     }
 
     /** Returns the canonical root directory holding partitioned attachment blobs. */

@@ -490,6 +490,62 @@ public final class SessionState {
                 loggedSnapshot, loggedRun, clearCheckpoint, loggedSuspensions, loggedEvents);
     }
 
+    synchronized List<AttachmentRef> attachmentRefsList() {
+        return tree.attachmentRefsList();
+    }
+
+    synchronized Map<String, OperationBinding> operationsSnapshot() {
+        return runs.operationsSnapshot();
+    }
+
+    synchronized List<SessionRunState.StoredResolution> resolutionsSnapshot() {
+        return runs.resolutionsSnapshot();
+    }
+
+    synchronized Map<String, RunCheckpoint> checkpointsSnapshot() {
+        return runs.checkpointsSnapshot();
+    }
+
+    synchronized List<ToolIntent> allIntentsSnapshot() {
+        return runs.allIntentsSnapshot();
+    }
+
+    synchronized List<SuspensionBatch> allSuspensionsSnapshot() {
+        return suspensions.allBatches();
+    }
+
+    synchronized List<RunCommand> allCommandsSnapshot() {
+        return runs.allCommandsSnapshot();
+    }
+
+    synchronized Map<String, List<JournalEvent>> journalSnapshot() {
+        return runs.journalSnapshot();
+    }
+
+    synchronized void replayStateCheckpoint(
+            SessionSnapshot restoredSnapshot,
+            List<SessionEntry> restoredEntries,
+            List<AttachmentRef> restoredAttachments,
+            Map<String, OperationBinding> restoredOperations,
+            List<SessionRunState.StoredResolution> restoredResolutions,
+            List<StoredRun> restoredRuns,
+            Map<String, RunCheckpoint> restoredCheckpoints,
+            List<ToolIntent> restoredIntents,
+            List<SuspensionBatch> restoredSuspensions,
+            List<RunCommand> restoredCommands,
+            Map<String, List<JournalEvent>> restoredJournal) {
+        tree.replayStateCheckpoint(restoredSnapshot, restoredEntries, restoredAttachments);
+        suspensions.replayStateCheckpoint(restoredSuspensions);
+        runs.replayStateCheckpoint(
+                restoredOperations,
+                restoredResolutions,
+                restoredRuns,
+                restoredCheckpoints,
+                restoredIntents,
+                restoredCommands,
+                restoredJournal);
+    }
+
     private void ensureNotBusyForHeaderMutation() {
         SessionSnapshot snapshot = tree.snapshot();
         if (snapshot.activeRunId() != null || suspensions.hasNonTerminalSuspension()) {

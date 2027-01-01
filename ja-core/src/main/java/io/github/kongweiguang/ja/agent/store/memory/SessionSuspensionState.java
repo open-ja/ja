@@ -152,6 +152,19 @@ final class SessionSuspensionState {
         suspensions.put(new SessionState.RunBatchKey(batch.run().runId(), batch.batchId()), batch);
     }
 
+    /** Returns an immutable snapshot of all tracked suspension batches. */
+    List<SuspensionBatch> allBatches() {
+        return suspensions.isEmpty() ? List.of() : List.copyOf(suspensions.values());
+    }
+
+    /** Replaces suspension state atomically from a compacted {@code state-checkpoint} WAL line. */
+    void replayStateCheckpoint(List<SuspensionBatch> restoredBatches) {
+        suspensions.clear();
+        for (SuspensionBatch batch : restoredBatches) {
+            putBatch(batch);
+        }
+    }
+
     /** Replays one {@code suspension-submit} record from JSONL. */
     void replaySuspensionSubmit(SuspensionBatch loggedBatch) {
         putBatch(loggedBatch);

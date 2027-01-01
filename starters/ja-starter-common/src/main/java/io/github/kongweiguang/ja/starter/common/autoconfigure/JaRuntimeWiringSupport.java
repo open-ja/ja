@@ -71,6 +71,15 @@ public final class JaRuntimeWiringSupport {
     /** Optional Docker sandbox provider class name for live container gauge discovery. */
     public static final String DOCKER_SANDBOX_PROVIDER_CLASS =
             "io.github.kongweiguang.ja.sandbox.docker.DockerSandboxProvider";
+    /** Optional managed sandbox provider class name (covers K8s & custom backends). */
+    public static final String MANAGED_SANDBOX_PROVIDER_CLASS =
+            "io.github.kongweiguang.ja.sandbox.backend.ManagedSandboxProvider";
+    /** Optional Spring Boot SSE bridge class name for active subscription gauge discovery. */
+    public static final String SPRING_SSE_BRIDGE_CLASS =
+            "io.github.kongweiguang.ja.spring.web.AgentSseBridge";
+    /** Optional Solon SSE bridge class name for active subscription gauge discovery. */
+    public static final String SOLON_SSE_BRIDGE_CLASS =
+            "io.github.kongweiguang.ja.solon.web.AgentSseBridge";
     /** Optional JDBC store class name used for default auto-recovery detection. */
     public static final String JDBC_STORE_CLASS =
             "io.github.kongweiguang.ja.store.jdbc.JdbcAgentStore";

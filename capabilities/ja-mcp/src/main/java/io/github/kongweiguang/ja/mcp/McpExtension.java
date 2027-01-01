@@ -67,7 +67,8 @@ public final class McpExtension implements AgentExtension {
     private final ResourceOwnership ownership;
     private final ExecutionTraceBridge traceBridge;
     private final Duration refreshCoalesceDelay;
-    private final Object refreshLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock refreshLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final AtomicLong versionCounter = new AtomicLong(0L);
     private final AtomicReference<ExtensionSnapshot> snapshotRef =
             new AtomicReference<>(new ExtensionSnapshot(ID, 0L, List.of(), List.of()));
@@ -108,6 +109,34 @@ public final class McpExtension implements AgentExtension {
             McpCredentialResolver credentialResolver,
             ExecutionTraceBridge traceBridge) {
         this(configs, credentialResolver, traceBridge, DEFAULT_REFRESH_COALESCE_DELAY);
+    }
+
+    /**
+     * Creates an {@code OWNED} extension with configurable notification coalescing delay and
+     * outbound HTTP endpoint validation policy.
+     *
+     * @param configs ordered server configurations
+     * @param credentialResolver dynamic per-request header resolver
+     * @param traceBridge framework-neutral W3C trace propagation bridge
+     * @param refreshCoalesceDelay non-negative debounce window coalescing rapid notifications
+     * @param endpointPolicy outbound HTTP endpoint policy (defaults to {@code allowAbsoluteHttp})
+     */
+    public McpExtension(
+            List<McpServerConfig> configs,
+            McpCredentialResolver credentialResolver,
+            ExecutionTraceBridge traceBridge,
+            Duration refreshCoalesceDelay,
+            io.github.kongweiguang.ja.mcp.transport.McpEndpointPolicy endpointPolicy) {
+        this(
+                requireHttpConfigs(configs),
+                config -> new StreamableHttpMcpClient(
+                        config,
+                        credentialResolver,
+                        traceBridge,
+                        endpointPolicy),
+                ResourceOwnership.OWNED,
+                traceBridge,
+                refreshCoalesceDelay);
     }
 
     /**
@@ -349,11 +378,14 @@ public final class McpExtension implements AgentExtension {
 
     /** Starts discovery once; subsequent calls return the current snapshot without duplicate handshakes. */
     public List<McpServerStatus> start() {
-        synchronized (refreshLock) {
+        refreshLock.lock();
+        try {
             if (!started) {
                 refresh(CancellationToken.none());
             }
             return List.copyOf(statuses);
+        } finally {
+            refreshLock.unlock();
         }
     }
 
@@ -366,7 +398,8 @@ public final class McpExtension implements AgentExtension {
     public List<McpServerStatus> refresh(CancellationToken cancellation) {
         Objects.requireNonNull(cancellation, "cancellation");
         final List<McpServerStatus> publishedStatuses;
-        synchronized (refreshLock) {
+        refreshLock.lock();
+        try {
             ensureOpen();
             cancellation.throwIfCancelled();
             ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -422,6 +455,8 @@ public final class McpExtension implements AgentExtension {
                 }
                 executor.shutdownNow();
             }
+        } finally {
+            refreshLock.unlock();
         }
         // Notify outside refreshLock so listeners can safely read snapshot() without deadlock.
         notifySnapshotChanged();
@@ -435,7 +470,8 @@ public final class McpExtension implements AgentExtension {
     @Override
     public void close() {
         Thread workerToInterrupt;
-        synchronized (refreshLock) {
+        refreshLock.lock();
+        try {
             if (closed) {
                 return;
             }
@@ -461,6 +497,8 @@ public final class McpExtension implements AgentExtension {
                     }
                 }
             }
+        } finally {
+            refreshLock.unlock();
         }
         if (workerToInterrupt != null) {
             workerToInterrupt.interrupt();

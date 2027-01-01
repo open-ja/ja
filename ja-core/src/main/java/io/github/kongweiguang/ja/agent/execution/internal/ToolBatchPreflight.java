@@ -515,7 +515,7 @@ public final class ToolBatchPreflight {
     }
 
     /** Validates arguments against a tool's parameter schema using the configured port. */
-    private List<String> validate(AgentTool tool, Map<String, Object> arguments) {
+    List<String> validate(AgentTool tool, Map<String, Object> arguments) {
         List<String> errors = schemaValidator.validate(tool.definition().parameters(), arguments);
         return errors == null ? List.of("Schema validator returned no validation result") : errors;
     }

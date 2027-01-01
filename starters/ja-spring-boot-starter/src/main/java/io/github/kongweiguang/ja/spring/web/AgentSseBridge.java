@@ -133,7 +133,7 @@ public class AgentSseBridge implements AutoCloseable {
     }
 
     /** Returns the number of active transport subscriptions currently tracked by this bridge. */
-    int activeConnectionCount() {
+    public int activeConnectionCount() {
         return support.activeConnectionCount();
     }
 

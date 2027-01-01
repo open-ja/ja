@@ -45,7 +45,8 @@ public final class SkillsExtension implements AgentExtension {
     private final SkillCatalog catalog;
     private final SkillCatalogResolver resolver;
     private final ResourceOwnership ownership;
-    private final Object reloadLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock reloadLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private final AtomicReference<ExtensionSnapshot> snapshotRef;
     private final CopyOnWriteArrayList<ListenerRegistration> snapshotListeners =
             new CopyOnWriteArrayList<>();
@@ -173,12 +174,15 @@ public final class SkillsExtension implements AgentExtension {
      */
     public ExtensionSnapshot reload() {
         ExtensionSnapshot next;
-        synchronized (reloadLock) {
+        reloadLock.lock();
+        try {
             long nextVersion = snapshotRef.get().version() + 1L;
             next = resolver != null
                     ? buildScopedSnapshot(nextVersion)
                     : buildSnapshot(nextVersion, catalog.reloadAndSnapshot());
             snapshotRef.set(next);
+        } finally {
+            reloadLock.unlock();
         }
         notifySnapshotChanged();
         return next;

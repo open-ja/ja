@@ -60,7 +60,7 @@ import org.junit.jupiter.api.Test;
  * @author kongweiguang
  */
 class JdbcSkillSourceAndWriterTest {
-    /** Verifies schema installation is idempotent, records {@code ja_schema_version}, and passes verify. */
+    /** Verifies schema installation is idempotent, records {@code ja_schema_meta}, and passes verify. */
     @Test
     void schemaInstallIsIdempotentAndRecordsVersion() throws Exception {
         DataSource dataSource = newDataSource();
@@ -71,20 +71,20 @@ class JdbcSkillSourceAndWriterTest {
         assertTrue(JdbcSkillSchema.verify(dataSource));
         try (Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
-                        "SELECT schema_version, installed_at_ms FROM "
+                        "SELECT schema_version, updated_at FROM "
                                 + JdbcSkillSchema.SCHEMA_VERSION_TABLE + " WHERE component = ?")) {
             statement.setString(1, JdbcSkillSchema.COMPONENT);
             try (ResultSet rows = statement.executeQuery()) {
                 assertTrue(rows.next());
                 assertEquals(JdbcSkillSchema.CURRENT_SCHEMA_VERSION, rows.getInt("schema_version"));
-                assertTrue(rows.getLong("installed_at_ms") > 0L);
+                assertTrue(rows.getLong("updated_at") > 0L);
             }
         }
         JdbcSkillSource source = new JdbcSkillSource(dataSource);
         assertTrue(source.list(new ArrayList<>()).isEmpty());
     }
 
-    /** Verifies verify and install fail fast on missing or mismatched {@code ja_schema_version} rows. */
+    /** Verifies verify and install fail fast on missing or mismatched {@code ja_schema_meta} rows. */
     @Test
     void schemaVerifyAndInstallRejectMissingOrMismatchedVersion() throws Exception {
         DataSource missingVersionDs = newDataSource();
@@ -127,10 +127,10 @@ class JdbcSkillSourceAndWriterTest {
         String mysqlScript = JdbcSkillSchema.ddlScript(JdbcSkillSchema.Dialect.MYSQL);
 
         assertAll(
-                () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_schema_version")),
+                () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_schema_meta")),
                 () -> assertTrue(h2Script.contains("schema_version INT NOT NULL")),
                 () -> assertTrue(h2Script.contains("CREATE TABLE IF NOT EXISTS ja_skill")),
-                () -> assertTrue(h2Script.contains("MERGE INTO ja_schema_version")),
+                () -> assertTrue(h2Script.contains("MERGE INTO ja_schema_meta")),
                 () -> assertTrue(h2Script.contains("updated_at_ms BIGINT NOT NULL")),
                 () -> assertTrue(h2Script.contains("agent-skills")),
                 () -> assertTrue(pgScript.contains("ON CONFLICT (component) DO UPDATE")),
@@ -223,10 +223,10 @@ class JdbcSkillSourceAndWriterTest {
         try (Connection connection = boundedBodyDs.getConnection();
                 Statement statement = connection.createStatement()) {
             statement.execute("""
-                    CREATE TABLE ja_schema_version (
+                    CREATE TABLE ja_schema_meta (
                         component VARCHAR(64) NOT NULL,
                         schema_version INT NOT NULL,
-                        installed_at_ms BIGINT NOT NULL,
+                        updated_at BIGINT NOT NULL,
                         PRIMARY KEY (component)
                     )
                     """);
@@ -243,7 +243,7 @@ class JdbcSkillSourceAndWriterTest {
                     )
                     """);
             statement.execute(
-                    "INSERT INTO ja_schema_version VALUES ('agent-skills', 1, 100)");
+                    "INSERT INTO ja_schema_meta VALUES ('agent-skills', 1, 100)");
         }
         SkillSourceException bodyError = assertThrows(
                 SkillSourceException.class, () -> JdbcSkillSchema.verify(boundedBodyDs));

@@ -19,7 +19,8 @@ public final class SensitiveDataSanitizer {
     private static final String PLACEHOLDER = "\u0001ja-redacted\u0001";
     private static final List<String> SENSITIVE_KEY_SUFFIXES = List.of(
             "apikey", "authorization", "token", "secret", "secrets", "password",
-            "passwd", "pwd", "credential", "credentials", "privatekey", "secretkey", "cookie");
+            "passwd", "pwd", "credential", "credentials", "privatekey", "secretkey", "cookie",
+            "signature");
 
     private static final Pattern AUTHORIZATION_SCHEME = Pattern.compile(
             "(?i)\\b(bearer|basic)\\s+[^\\s,;}\"']+");
@@ -27,6 +28,8 @@ public final class SensitiveDataSanitizer {
             "(?i)\\bsk-[A-Za-z0-9_-]+");
     private static final Pattern URL_CREDENTIAL = Pattern.compile(
             "(?i)\\b([a-z][a-z0-9+.-]*://)([^\\s/@?#\"'<>]+)@");
+    private static final Pattern URL_QUERY_SECRET = Pattern.compile(
+            "(?i)([?&](?:key|api[_-]?key|access[_-]?token|token|signature|sig|x-amz-signature|x-goog-signature)=)([^&#\\s\"'<>]+)");
     private static final Pattern KEY_VALUE_CANDIDATE = Pattern.compile(
             "(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)");
 
@@ -86,6 +89,7 @@ public final class SensitiveDataSanitizer {
         sanitized = replaceAuthorizationSchemes(sanitized);
         sanitized = replaceSkKeys(sanitized);
         sanitized = replaceUrlCredentials(sanitized);
+        sanitized = replaceUrlQuerySecrets(sanitized);
         sanitized = replaceKeyValueSecrets(sanitized);
         return sanitized.replace(PLACEHOLDER, REDACTED);
     }
@@ -198,6 +202,12 @@ public final class SensitiveDataSanitizer {
             char first = text.charAt(valueStart);
             if (first == '"') {
                 int valueEnd = scanQuoted(text, valueStart, '"');
+                output.append(text, copyPosition, valueStart);
+                output.append('"').append(PLACEHOLDER).append('"');
+                copyPosition = valueEnd;
+                scanPosition = valueEnd;
+            } else if (first == '{' || first == '[') {
+                int valueEnd = scanBalancedJsonContainer(text, valueStart, first, first == '{' ? '}' : ']');
                 output.append(text, copyPosition, valueStart);
                 output.append('"').append(PLACEHOLDER).append('"');
                 copyPosition = valueEnd;
@@ -338,6 +348,45 @@ public final class SensitiveDataSanitizer {
             index++;
         }
         return text.length();
+    }
+
+    /** Redacts secret URL query parameters such as {@code ?key=...} or presigned signatures. */
+    private static String replaceUrlQuerySecrets(String text) {
+        Matcher matcher = URL_QUERY_SECRET.matcher(text);
+        if (!matcher.find()) {
+            return text;
+        }
+        StringBuilder output = new StringBuilder(text.length());
+        do {
+            String replacement = matcher.group(1) + PLACEHOLDER;
+            matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
+        } while (matcher.find());
+        matcher.appendTail(output);
+        return output.toString();
+    }
+
+    /** Finds the matching closing brace/bracket for a JSON container while respecting quoted strings. */
+    private static int scanBalancedJsonContainer(String text, int start, char open, char close) {
+        int depth = 0;
+        int index = start;
+        int length = text.length();
+        while (index < length) {
+            char c = text.charAt(index);
+            if (c == '"') {
+                index = scanQuoted(text, index, '"');
+                continue;
+            }
+            if (c == open) {
+                depth++;
+            } else if (c == close) {
+                depth--;
+                if (depth == 0) {
+                    return index + 1;
+                }
+            }
+            index++;
+        }
+        return length;
     }
 
     /** Finds the end of an unquoted assignment value using the diagnostic delimiter set. */

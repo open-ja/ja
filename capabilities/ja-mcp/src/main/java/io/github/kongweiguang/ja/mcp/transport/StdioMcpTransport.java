@@ -76,9 +76,9 @@ public final class StdioMcpTransport implements McpTransport {
     private final int maxStdoutFrameBytes;
     private final int maxStderrFrameBytes;
 
-    private final Object lifecycleLock = new Object();
+    private final ReentrantLock lifecycleLock = new ReentrantLock();
     final ReentrantLock writeLock = new ReentrantLock(true);
-    private final Object stderrLock = new Object();
+    private final ReentrantLock stderrLock = new ReentrantLock();
     private final Deque<String> stderrBuffer = new ArrayDeque<>();
     private final List<Runnable> listChangedListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -390,8 +390,11 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Returns an immutable snapshot of sanitized stderr lines retained in the ring buffer. */
     public List<String> stderrDiagnostics() {
-        synchronized (stderrLock) {
+        stderrLock.lock();
+        try {
             return List.copyOf(stderrBuffer);
+        } finally {
+            stderrLock.unlock();
         }
     }
 
@@ -562,9 +565,12 @@ public final class StdioMcpTransport implements McpTransport {
             return;
         }
         ProcessGeneration current;
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             current = activeGeneration;
             activeGeneration = null;
+        } finally {
+            lifecycleLock.unlock();
         }
         if (current != null) {
             invalidateGeneration(
@@ -586,7 +592,8 @@ public final class StdioMcpTransport implements McpTransport {
         if (current != null && !current.invalidated.get() && current.process.isAlive()) {
             return current;
         }
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             ensureOpen();
             current = activeGeneration;
             if (current != null && !current.invalidated.get() && current.process.isAlive()) {
@@ -625,6 +632,8 @@ public final class StdioMcpTransport implements McpTransport {
                     .name("ja-mcp-stdio-out-" + serverId)
                     .start(() -> readStdout(generation));
             return generation;
+        } finally {
+            lifecycleLock.unlock();
         }
     }
 
@@ -914,7 +923,8 @@ public final class StdioMcpTransport implements McpTransport {
             // Do not evict existing diagnostic history for a single oversized line that cannot fit.
             return;
         }
-        synchronized (stderrLock) {
+        stderrLock.lock();
+        try {
             while (!stderrBuffer.isEmpty()
                     && (stderrBuffer.size() >= maxStderrLines
                             || stderrBytes + lineBytes > maxStderrBytes)) {
@@ -923,6 +933,8 @@ public final class StdioMcpTransport implements McpTransport {
             }
             stderrBuffer.addLast(sanitized);
             stderrBytes += lineBytes;
+        } finally {
+            stderrLock.unlock();
         }
     }
 
@@ -934,10 +946,13 @@ public final class StdioMcpTransport implements McpTransport {
 
     /** Detaches {@code target} as the active generation without waiting on process teardown. */
     private void detachGeneration(ProcessGeneration target) {
-        synchronized (lifecycleLock) {
+        lifecycleLock.lock();
+        try {
             if (activeGeneration == target) {
                 activeGeneration = null;
             }
+        } finally {
+            lifecycleLock.unlock();
         }
     }
 
@@ -953,7 +968,8 @@ public final class StdioMcpTransport implements McpTransport {
             return;
         }
         final Throwable initFailure;
-        synchronized (target.initLock) {
+        target.initLock.lock();
+        try {
             if (!target.invalidated.compareAndSet(false, true)) {
                 return;
             }
@@ -962,6 +978,8 @@ public final class StdioMcpTransport implements McpTransport {
             initFailure = failure instanceof McpTransportException
                     ? failure
                     : McpTransportException.maybeSent(failure);
+        } finally {
+            target.initLock.unlock();
         }
         // Cancellation listeners and waiter callbacks must not run under the generation monitor.
         target.initCancellation.cancel(failure.getMessage());
@@ -1167,7 +1185,8 @@ public final class StdioMcpTransport implements McpTransport {
             }
             long deadlineNanos = System.nanoTime() + McpTransportSupport.timeoutNanos(timeout);
             boolean initiate;
-            synchronized (generation.initLock) {
+            generation.initLock.lock();
+            try {
                 try {
                     cancellation.throwIfCancelled();
                     ensureOpen();
@@ -1182,6 +1201,8 @@ public final class StdioMcpTransport implements McpTransport {
                 if (initiate) {
                     generation.initStarted = true;
                 }
+            } finally {
+                generation.initLock.unlock();
             }
             if (initiate) {
                 try {
@@ -1200,7 +1221,8 @@ public final class StdioMcpTransport implements McpTransport {
             try {
                 generation.initCancellation.throwIfCancelled();
                 initAction.run(this, generation.initCancellation);
-                synchronized (generation.initLock) {
+                generation.initLock.lock();
+                try {
                     if (!closed.get()
                             && activeGeneration == generation
                             && !generation.invalidated.get()
@@ -1209,6 +1231,8 @@ public final class StdioMcpTransport implements McpTransport {
                         generation.initFuture.complete(null);
                         return;
                     }
+                } finally {
+                    generation.initLock.unlock();
                 }
                 throw McpTransportException.notSent(JaException.providerError(
                         withStderr("MCP stdio subprocess generation was invalidated during initialization"),
@@ -1309,7 +1333,7 @@ public final class StdioMcpTransport implements McpTransport {
         private final AtomicBoolean invalidated = new AtomicBoolean();
         private final ConcurrentHashMap<Long, CompletableFuture<Map<String, Object>>> pendingRequests =
                 new ConcurrentHashMap<>();
-        private final Object initLock = new Object();
+        private final ReentrantLock initLock = new ReentrantLock();
         private final CompletableFuture<Void> initFuture = new CompletableFuture<>();
         private final CancellationTokenSource initCancellation = new CancellationTokenSource();
         private boolean initStarted;

@@ -2,11 +2,14 @@
 package io.github.kongweiguang.ja.agent.store.wal;
 
 import io.github.kongweiguang.ja.agent.session.SessionKey;
+import io.github.kongweiguang.ja.agent.session.SessionSnapshot;
 import io.github.kongweiguang.ja.agent.session.attachment.StoredAttachment;
 import io.github.kongweiguang.ja.agent.store.RunStateSummary;
 import io.github.kongweiguang.ja.agent.store.StoredRun;
 import io.github.kongweiguang.ja.agent.store.memory.SessionState;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
@@ -49,6 +52,17 @@ public interface SessionWalRepository {
      * {@code action} with a handle bound to that session.
      */
     <T> T withSessionLock(SessionKey key, Function<SessionHandle, T> action);
+
+    /**
+     * Attempts to acquire an exclusive session lock without blocking on row locks held by peer
+     * nodes (for example via {@code SELECT ... FOR UPDATE SKIP LOCKED}).
+     *
+     * <p>Returns {@link Optional#empty()} when the row lock is currently contended so recovery
+     * workers immediately move on to other candidates.
+     */
+    default <T> Optional<T> tryWithSessionLock(SessionKey key, Function<SessionHandle, T> action) {
+        return Optional.ofNullable(withSessionLock(key, action));
+    }
 
     /**
      * Executes a read-only session operation under snapshot isolation or a lightweight read lock.
@@ -114,6 +128,79 @@ public interface SessionWalRepository {
     List<SessionIndexEntry> listSessionIndex();
 
     /**
+     * Looks up one session header snapshot directly from the index without replaying WAL lines.
+     */
+    default Optional<SessionSnapshot> findSessionSnapshot(SessionKey key) {
+        return withSessionLockReadOnly(
+                key, handle -> handle.loadForRead().map(SessionState::snapshot));
+    }
+
+    /**
+     * Lists session headers within one tenant/user partition ordered by {@code updatedAt DESC,
+     * sessionId ASC}, allowing SQL stores to satisfy pagination directly from {@code ja_session_index}.
+     */
+    default List<SessionSnapshot> listSessionSnapshots(
+            String tenantId, String userId, int limit, int offset) {
+        return listSessionIndex().stream()
+                .filter(entry -> entry.key().tenantId().equals(tenantId)
+                        && entry.key().userId().equals(userId))
+                .sorted(Comparator.comparing(SessionIndexEntry::updatedAt)
+                        .reversed()
+                        .thenComparing(entry -> entry.key().sessionId()))
+                .skip(offset)
+                .limit(limit)
+                .map(SessionIndexEntry::snapshot)
+                .toList();
+    }
+
+    /**
+     * Lists session headers across all partitions ordered by {@code updatedAt DESC,
+     * tenantId ASC, userId ASC, sessionId ASC}.
+     */
+    default List<SessionSnapshot> listAllSessionSnapshots(int limit, int offset) {
+        return listSessionIndex().stream()
+                .sorted(Comparator.comparing(SessionIndexEntry::updatedAt)
+                        .reversed()
+                        .thenComparing(entry -> entry.key().tenantId())
+                        .thenComparing(entry -> entry.key().userId())
+                        .thenComparing(entry -> entry.key().sessionId()))
+                .skip(offset)
+                .limit(limit)
+                .map(SessionIndexEntry::snapshot)
+                .toList();
+    }
+
+    /** Returns index entries for sessions marked {@code hasPendingWork = true}. */
+    default List<SessionIndexEntry> listPendingWorkSessionIndex() {
+        return listSessionIndex().stream().filter(SessionIndexEntry::hasPendingWork).toList();
+    }
+
+    /** Returns index entries for sessions marked {@code hasOpenSuspension = true}. */
+    default List<SessionIndexEntry> listOpenSuspensionSessionIndex() {
+        return listSessionIndex().stream().filter(SessionIndexEntry::hasOpenSuspension).toList();
+    }
+
+    /** Returns index entries for sessions archived strictly before {@code cutoff}. */
+    default List<SessionIndexEntry> listArchivedSessionIndexBefore(Instant cutoff) {
+        return listSessionIndex().stream()
+                .filter(entry -> entry.archivedAt() != null && entry.archivedAt().isBefore(cutoff))
+                .sorted(Comparator.comparing(SessionIndexEntry::archivedAt)
+                        .thenComparing(entry -> entry.key().tenantId())
+                        .thenComparing(entry -> entry.key().userId())
+                        .thenComparing(entry -> entry.key().sessionId()))
+                .toList();
+    }
+
+    /** Returns index entries within {@code (tenantId, userId)} referencing at least one parent session. */
+    default List<SessionIndexEntry> listChildCandidateSessionIndex(String tenantId, String userId) {
+        return listSessionIndex().stream()
+                .filter(entry -> entry.key().tenantId().equals(tenantId)
+                        && entry.key().userId().equals(userId)
+                        && !entry.parentSessionIds().isEmpty())
+                .toList();
+    }
+
+    /**
      * Optionally returns a pre-aggregated {@link RunStateSummary} in O(1) time (or via a single
      * SQL aggregate query); when empty, {@link StateMachineAgentStore} sums
      * {@link #listSessionIndex()}.
@@ -163,6 +250,14 @@ public interface SessionWalRepository {
          * memory.
          */
         Optional<SessionState> loadForMutation();
+
+        /**
+         * Returns the number of persisted WAL lines currently stored for this session so
+         * {@link StateMachineAgentStore} can trigger automatic physical WAL compaction.
+         */
+        default long persistedWalLineCount() {
+            return 0L;
+        }
 
         /**
          * Returns {@code true} when the next mutation must call {@link #rewrite} instead of

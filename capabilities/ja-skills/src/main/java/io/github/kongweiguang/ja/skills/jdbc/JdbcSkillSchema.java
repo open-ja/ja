@@ -22,7 +22,7 @@ import javax.sql.DataSource;
 
 /**
  * Idempotent installer, verifier, DDL generator, and shared JDBC helpers for the independent
- * {@code ja_skill} schema and its {@code ja_schema_version} row.
+ * {@code ja_skill} schema and its row in the unified {@code ja_schema_meta} table.
  *
  * <p>Declarative {@link TableSpec} metadata drives both live installation and
  * {@link #ddlScript(Dialect)} from a single source of truth so no hand-duplicated DDL can drift.
@@ -35,9 +35,9 @@ import javax.sql.DataSource;
  * @author kongweiguang
  */
 public final class JdbcSkillSchema {
-    /** Shared component schema version tracking table. */
-    public static final String SCHEMA_VERSION_TABLE = "ja_schema_version";
-    /** Component identifier recorded in {@code ja_schema_version} for JDBC skills. */
+    /** Unified component-keyed schema version tracking table shared with {@code ja-store-jdbc}. */
+    public static final String SCHEMA_VERSION_TABLE = "ja_schema_meta";
+    /** Component identifier recorded in {@code ja_schema_meta} for JDBC skills. */
     public static final String COMPONENT = "agent-skills";
     /** Current schema version expected and installed by this release. */
     public static final int CURRENT_SCHEMA_VERSION = 1;
@@ -72,16 +72,16 @@ public final class JdbcSkillSchema {
         }
 
         private String schemaVersionSeedSql() {
-            String values = " (component, schema_version, installed_at_ms)";
+            String values = " (component, schema_version, updated_at)";
             String tuple = " ('" + COMPONENT + "', " + CURRENT_SCHEMA_VERSION + ", 0)";
             return switch (this) {
                 case H2 -> "MERGE INTO " + SCHEMA_VERSION_TABLE + values + " KEY (component) VALUES" + tuple + ";";
                 case POSTGRESQL -> "INSERT INTO " + SCHEMA_VERSION_TABLE + values + " VALUES" + tuple
                         + " ON CONFLICT (component) DO UPDATE SET"
-                        + " schema_version = EXCLUDED.schema_version, installed_at_ms = EXCLUDED.installed_at_ms;";
+                        + " schema_version = EXCLUDED.schema_version, updated_at = EXCLUDED.updated_at;";
                 case MYSQL -> "INSERT INTO " + SCHEMA_VERSION_TABLE + values + " VALUES" + tuple + " AS new_row"
                         + " ON DUPLICATE KEY UPDATE"
-                        + " schema_version = new_row.schema_version, installed_at_ms = new_row.installed_at_ms;";
+                        + " schema_version = new_row.schema_version, updated_at = new_row.updated_at;";
                 default -> throw new IllegalStateException("Unexpected skill schema dialect: " + this);
             };
         }
@@ -98,7 +98,7 @@ public final class JdbcSkillSchema {
             List.of(
                     new ColumnSpec("component", ColumnKind.VARCHAR, 64, false),
                     new ColumnSpec("schema_version", ColumnKind.INT, 0, false),
-                    new ColumnSpec("installed_at_ms", ColumnKind.BIGINT, 0, false)),
+                    new ColumnSpec("updated_at", ColumnKind.BIGINT, 0, false)),
             List.of("component"));
 
     private static final TableSpec SKILL_SPEC = new TableSpec(
@@ -129,7 +129,7 @@ public final class JdbcSkillSchema {
     }
 
     /**
-     * Installs {@code ja_schema_version} and {@code ja_skill} idempotently, verifies layout and
+     * Installs {@code ja_schema_meta} and {@code ja_skill} idempotently, verifies layout and
      * MySQL {@code utf8mb4_0900_bin} {@code NO PAD} identity collations before stamping the version
      * row so incompatible tables are never marked installed.
      */
@@ -172,7 +172,7 @@ public final class JdbcSkillSchema {
             script.append(createSql.endsWith("\n") ? createSql.substring(0, createSql.length() - 1) : createSql)
                     .append(";\n\n");
         }
-        return script.append("-- Replace installed_at_ms (0) with deployment epoch millis if desired.\n")
+        return script.append("-- Replace updated_at (0) with deployment epoch millis if desired.\n")
                 .append(dialect.schemaVersionSeedSql()).append('\n').toString();
     }
 
@@ -260,7 +260,7 @@ public final class JdbcSkillSchema {
                             continue;
                         }
                         throw error;
-                    } catch (RuntimeException error) {
+                    } catch (RuntimeException | Error error) {
                         rollbackQuietly(connection, error);
                         throw error;
                     }
@@ -325,24 +325,24 @@ public final class JdbcSkillSchema {
     }
 
     /** Portably upserts the schema version row via update-then-insert. */
-    private static void upsertSchemaVersion(Connection connection, long installedAtMs)
+    private static void upsertSchemaVersion(Connection connection, long updatedAtMs)
             throws SQLException {
         String updateSql = "UPDATE " + SCHEMA_VERSION_TABLE
-                + " SET schema_version = ?, installed_at_ms = ? WHERE component = ?";
+                + " SET schema_version = ?, updated_at = ? WHERE component = ?";
         try (PreparedStatement update = connection.prepareStatement(updateSql)) {
             update.setInt(1, CURRENT_SCHEMA_VERSION);
-            update.setLong(2, installedAtMs);
+            update.setLong(2, updatedAtMs);
             update.setString(3, COMPONENT);
             if (update.executeUpdate() == 1) {
                 return;
             }
         }
         String insertSql = "INSERT INTO " + SCHEMA_VERSION_TABLE
-                + " (component, schema_version, installed_at_ms) VALUES (?, ?, ?)";
+                + " (component, schema_version, updated_at) VALUES (?, ?, ?)";
         try (PreparedStatement insert = connection.prepareStatement(insertSql)) {
             insert.setString(1, COMPONENT);
             insert.setInt(2, CURRENT_SCHEMA_VERSION);
-            insert.setLong(3, installedAtMs);
+            insert.setLong(3, updatedAtMs);
             insert.executeUpdate();
         } catch (SQLException error) {
             if (JdbcSkillWriter.isUniqueViolation(error)) {

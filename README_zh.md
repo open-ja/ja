@@ -535,7 +535,7 @@ npx skills add open-ja/ja
 
 ## CI 与发版
 
-- **CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 **Ubuntu、Windows、macOS** 三系统运行 Temurin JDK 21 `verify`，并在 **PostgreSQL 16** 与 **MySQL 8.4** 容器上运行 `ExternalJdbcDatabaseIT >= 8`、`ExternalJdbcSkillIT >= 3` 与 `ExternalMysqlSkillCollationIT >= 1`（`skipped == 0`）。
+- **CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 **Ubuntu、Windows、macOS** 三系统运行 Temurin JDK 21 `verify`，并在 **PostgreSQL 16** 与 **MySQL 8.4** 容器上运行 `ExternalJdbcDatabaseIT >= 10`、`ExternalJdbcSkillIT >= 3` 与 `ExternalMysqlSkillCollationIT >= 1`（`skipped == 0`）。
 - **发版**（[`.github/workflows/publish.yml`](.github/workflows/publish.yml)）：先通过 PostgreSQL 16、MySQL 8.4 与 **Redis 7**（`ExternalRedisIT >= 1`，`skipped == 0`）门禁，通过 `-Possrh` 签名并核验全部 **66 个** `.asc` 签名（`66` `.jar`/`.pom` + `66` `.asc` = `132` 个文件），校验 `central-bundle.zip` 清单后发布至 Sonatype Central Portal 并创建 GitHub Release。
 
 ## 参考应用与社区生态

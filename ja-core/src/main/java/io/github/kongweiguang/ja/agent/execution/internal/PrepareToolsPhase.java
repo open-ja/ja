@@ -336,14 +336,48 @@ final class PrepareToolsPhase {
                 }
                 continue;
             }
-            if (item.answer() instanceof InputSubmission input
-                    && AskUserTool.TOOL_NAME.equals(intent.toolName())) {
-                ToolResult userResult = ToolResult.of(
-                        List.of(TextContent.of(JsonMaps.canonical(input.values()))),
-                        input.values(),
-                        false);
-                ToolIntent succeeded = persistDirectResolution(segment, intent, userResult, now);
-                updated.add(succeeded);
+            if (item.answer() instanceof InputSubmission input) {
+                if (AskUserTool.TOOL_NAME.equals(intent.toolName())) {
+                    ToolResult userResult = ToolResult.of(
+                            List.of(TextContent.of(JsonMaps.canonical(input.values()))),
+                            input.values(),
+                            false);
+                    ToolIntent succeeded = persistDirectResolution(segment, intent, userResult, now);
+                    updated.add(succeeded);
+                } else {
+                    AgentTool tool = toolCatalog == null
+                            ? null
+                            : toolCatalog.find(intent.toolName()).orElse(null);
+                    Map<String, Object> mergedArgs = JsonMaps.builder()
+                            .putAll(intent.arguments())
+                            .putAll(input.values())
+                            .build();
+                    if (tool != null) {
+                        List<String> errors = deps.toolBatchPreflight().validate(tool, mergedArgs);
+                        if (errors != null && !errors.isEmpty()) {
+                            ToolResult invalid = ToolResult.error(RunSupport.safeError(
+                                    "User input failed tool schema validation: "
+                                            + String.join("; ", errors)));
+                            updated.add(RunCommitSupport.persistAndEmitToolClosed(
+                                    segment, intent, ToolIntentState.FAILED, invalid, now));
+                            continue;
+                        }
+                    }
+                    ToolIntent mergedIntent = new ToolIntent(
+                            intent.run(), intent.batchId(), intent.callIndex(),
+                            intent.toolCallId(), intent.toolName(), mergedArgs,
+                            intent.toolFingerprint(), intent.replayPolicy(),
+                            intent.executionKey(), intent.state(), intent.attempt(),
+                            intent.generation(), intent.result(), intent.resolutionActor(),
+                            intent.resolutionReason(), now, intent.origin(),
+                            intent.projectedResult());
+                    if (tool != null && tool.flags().executionTarget() == ToolExecutionTarget.EXTERNAL) {
+                        pendingExternalItems.add(externalCallItem(
+                                followUpBatchId, pendingExternalItems.size(),
+                                mergedIntent, tool, effectiveApprovalPolicy, now));
+                    }
+                    updated.add(mergedIntent);
+                }
                 continue;
             }
             updated.add(intent);

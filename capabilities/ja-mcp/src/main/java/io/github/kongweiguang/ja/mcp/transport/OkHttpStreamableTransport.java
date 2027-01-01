@@ -69,15 +69,17 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
 
     /** Creates an owned client with redirects disabled, default endpoint policy, and bounded timeouts. */
     OkHttpStreamableTransport(McpServerConfig config, JsonCodec codec) {
-        this(config, newClient(config.timeout()), codec, McpEndpointPolicy.allowAbsoluteHttp(), true);
+        this(config, codec, McpEndpointPolicy.allowAbsoluteHttp());
     }
 
-    /** Creates an owned client enforcing the supplied endpoint policy and disabling redirects. */
+    /** Creates an owned client enforcing the supplied endpoint policy (including DNS-time checks). */
     OkHttpStreamableTransport(
             McpServerConfig config, JsonCodec codec, McpEndpointPolicy endpointPolicy) {
         this(
                 config,
-                newClient(config.timeout()),
+                newClient(
+                        config.timeout(),
+                        endpointPolicy == null ? McpEndpointPolicy.allowAbsoluteHttp() : endpointPolicy),
                 codec,
                 endpointPolicy == null ? McpEndpointPolicy.allowAbsoluteHttp() : endpointPolicy,
                 true);
@@ -540,13 +542,25 @@ final class OkHttpStreamableTransport implements HttpTransport, McpTransport, Au
                 JaException.providerError("MCP HTTP transport failed: " + message, true, null, error));
     }
 
-    /** Builds a bounded native client with HTTP redirects disabled to prevent SSRF/credential leaks. */
-    private static OkHttpClient newClient(Duration timeout) {
+    /** Builds a bounded native client with redirects disabled and DNS-time policy validation. */
+    private static OkHttpClient newClient(Duration timeout, McpEndpointPolicy endpointPolicy) {
         long millis = McpTransportSupport.timeoutMillis(timeout);
+        okhttp3.Dns validatedDns = hostname -> {
+            List<java.net.InetAddress> resolved = okhttp3.Dns.SYSTEM.lookup(hostname);
+            for (java.net.InetAddress address : resolved) {
+                try {
+                    endpointPolicy.validateResolvedAddress(hostname, address);
+                } catch (JaException rejected) {
+                    throw new UnknownHostException(rejected.getMessage());
+                }
+            }
+            return resolved;
+        };
         return new OkHttpClient.Builder()
                 .connectTimeout(millis, TimeUnit.MILLISECONDS)
                 .readTimeout(millis, TimeUnit.MILLISECONDS)
                 .writeTimeout(millis, TimeUnit.MILLISECONDS)
+                .dns(validatedDns)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)

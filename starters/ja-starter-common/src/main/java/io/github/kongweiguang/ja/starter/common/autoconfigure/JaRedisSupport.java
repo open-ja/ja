@@ -49,6 +49,9 @@ public final class JaRedisSupport {
         if (redis.getPermitTtl() != null) {
             builder.permitTtl(redis.getPermitTtl());
         }
+        if (redis.getPermitRenewInterval() != null) {
+            builder.permitRenewInterval(redis.getPermitRenewInterval());
+        }
         return builder.maxTotalConnections(redis.getMaxTotalConnections()).build();
     }
 }

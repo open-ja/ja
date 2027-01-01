@@ -74,12 +74,31 @@ final class AnthropicMessagesStreamSession extends AbstractProtocolStreamSession
 
     @Override
     protected void handleToolExecutionEnd(AgentEvent.ToolExecutionEnd event, List<WireFrame> frames) {
-        if (!emitToolResultsAsText() || event.result().text().isEmpty()) {
+        if (!emitToolResultsAsText()) {
+            return;
+        }
+        String text = renderToolResultText(event.result());
+        if (text.isEmpty()) {
             return;
         }
         ensureMessageStarted(frames);
         ensureOpenBlock(OpenBlockKind.TEXT, frames);
-        emitDelta("text_delta", "text", event.result().text(), frames);
+        emitDelta("text_delta", "text", text, frames);
+        closeOpenBlock(frames);
+    }
+
+    @Override
+    protected void handleReplayedToolExecutionEnd(Map<String, Object> payload, List<WireFrame> frames) {
+        if (!emitToolResultsAsText()) {
+            return;
+        }
+        String text = renderReplayedToolText(JsonMaps.getObject(payload, "result"), true);
+        if (text.isEmpty()) {
+            return;
+        }
+        ensureMessageStarted(frames);
+        ensureOpenBlock(OpenBlockKind.TEXT, frames);
+        emitDelta("text_delta", "text", text, frames);
         closeOpenBlock(frames);
     }
 

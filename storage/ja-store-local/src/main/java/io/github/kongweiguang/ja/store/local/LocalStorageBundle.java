@@ -90,9 +90,19 @@ public final class LocalStorageBundle implements AutoCloseable {
         Path sessionsDir = canonicalRoot.resolve(SESSIONS_DIR);
         Path blobsDir = canonicalRoot.resolve(BLOBS_DIR);
         Path toolOutputsDir = canonicalRoot.resolve(TOOL_OUTPUTS_DIR);
-        JsonlAgentStore agentStore = new JsonlAgentStore(sessionsDir, clock, durabilityMode, lockMode);
         LocalFileAttachmentBlobStore blobStore = new LocalFileAttachmentBlobStore(blobsDir);
         LocalFileToolOutputStore toolOutputStore = new LocalFileToolOutputStore(toolOutputsDir, clock);
+        // Cascade session deletions (including purgeArchivedSessionsBefore) into sibling local
+        // stores so blobs/ and tool-outputs/ never leak orphaned files on disk.
+        JsonlAgentStore agentStore = new JsonlAgentStore(
+                sessionsDir,
+                clock,
+                durabilityMode,
+                lockMode,
+                sessionKey -> {
+                    blobStore.deleteSession(sessionKey);
+                    toolOutputStore.deleteBySession(sessionKey);
+                });
         return new LocalStorageBundle(canonicalRoot, agentStore, blobStore, toolOutputStore);
     }
 

@@ -70,6 +70,11 @@ public final class JavaTypeSchemaGenerator {
             }
             JaParam annotation = parameter.getAnnotation(JaParam.class);
             Type parameterType = parameter.getParameterizedType();
+            if (annotation != null && !annotation.required() && parameter.getType().isPrimitive()) {
+                throw JaException.invalidArgument(
+                        "Primitive tool parameter '" + parameter.getName()
+                                + "' cannot be marked required=false; use a boxed type or Optional");
+            }
             String name = propertyName(parameter.getAnnotation(JsonProperty.class), parameter.getName());
             properties.put(name, schemaForType(
                     context, parameterType, annotation == null ? "" : annotation.description()));

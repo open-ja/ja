@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package io.github.kongweiguang.ja.agent.tool;
 
+import io.github.kongweiguang.ja.agent.tool.internal.ReflectiveToolRegistrar;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.model.ToolDefinition;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.ServiceLoader;
 
 /**
- * Composition factories for functional tools and service-loaded reflective tool scanning.
+ * Composition factories for functional tools and reflective {@link JaTool} scanning.
  *
  * @author kongweiguang
  */
@@ -109,16 +109,10 @@ public final class Tools {
     }
 
     /**
-     * Scans {@link JaTool} methods through the service-loaded infrastructure port.
-     *
-     * @throws JaException when no scanner is installed on the module classpath
+     * Scans {@link JaTool} methods on {@code bean} using {@link ReflectiveToolRegistrar}.
      */
     public static List<AgentTool> fromObject(Object bean) {
         Objects.requireNonNull(bean, "bean");
-        return ServiceLoader.load(ToolObjectScanner.class)
-                .findFirst()
-                .orElseThrow(() -> JaException.internalError(
-                        "No ToolObjectScanner service is installed", null))
-                .scan(bean);
+        return ReflectiveToolRegistrar.shared().scan(bean);
     }
 }

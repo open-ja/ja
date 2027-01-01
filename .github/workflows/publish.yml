@@ -52,7 +52,7 @@ jobs:
           -pl storage/ja-store-jdbc,capabilities/ja-skills -am verify
           -DskipUTs=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true
           -DfailIfNoTests=false -Dfailsafe.failIfNoSpecifiedTests=false
-          '-Dit.test=ExternalJdbcDatabaseIT,ExternalJdbcSkillIT'
+          '-Dit.test=ExternalJdbcDatabaseIT,ExternalPostgresDatabaseIT,ExternalJdbcSkillIT'
           -Dja.jdbc.it.allowReset=true
           -Dja.jdbc.it.url=jdbc:postgresql://127.0.0.1:5432/ja_test
           -Dja.jdbc.it.username=ja
@@ -85,9 +85,16 @@ jobs:
               "io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT",
               1,
           )
+          pg_only = (
+              Path("storage/ja-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.store.jdbc.ExternalPostgresDatabaseIT.xml"),
+              "io.github.kongweiguang.ja.store.jdbc.ExternalPostgresDatabaseIT",
+              1,
+          )
           if dialect == "MYSQL":
               checks.append(mysql_only)
+              assert not pg_only[0].exists(), f"PostgreSQL-only report must not exist on MySQL: {pg_only[0]}"
           elif dialect == "POSTGRESQL":
+              checks.append(pg_only)
               assert not mysql_only[0].exists(), f"MySQL-only report must not exist on PostgreSQL: {mysql_only[0]}"
           else:
               raise AssertionError(f"Unsupported JA_IT_DIALECT: {dialect}")
@@ -175,9 +182,16 @@ jobs:
               "io.github.kongweiguang.ja.skills.jdbc.ExternalMysqlSkillCollationIT",
               1,
           )
+          pg_only = (
+              Path("storage/ja-store-jdbc/target/failsafe-reports/TEST-io.github.kongweiguang.ja.store.jdbc.ExternalPostgresDatabaseIT.xml"),
+              "io.github.kongweiguang.ja.store.jdbc.ExternalPostgresDatabaseIT",
+              1,
+          )
           if dialect == "MYSQL":
               checks.append(mysql_only)
+              assert not pg_only[0].exists(), f"PostgreSQL-only report must not exist on MySQL: {pg_only[0]}"
           elif dialect == "POSTGRESQL":
+              checks.append(pg_only)
               assert not mysql_only[0].exists(), f"MySQL-only report must not exist on PostgreSQL: {mysql_only[0]}"
           else:
               raise AssertionError(f"Unsupported JA_IT_DIALECT: {dialect}")

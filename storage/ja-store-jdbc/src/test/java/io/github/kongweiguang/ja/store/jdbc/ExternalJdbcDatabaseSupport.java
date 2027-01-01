@@ -53,10 +53,11 @@ final class ExternalJdbcDatabaseSupport {
                 }
             }
             String insert = "INSERT INTO ja_session_index "
-                    + "(tenant_id, user_id, session_id, title, created_at, updated_at, archived_at, "
+                    + "(tenant_id, user_id, session_id, version, tip_entry_id, active_run_id, "
+                    + "title, metadata_json, created_at, updated_at, archived_at, "
                     + "active_runs, waiting_runs, unknown_outcome_runs, has_pending_work, "
                     + "has_open_suspension, parent_session_ids_json, cost_json, next_seq) "
-                    + "VALUES (?, ?, ?, NULL, 0, 0, NULL, 0, 0, 0, 0, 0, '[]', '{}', 0)";
+                    + "VALUES (?, ?, ?, 0, NULL, NULL, NULL, '{}', 0, 0, NULL, 0, 0, 0, 0, 0, '[]', '{}', 0)";
             try (PreparedStatement statement = connection.prepareStatement(insert)) {
                 statement.setString(1, unpadded);
                 statement.setString(2, "identity-user");

@@ -168,7 +168,7 @@ public final class RunEventSubscriber implements EventSubscriber<AgentEvent>, Au
                 }
                 case AgentEvent.OutputCorrectionRequested correction -> {
                     if (metrics != null) {
-                        metrics.recordOutputCorrection(null, correction.reason());
+                        metrics.recordOutputCorrection("other", correction.reason());
                     }
                 }
                 case AgentEvent.SubRunEnded ended -> {

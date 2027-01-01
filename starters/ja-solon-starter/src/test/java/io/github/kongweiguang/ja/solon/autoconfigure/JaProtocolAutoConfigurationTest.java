@@ -17,7 +17,7 @@ import io.github.kongweiguang.ja.agent.store.memory.InMemoryAgentStore;
 import io.github.kongweiguang.ja.ai.error.JaErrorCode;
 import io.github.kongweiguang.ja.ai.error.JaException;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
-import io.github.kongweiguang.ja.ai.model.TextContent;
+import io.github.kongweiguang.ja.ai.model.ImageContent;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapter;
 import io.github.kongweiguang.ja.protocol.ProtocolAdapterRegistry;
 import io.github.kongweiguang.ja.protocol.ProtocolMediaPolicy;
@@ -182,7 +182,7 @@ class JaProtocolAutoConfigurationTest {
             RunRequest<String> remoteRequest =
                     openAi.requestConverter().toRunRequest(remoteImageJson);
             assertThat(remoteRequest.message().content())
-                    .containsExactly(TextContent.of("[image_url: https://example.com/cat.png]"));
+                    .containsExactly(ImageContent.url("https://example.com/cat.png"));
 
             RunRequest<String> smallInlineRequest =
                     openAi.requestConverter().toRunRequest(smallInlineJson);

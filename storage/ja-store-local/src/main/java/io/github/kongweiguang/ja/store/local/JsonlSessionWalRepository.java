@@ -64,7 +64,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
     private static final String CHILD_ADMISSION_LOCK_FILE = "child-admission.lock";
     private static final String ATTACHMENT_SUFFIX = ".attachments";
     private static final String ATTACHMENT_FILE_SUFFIX = ".bin";
-    private static final long MAX_ATTACHMENT_READ_BYTES = 25L * 1024L * 1024L;
+    private static final long MAX_ATTACHMENT_READ_BYTES = LocalFileAttachmentBlobStore.DEFAULT_MAX_OBJECT_BYTES;
     private static final long RACY_MTIME_WINDOW_MS = 50L;
     private static final int MAX_TAIL_CHECK_BYTES = 64 * 1024;
     private static final Logger LOGGER = LoggerFactory.getLogger(JsonlSessionWalRepository.class);
@@ -78,6 +78,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
     private final DurabilityMode durabilityMode;
     private final LockMode lockMode;
     private final PostAppendSyncer postAppendSyncer;
+    private final java.util.function.Consumer<SessionKey> onSessionDeleted;
     private final ConcurrentHashMap<Path, CachedLog> logCache = new ConcurrentHashMap<>();
 
     JsonlSessionWalRepository(
@@ -87,7 +88,8 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             boolean useAtomicRewrite,
             DurabilityMode durabilityMode,
             LockMode lockMode,
-            PostAppendSyncer postAppendSyncer) {
+            PostAppendSyncer postAppendSyncer,
+            java.util.function.Consumer<SessionKey> onSessionDeleted) {
         Objects.requireNonNull(directory, "directory");
         this.directorySyncer = Objects.requireNonNull(directorySyncer, "directorySyncer");
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -95,6 +97,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
         this.durabilityMode = Objects.requireNonNull(durabilityMode, "durabilityMode");
         this.lockMode = Objects.requireNonNull(lockMode, "lockMode");
         this.postAppendSyncer = postAppendSyncer;
+        this.onSessionDeleted = onSessionDeleted;
         try {
             this.directory = LocalAtomicFiles.ensureDirectory(directory);
             this.locksDirectory = LocalAtomicFiles.ensureDirectory(
@@ -213,6 +216,11 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
         }
 
         @Override
+        public long persistedWalLineCount() {
+            return loadedLog == null ? 0L : loadedLog.lines().size();
+        }
+
+        @Override
         public boolean requiresRewrite() {
             return useAtomicRewrite || (loadedLog != null && loadedLog.requiresRewrite());
         }
@@ -259,6 +267,14 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
                 try {
                     Files.deleteIfExists(path);
                     removeSessionArtifacts(path);
+                    if (onSessionDeleted != null) {
+                        try {
+                            onSessionDeleted.accept(key);
+                        } catch (RuntimeException cleanupError) {
+                            LOGGER.warn("Failed to clean sibling local store artifacts for session {}",
+                                    key.sessionId(), cleanupError);
+                        }
+                    }
                     return null;
                 } catch (IOException error) {
                     logCache.remove(path);
@@ -300,6 +316,16 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             if (bytes.length > boundedLimit) {
                 throw JaException.invalidAttachment(
                         "Attachment payload '" + attachmentId + "' exceeds its read limit");
+            }
+            if (bytes.length != expected.sizeBytes()) {
+                throw JaException.internalError(
+                        "Attachment size mismatch for " + attachmentId
+                                + ": expected " + expected.sizeBytes() + " but got " + bytes.length,
+                        null);
+            }
+            if (!LocalPathHasher.sha256Hex(bytes).equalsIgnoreCase(expected.sha256())) {
+                throw JaException.internalError(
+                        "Attachment SHA-256 digest mismatch for " + attachmentId, null);
             }
             return Optional.of(new StoredAttachment(expected, bytes));
         } catch (IOException error) {
@@ -344,11 +370,13 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             throw new SessionStorageException("Cannot stat session file: " + path, error);
         }
         CachedLog hit = logCache.get(path);
+        // Use cache-creation timestamp for Git-style racy-clean checks, and always recheck tail
+        // bytes when fileKey is unavailable (e.g. Windows NTFS).
         if (hit != null
                 && hit.fileSize == attrs.size()
                 && hit.lastModifiedTime.equals(attrs.lastModifiedTime())
                 && Objects.equals(hit.fileKey, attrs.fileKey())
-                && (!isRacyMtime(attrs.lastModifiedTime())
+                && (attrs.fileKey() != null && !isRacyCache(hit.cachedAtMs, hit.lastModifiedTime)
                         || tailMatches(path, attrs.size(), hit.tail))) {
             return new Log(hit.state, hit.lines, hit.requiresRewrite);
         }
@@ -357,9 +385,11 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             String source = path.toString();
             List<String> validLines = new ArrayList<>();
             boolean[] tailCorrupted = new boolean[1];
+            // Use FileInputStream (non-InterruptibleChannel) so thread interrupts cannot abort replay.
             SessionState state = LocalAtomicFiles.runUninterruptibly(() -> {
                 SessionState replayed = null;
-                try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+                try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(
+                        new java.io.FileInputStream(path.toFile()), StandardCharsets.UTF_8))) {
                     String pending = nextNonBlankLine(reader);
                     int lineIndex = 0;
                     while (pending != null) {
@@ -394,6 +424,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
                                 attrs.size(),
                                 attrs.lastModifiedTime(),
                                 attrs.fileKey(),
+                                System.currentTimeMillis(),
                                 tailInfo.tail(),
                                 requiresRewrite));
             } else {
@@ -450,10 +481,10 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
         return null;
     }
 
-    /** Returns whether {@code lastModifiedTime} falls inside the NTFS coarse-timestamp window. */
-    private static boolean isRacyMtime(FileTime lastModifiedTime) {
-        return Math.abs(System.currentTimeMillis() - lastModifiedTime.toMillis())
-                < RACY_MTIME_WINDOW_MS;
+    /** Returns whether the file timestamp was still inside the coarse mtime window when cached. */
+    private static boolean isRacyCache(long cachedAtMs, FileTime lastModifiedTime) {
+        return lastModifiedTime == null
+                || Math.abs(cachedAtMs - lastModifiedTime.toMillis()) < RACY_MTIME_WINDOW_MS;
     }
 
     /** Captures the trailing non-blank line bytes (including line terminators) for racy-mtime checks. */
@@ -609,6 +640,11 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             cleanupAttachmentTemps(attachmentDir);
             for (StoredAttachment attachment : attachments) {
                 String attachmentId = requireSafeAttachmentId(attachment.reference().attachmentId());
+                if (attachment.content().length > MAX_ATTACHMENT_READ_BYTES) {
+                    throw JaException.invalidAttachment(
+                            "Attachment payload '" + attachmentId + "' exceeds max size of "
+                                    + MAX_ATTACHMENT_READ_BYTES + " bytes");
+                }
                 Path target = attachmentFile(sessionPath, attachmentId);
                 boolean existed = Files.exists(target);
                 if (existed && !overwrittenBackups.containsKey(target)) {
@@ -680,7 +716,9 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
 
     private static void cleanupAttachmentTemps(Path attachmentDir) {
         LocalAtomicFiles.cleanupMatchingFiles(
-                attachmentDir, name -> name.endsWith(".tmp"), "orphan attachment temp");
+                attachmentDir,
+                name -> name.endsWith(".tmp") || name.endsWith(".bak"),
+                "orphan attachment temp/backup");
     }
 
     private void cleanupOrphanedLogTemps(Path sessionPath) {
@@ -789,7 +827,6 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
     }
 
     private void writeLog(Path path, SessionState state, List<String> lines) {
-        cleanupAttachmentTemps(attachmentDirectory(path));
         Path temporary = null;
         boolean renamed = false;
         try {
@@ -824,12 +861,20 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             Path path, SessionState state, List<String> lines, byte[] tailBytes, long knownSize)
             throws IOException {
         TailSnapshot tail = tailOf(tailBytes);
+        long cachedAtMs = System.currentTimeMillis();
         if (lockMode == LockMode.IN_PROCESS) {
-            return new CachedLog(state, lines, knownSize, null, null, tail, false);
+            return new CachedLog(state, lines, knownSize, null, null, cachedAtMs, tail, false);
         }
         BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
         return new CachedLog(
-                state, lines, attrs.size(), attrs.lastModifiedTime(), attrs.fileKey(), tail, false);
+                state,
+                lines,
+                attrs.size(),
+                attrs.lastModifiedTime(),
+                attrs.fileKey(),
+                cachedAtMs,
+                tail,
+                false);
     }
 
     /** Writes bytes durably under {@link DurabilityMode#STRICT_FSYNC} or via OS page cache otherwise. */
@@ -947,6 +992,7 @@ final class JsonlSessionWalRepository implements SessionWalRepository {
             long fileSize,
             FileTime lastModifiedTime,
             Object fileKey,
+            long cachedAtMs,
             TailSnapshot tail,
             boolean requiresRewrite) {
     }

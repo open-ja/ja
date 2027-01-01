@@ -386,23 +386,50 @@ public final class GoogleGeminiProvider extends AbstractStreamingProvider {
 
     /**
      * Removes JSON Schema meta-keywords rejected by Gemini's OpenAPI-subset schema validator while
-     * preserving all structural constraints, descriptions, enums, and nested definitions.
+     * preserving user-defined keys inside {@code properties}, {@code $defs}, and
+     * {@code definitions}, and converting nullable union types ({@code ["T", "null"]}) to Gemini's
+     * {@code type: "T", nullable: true} representation.
      */
     private static Object sanitizeSchema(Object value) {
+        return sanitizeSchema(value, false);
+    }
+
+    private static Object sanitizeSchema(Object value, boolean insideKeyMap) {
         if (value instanceof Map<?, ?> object) {
             JsonMaps.Builder sanitized = JsonMaps.builder();
             object.forEach((key, fieldValue) -> {
                 String name = String.valueOf(key);
-                if (!UNSUPPORTED_SCHEMA_KEYS.contains(name)) {
-                    sanitized.put(name, sanitizeSchema(fieldValue));
+                if (!insideKeyMap && UNSUPPORTED_SCHEMA_KEYS.contains(name)) {
+                    return;
                 }
+                if (!insideKeyMap && "type".equals(name) && fieldValue instanceof List<?> types) {
+                    boolean hasNull = false;
+                    List<Object> nonNull = new ArrayList<>(types.size());
+                    for (Object t : types) {
+                        if ("null".equals(t)) {
+                            hasNull = true;
+                        } else {
+                            nonNull.add(t);
+                        }
+                    }
+                    if (hasNull && nonNull.size() == 1) {
+                        sanitized.put("type", nonNull.getFirst());
+                        sanitized.put("nullable", true);
+                        return;
+                    }
+                }
+                boolean nextKeyMap = !insideKeyMap
+                        && ("properties".equals(name)
+                                || "$defs".equals(name)
+                                || "definitions".equals(name));
+                sanitized.put(name, sanitizeSchema(fieldValue, nextKeyMap));
             });
             return sanitized.build();
         }
         if (value instanceof List<?> array) {
             List<Object> items = new ArrayList<>(array.size());
             for (Object item : array) {
-                items.add(sanitizeSchema(item));
+                items.add(sanitizeSchema(item, false));
             }
             return items;
         }

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.kongweiguang.ja.ai.error.JaException;
@@ -239,6 +240,8 @@ public final class JacksonJsonCodec implements JsonCodec {
     private static ObjectMapper defaultMapper() {
         ObjectMapper mapper = new ObjectMapper();
         mapper.registerModule(new JavaTimeModule());
+        mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        mapper.disable(SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
         mapper.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         // Reject glued/trailing garbage by default while custom mappers keep caller flags.
         mapper.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -293,8 +296,12 @@ public final class JacksonJsonCodec implements JsonCodec {
                 } else {
                     target.append(',');
                 }
+                Object key = entry.getKey();
+                if (key == null) {
+                    throw JaException.invalidArgument("JSON object key cannot be null");
+                }
                 target.append('"');
-                appendEscapedString(target, String.valueOf(entry.getKey()));
+                appendEscapedString(target, String.valueOf(key));
                 target.append("\":");
                 appendValue(target, entry.getValue());
             }

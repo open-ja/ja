@@ -4,7 +4,6 @@ package io.github.kongweiguang.ja.protocol.gemini;
 import io.github.kongweiguang.ja.agent.run.RunOptions;
 import io.github.kongweiguang.ja.agent.run.RunRequest;
 import io.github.kongweiguang.ja.ai.error.JaException;
-import io.github.kongweiguang.ja.ai.error.SensitiveDataSanitizer;
 import io.github.kongweiguang.ja.ai.json.JacksonJsonCodec;
 import io.github.kongweiguang.ja.ai.json.JsonCodec;
 import io.github.kongweiguang.ja.ai.model.ContentBlock;
@@ -216,7 +215,12 @@ public final class GeminiGenerateRequestConverter {
     /** Enforces SSRF protection on remote {@code fileData} URIs using {@link ProtocolMediaGuard}. */
     private ContentBlock convertFileData(GeminiGenerateRequest.FileDataPart fileData) {
         URI uri = ProtocolMediaGuard.validateRemoteMediaUrl(fileData.fileUri(), mediaPolicy);
-        return TextContent.of("[file_uri] " + SensitiveDataSanitizer.sanitize(uri.toString()));
+        String mimeType = fileData.mimeType() == null ? "" : fileData.mimeType().strip().toLowerCase(Locale.ROOT);
+        if (mimeType.startsWith("image/")) {
+            return ImageContent.url(uri.toString(), mimeType);
+        }
+        throw JaException.unsupportedMedia(
+                "Remote non-image fileData URIs are not supported; supply inline base64 data");
     }
 
     /** Maps Gemini {@code thinkingBudget} onto Ja's normalized {@link ThinkingLevel}. */

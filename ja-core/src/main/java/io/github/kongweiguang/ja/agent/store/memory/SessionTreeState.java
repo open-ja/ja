@@ -224,6 +224,30 @@ final class SessionTreeState {
         return Optional.ofNullable(attachmentRefs.get(attachmentId));
     }
 
+    /** Returns an immutable snapshot of all tracked attachment metadata references. */
+    List<AttachmentRef> attachmentRefsList() {
+        return attachmentRefs.isEmpty() ? List.of() : List.copyOf(attachmentRefs.values());
+    }
+
+    /** Replaces tree state atomically from a compacted {@code state-checkpoint} WAL line. */
+    void replayStateCheckpoint(
+            SessionSnapshot restored,
+            List<SessionEntry> restoredEntries,
+            List<AttachmentRef> restoredAttachments) {
+        Objects.requireNonNull(restored, "restored");
+        entries.clear();
+        entriesById.clear();
+        attachmentRefs.clear();
+        snapshot = restored;
+        for (AttachmentRef ref : restoredAttachments) {
+            attachmentRefs.putIfAbsent(ref.attachmentId(), ref);
+        }
+        for (SessionEntry entry : restoredEntries) {
+            entries.add(entry);
+            entriesById.put(entry.id(), entry);
+        }
+    }
+
     /** Replays one {@code snapshot} header mutation from JSONL. */
     void replaySnapshot(SessionSnapshot restored) {
         Objects.requireNonNull(restored, "restored");
