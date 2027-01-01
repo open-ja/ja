@@ -72,7 +72,7 @@ final class McpProtocolOperations {
                 .put("capabilities", JsonMaps.empty())
                 .put("clientInfo", JsonMaps.builder()
                         .put("name", "Ja Agent MCP")
-                        .put("version", "0.3.6")
+                        .put("version", "0.3.7")
                         .build())
                 .build();
         Map<String, Object> response = exchange.request("initialize", params, cancellation);

@@ -55,7 +55,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Compile-and-execute gate verifying the canonical README and {@code SKILL.md} recipes against the
- * real Ja 0.3.6 API so documentation can never drift out of compilation.
+ * real Ja 0.3.7 API so documentation can never drift out of compilation.
  *
  * @author kongweiguang
  */

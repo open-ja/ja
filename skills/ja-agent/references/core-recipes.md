@@ -1,6 +1,6 @@
 <!-- @author kongweiguang -->
 
-# Ja 0.3.6 Core Recipes
+# Ja 0.3.7 Core Recipes
 
 ## 1. Compiler Flag `-parameters` Setup (Required for `@JaTool`)
 

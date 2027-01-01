@@ -1,6 +1,6 @@
 <!-- @author kongweiguang -->
 
-# Ja 0.3.6 Spring Boot 3.5 & Solon 4.1 Starters + Reconnectable SSE
+# Ja 0.3.7 Spring Boot 3.5 & Solon 4.1 Starters + Reconnectable SSE
 
 ## 1. Unified Starter Configuration (`ja.storage.*` & `ja.agent.*`)
 

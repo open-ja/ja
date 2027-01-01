@@ -4,15 +4,22 @@ All notable changes to Ja are documented here. This project follows [Keep a Chan
 
 <!-- @author kongweiguang -->
 
-## [Unreleased]
+## [0.3.7] - 2027-01-01
+
+Consolidates Ja into a pure-JDK JSON, 5-table ACID WAL v2 architecture (**18 Maven projects / 17 child modules, 66 signed artifacts**), unifies `ja_schema_meta` across `ja-store-jdbc` and `ja-skills`, adds SQL-pushed-down session index queries and automatic physical WAL compaction, introduces multimodal `ImageContent.url(...)`, consolidates **23** shared `Ja*Properties` via `ja-starter-common` with Spring configuration metadata and graceful drain lifecycle, and hardens security, SSRF, virtual-thread locking, and hot-path performance.
 
 ### Added
 
 - **Unified schema metadata & physical WAL compaction (`ja-core`, `ja-store-jdbc`, `ja-skills`)**:
   - Replaced per-component schema tables with unified `ja_schema_meta (component VARCHAR(64) PK, schema_version INT, updated_at BIGINT)` shared across `agent-store` (v2) and `agent-skills`.
   - Expanded `ja_session_index` with `version`, `tip_entry_id`, `active_run_id`, and `metadata_json` columns plus five secondary indexes enabling SQL-pushed-down `listSessionSnapshots`, `listPendingWorkSessionIndex`, `listOpenSuspensionSessionIndex`, `listArchivedSessionIndexBefore`, and `listChildCandidateSessionIndex`.
-  - Added automatic physical WAL compaction (`state-checkpoint`) in `StateMachineAgentStore` and `FOR UPDATE SKIP LOCKED` claim handling via `tryWithSessionLock`.
+  - Added automatic physical WAL compaction (`state-checkpoint`) in `StateMachineAgentStore`, single-pass WAL replay, PostgreSQL transaction-local `idle_in_transaction_session_timeout` + DB clock alignment, and `FOR UPDATE SKIP LOCKED` claim handling via `tryWithSessionLock`.
+- **Self-contained 5-table ACID WAL v2 JDBC store & `JdbcToolOutputStore` (`ja-store-jdbc`)**:
+  - Consolidated persistence onto 5 tables (`ja_schema_meta`, `ja_session_index`, `ja_session_wal`, `ja_session_attachment` with inline `payload_bytes`, `ja_tool_output`), removing external blob dependencies in JDBC mode while keeping custom `AttachmentBlobStore` beans supported.
+- **Multimodal `ImageContent.url(...)` (`ja-ai`, `ja-protocol`)**:
+  - Added external HTTP(S) image URL support across OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and `ja-protocol` with DNS-free syntactic SSRF validation (`ImageUrlValidator` / `ProtocolMediaGuard`) and query-string redaction in logs/SSE.
 - **Starter metadata & operational lifecycle (`ja-starter-common`, `ja-spring-boot-starter`, `ja-solon-starter`)**:
+  - Consolidated **23** shared `Ja*Properties` classes 1:1 across Spring Boot and Solon in `ja-starter-common`.
   - Added `META-INF/additional-spring-configuration-metadata.json` covering all 23 `Ja*Properties` classes (28 groups, 152 properties) with `SpringConfigurationMetadataContractTest`.
   - Extracted sanitized `JaHealthProbe` filtering `ja_schema_meta WHERE component = 'agent-store'` and emitting only ANSI `sqlState`/`errorCode` on errors.
   - Added graceful `AgentRuntime.drain(...)` lifecycle hooks (`JaRuntimeDrainLifecycle` in Spring Boot, `preStop()` in Solon) before SSE/store teardown.
@@ -21,9 +28,9 @@ All notable changes to Ja are documented here. This project follows [Keep a Chan
 
 ### Changed
 
-- **Removed redundant `ServiceLoader` SPIs (`ja-ai`, `ja-core`)**: Removed duplicate `io.github.kongweiguang.ja.ai.spi.ProviderRegistryFactory` / `DefaultProviderRegistryFactory` and `ToolObjectScanner` SPI layers; `ProviderRegistry` and `Tools.fromObject(...)` delegate directly.
-- **Virtual-thread lock hardening (`ja-ai`, `ja-core`, `ja-mcp`, `ja-redis`, `ja-skills`)**: Replaced `synchronized` monitors with `ReentrantLock` / `Condition` in `DefaultAgentRun`, `AssistantMessageAccumulator`, `ExtensionRegistry`, `RedisLiveEventChannel`, `JedisPubSubBridge`, `SkillsExtension`, `FileSystemSkillSource`, `ClasspathSkillSource`, `McpExtension`, `StdioMcpTransport`, and `SegmentLease.renewNow()`.
-- **JDBC InnoDB lock reduction (`ja-store-jdbc`)**: Lowered InnoDB writable transactions from `REPEATABLE READ` to `READ COMMITTED` inside `JdbcTransactions.execute(...)` and restored in `finally`.
+- **Pure-JDK JSON & architectural slimming (all 18 modules)**: Removed the custom `JsonValue` AST in favor of standard `Map<String, Object>` / `List<Object>` / `JsonMaps` backed by Jackson Databind; removed standalone `ja-blob-s3` and `ja-skills-jdbc` modules (folding optional JDBC skills support into `ja-skills`); removed redundant `ServiceLoader` SPIs (`ProviderRegistryFactory` / `DefaultProviderRegistryFactory` and `ToolObjectScanner`); updated Maven Central signature verification to **66** signed artifacts (`132` files).
+- **Virtual-thread lock hardening & hot-path tuning (`ja-ai`, `ja-core`, `ja-mcp`, `ja-redis`, `ja-skills`)**: Replaced `synchronized` monitors with `ReentrantLock` / `Condition` in `DefaultAgentRun`, `AssistantMessageAccumulator`, `ExtensionRegistry`, `RedisLiveEventChannel`, `JedisPubSubBridge`, `SkillsExtension`, `FileSystemSkillSource`, `ClasspathSkillSource`, `McpExtension`, `StdioMcpTransport`, and `SegmentLease.renewNow()`; optimized hot paths (e.g., `AgentEventWireCodec` >2M ops/s, `JacksonJsonCodec` >250k ops/s).
+- **JDBC InnoDB lock reduction & CI zero-skip split (`ja-store-jdbc`, CI)**: Lowered InnoDB writable transactions from `REPEATABLE READ` to `READ COMMITTED` inside `JdbcTransactions.execute(...)` and restored in `finally`; extracted PostgreSQL-only test into `ExternalPostgresDatabaseIT` so MySQL 8.4 and PostgreSQL 16 CI runs execute with zero skips.
 
 ### Fixed
 
